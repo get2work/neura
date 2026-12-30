@@ -109,6 +109,20 @@ test("side by side host status, shared memory, metrics and permissions survive r
   assert.match(lab.textContent, /Temperature0 °C/);
 });
 
+test("device details distinguish detected components from private engines and readiness", async (t) => {
+  const ui = await setup(t);
+  const here = ui.node.querySelector('[data-device="here"]');
+  const runtime = { name: "MLX-VLM", version: "1.2", source: "assistant", usable: true };
+  ui.here.hardware.runtimes = [runtime, { name: "MLX core", source: "current", usable: false }];
+  ui.here.state = "stopped";
+  ui.update(ui.here);
+  assert.match(here.textContent, /Neura-managed.*llama b7000.*Detected.*MLX-VLM.*1\.2.*MLX core.*unavailable/i);
+  ui.here.hardware.installed_engines = {};
+  ui.update(ui.here);
+  assert.match(here.textContent, /Detected.*MLX-VLM/);
+  assert.doesNotMatch(here.textContent, /No engines|Ready|Verified|b7000/);
+});
+
 test("switch requires confirmation, stores just the target in this tab and does not retarget existing drafts", async (t) => {
   const ui = await setup(t);
   ui.dirty = true;

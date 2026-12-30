@@ -14,7 +14,7 @@ import aiohttp
 import httpx
 import pytest
 
-from qwen_proxy.local import adapter, devices, hardware, runtime_options, service
+from qwen_proxy.local import adapter, devices, hardware, results, runtime_options, service
 from qwen_proxy.local.config import Config
 from qwen_proxy.providers.errors import ProviderError
 from qwen_proxy.server import eventlog
@@ -279,6 +279,48 @@ async def test_host_writes_guard_exact_selection_and_peer_handler(app, wire):
         assert "private-offer" not in (await http.get(LIST)).text
 
 
+async def test_remote_controls_preserve_stamp_and_reject_stale_approval(app, wire, monkeypatch):
+    roster(dict(DEVICE, allow_management=True))
+    local = app.state.providers.local
+    async with connection(app) as http:
+        headers = await page(http)
+        [shown] = (await http.get(LIST)).json()["devices"]
+        stamp = shown["snapshot"]["config_stamp"]
+        assert re.fullmatch("[a-f0-9]{64}", stamp)
+        save = dict(SAVE, device="studio", binding=shown["binding"], body=dict(SAVE["body"], config_stamp=stamp))
+        saved = await http.post(CONTROL, headers=headers, json=save)
+        assert saved.status_code == 200 and saved.json()["config_stamp"] != stamp
+        assert wire.calls[-1]["body"] == save["body"]
+        launch = Mock()
+        monkeypatch.setattr(local, "_launch", launch)
+        start = dict(save, path="/local/start", body={"confirm": True, "config_stamp": stamp})
+        result = await http.post(CONTROL, headers=headers, json=start)
+        assert result.status_code == 409 and wire.calls[-1]["body"] == start["body"]
+        launch.assert_not_called()
+        before = len(wire.calls)
+        start["body"]["config_stamp"] = "SECRET/path"
+        assert (await http.post(CONTROL, headers=headers, json=start)).status_code == 403
+        assert len(wire.calls) == before
+
+
+async def test_unstamped_management_omits_only_empty_inventory_ids(app, wire):
+    roster(dict(DEVICE, allow_management=True))
+    async with connection(app) as http:
+        headers = await page(http)
+        for path in ("/local", "/local/plan"):
+            settings = {"mode": "managed", "engine": "llama", "runtime_id": "", "weights_id": ""}
+            body = {"settings": settings}
+            if path == "/local":
+                body["confirm"] = True
+            action = dict(SAVE, path=path, device="studio", body=body)
+            assert (await http.post(CONTROL, headers=headers, json=action)).status_code == 200
+            assert wire.calls[-1]["body"]["settings"] == {"mode": "managed", "engine": "llama"}
+            before = len(wire.calls)
+            settings["runtime_id"] = "a" * 32
+            assert (await http.post(CONTROL, headers=headers, json=action)).status_code == 403
+            assert len(wire.calls) == before
+
+
 async def test_binding_identifies_roster_destination_and_grants_not_credentials(wire, monkeypatch):
     monkeypatch.setattr(devices, "_control", AsyncMock(side_effect=devices.forbidden()))
     roster(DEVICE)
@@ -374,6 +416,43 @@ async def test_chat_selection_end_to_end_without_forwarding_headers(app, ready, 
     assert "binding" not in str(sent)
     assert len(calls) == 1 and calls[0]["messages"] == TURN["messages"] and local.active == 0
     assert wire.closed == len(wire.calls)
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_legacy_peer_relays_with_exact_old_identity(app, ready, wire, monkeypatch, automatic):
+    local, calls = ready
+    roster(dict(DEVICE, allow_inference=True, allow_automatic=True))
+    config = local.config = local.config.updated({"accelerator": "cpu"})
+    worker = local._worker
+    worker.requested = runtime_options.requested(config, "llama", "cpu")
+    row = results.record(results.identity(config, {}, "llama", worker), config, "cpu", config, "generation",
+                         False, {"generation_tps": 10, "ttft_ms": 50}, True)
+    monkeypatch.setattr(local, "_measurements", lambda: {"busy": False, "results": [dict(row, stale=False)]})
+    monkeypatch.setattr(service, "_details", lambda _: {"telemetry": {"ram_available_gb": 8}})
+    snapshot = devices.snapshot
+
+    def legacy(data):
+        # The previous peer used the same settings shape for GET and the final identity check.
+        value = snapshot(data)
+        value.pop("config_stamp", None)
+        for key in ("runtime_id", "weights_id"):
+            value["settings"].pop(key, None)
+        return value
+
+    monkeypatch.setattr(devices, "snapshot", legacy)
+    headers = {"X-Local-Route": "auto", "X-Local-Allow": "studio"} if automatic else {"X-Local-Device": "studio"}
+    async with connection(app) as http:
+        response = await http.post("/v1/chat/completions", headers=headers, json=TURN)
+        assert response.status_code == 200, response.text
+        assert len(calls) == 1 and wire.calls[:-1] == [GET, GET]
+        sent = wire.calls[-1]
+        assert sent["automatic"] is automatic and sent["expected"]["revision"] == worker.revision
+        assert not {"runtime_id", "weights_id", "url"} & sent["expected"]["settings"].keys()
+        worker.revision = "b" * 40
+        monkeypatch.setenv("QWEN_PROXY_LOCAL_PEER_TOKEN", TOKEN)
+        monkeypatch.setenv("QWEN_PROXY_LOCAL_PEER_ALLOW", wire.scopes)
+        assert (await http.post(PEER, headers=AUTH, json=sent)).status_code == 409
+        assert len(calls) == 1
 
 
 async def test_offline_or_redirect_does_not_disclose_errors_or_send_a_prompt(app, wire, caplog):

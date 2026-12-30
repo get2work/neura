@@ -74,6 +74,20 @@ class _Monitor:
         metrics.update(self.peaks, mean_power_w=watts, tokens_per_watt=speed / watts if watts and speed else None)
 
 
+def _unchanged(config: Config, machine: dict, engine: str, worker) -> bool:
+    if config.weights_id:
+        local = planning.selected_weights(config, machine)
+        if not local or local["revision"] != worker.revision:
+            return False
+    if not config.runtime_id:
+        return machine.get("installed_engines", {}).get(engine) == worker.version
+    runtime = planning.selected_runtime(config, machine)
+    if not runtime or runtime.get("usable") is not True or engine != config.engine:
+        return False
+    # llama-server's build may be known only to the verified worker.
+    return runtime.get("version") == worker.version or engine == "llama" and runtime.get("version") == ""
+
+
 def _option(config: Config, machine: dict) -> dict:
     plan = planning.plan(config, {**machine, "weights_cached": {config.engine: True}})
     return next((row for row in plan["candidates"] if row["engine"] == config.engine
@@ -148,7 +162,12 @@ class Benchmark:
                 or not probe or not probe.done() or probe.cancelled() or probe.exception()):
             return {}, ""
         machine = probe.result()
-        if machine.get("installed_engines", {}).get(service.engine) != service.version:
+        if service.config.weights_id:
+            scan = service._scan
+            if not scan or not scan.done() or scan.cancelled() or scan.exception():
+                return {}, ""
+            machine = {**machine, "library": scan.result()}
+        if not _unchanged(service.config, machine, service.engine, service._worker):
             return {}, ""
         return results.identity(service.config, machine, service.engine, service._worker), service._accelerator
 
@@ -280,6 +299,12 @@ class Benchmark:
             raise _error("Could not save benchmark results. Check disk space and permissions.") from None
         return row
 
+    async def _machine(self) -> dict:
+        machine = await self.service._hardware(refresh=True)
+        if self.service.config.weights_id:
+            machine = {**machine, "library": await self.service._inventory(refresh=True)}
+        return machine
+
     async def _run_trials(self, config: Config, machine: dict) -> str:
         service = self.service
         original = service.config
@@ -297,7 +322,7 @@ class Benchmark:
             trials = [config.updated({"context": n}) for n in sizes]
         vary = (self._objective == "throughput" or config.engine == "llama" and config.accelerator != "cpu"
                 and "gpu_reserve_mb" not in config.tuning and self._objective not in ("context", "model", "quality"))
-        if vary or trials != [config]:
+        if (vary or trials != [config]) and not config.weights_id:
             root = config_dir().absolute() / "local-inference" / config.engine
             if not await asyncio.to_thread(weights.cached, config, config.engine, root):
                 raise _error("Cannot restart offline. Check the cached weights before benchmarking.")
@@ -310,7 +335,7 @@ class Benchmark:
                     await service._stop()
                 self._check()
                 if self._objective == "context":
-                    machine = await service._hardware(refresh=True)
+                    machine = await self._machine()
                     option = await asyncio.to_thread(_option, trial, machine)
                     if not option.get("eligible") or not option.get("installed") or option.get("code"):
                         raise _error("Stopped before the next context. Check available memory and engine compatibility.")
@@ -322,7 +347,7 @@ class Benchmark:
                 self._check()
                 await service._stop()
                 # Free the original allocation before estimating headroom for alternatives.
-                machine = await service._hardware(refresh=True)
+                machine = await self._machine()
                 trials.extend(await asyncio.to_thread(_variants, config, machine, self._objective))
         if not measured:
             return "Inference completed, but the selected metric was unavailable. No recommendation."
@@ -363,9 +388,9 @@ class Benchmark:
         state = "complete"
         try:
             self._check()
-            machine = await service._hardware(refresh=True)
-            if machine.get("installed_engines", {}).get(engine) != worker.version:
-                raise _error("The active engine installation changed. Restart the managed server.")
+            machine = await self._machine()
+            if not _unchanged(service.config, machine, engine, worker):
+                raise _error("The active engine installation or model changed. Restart the managed server.")
             self._current = results.identity(service.config, machine, engine, worker)
             config = service.config.updated({"engine": engine, "accelerator": self._device})
             self._message = "Testing the current model offline."

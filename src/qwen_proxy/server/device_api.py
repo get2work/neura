@@ -58,6 +58,7 @@ def _scope(request: Request, method: str, path: str) -> dict:
 async def _execute(request: Request, action: dict, scopes: set[str]) -> Response:
     # Re-enter the actual dashboard handlers and all their guards with only the validated action.
     scope = _scope(request, action["method"], "/ui/api" + action["path"])
+    scope["local_peer"] = True
     scope["headers"].extend([(b"x-qp-token", request.app.state.ui.token.encode()),
                              (b"sec-fetch-site", b"same-origin")])
     body = json.dumps(action["body"], allow_nan=False).encode()

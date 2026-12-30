@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import re
 import secrets
 import time
 from collections import deque
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from ..providers.errors import ProviderError
-from ..settings import config_dir
+from ..settings import config_dir, get_settings, read_layers
 from . import compatibility, hardware, profiles, results
 from .config import Config, presets
 
@@ -21,6 +24,8 @@ if TYPE_CHECKING:
 
 
 _PROBE_SECONDS = 60
+_INVENTORY_SECONDS = 20
+_OFFER_SECONDS = 90
 _RETRY = {"local_build", "local_accelerator", "local_architecture", "local_format", "local_memory"}
 _RECOVERY = {
     "local_build": "Update or repair this engine, or try another build.",
@@ -43,7 +48,7 @@ def _proposal(row: dict[str, Any]) -> dict[str, str]:
 def _planned(config: Config, machine: dict[str, Any]) -> dict[str, Any]:
     from . import planning, weights
 
-    if config.mode == "managed":
+    if config.mode == "managed" and not config.weights_id:
         root = config_dir().absolute() / "local-inference"
         cached = {engine: True for engine in ("llama", "mlx", "vllm") if weights.cached(config, engine, root / engine)}
         machine = {**machine, "weights_cached": cached}
@@ -51,12 +56,142 @@ def _planned(config: Config, machine: dict[str, Any]) -> dict[str, Any]:
 
 
 def _details(config: Config) -> dict[str, Any]:
-    from . import telemetry, weights
+    from . import telemetry
 
-    sample = telemetry.sample()
-    inventory = weights.inventory(config_dir() / "local-inference")
-    return {"profiles": profiles.saved(config), "can_restore": profiles.last_working() is not None,
-            "inventory": inventory, "telemetry": sample}
+    saved = profiles.last_working()
+    return {"profiles": profiles.saved(config), "telemetry": telemetry.sample(),
+            "can_restore": saved is not None and _selection(saved) == _selection(config)}
+
+
+def valid_config_stamp(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
+
+
+def _selection(config: Config) -> tuple[str, str]:
+    return config.runtime_id, config.weights_id
+
+
+def _detect() -> dict:
+    try:
+        return hardware.detect()
+    except Exception:
+        logging.getLogger(__name__).warning("Local hardware detection unavailable.")
+        return {"runtimes": [], "reason": "Hardware detection failed. Try Detect again."}
+
+
+def _inventory() -> list[dict]:
+    from . import library, removal
+
+    rows = []
+    try:
+        rows.extend(removal.managed_inventory(config_dir() / "local-inference"))
+    except Exception:
+        logging.getLogger(__name__).warning("Managed model inventory unavailable.")
+    try:
+        rows.extend(library.inventory())
+    except Exception:
+        logging.getLogger(__name__).warning("Installed model inventory unavailable.")
+    return rows
+
+
+def _assistant() -> dict:
+    from ..mlx_support import MLX, weights
+
+    live = MLX.snapshot()
+    mode = live["mode"] if live["mode"] in ("off", "managed", "external") else "external"
+    model = live["model"] if mode != "off" else None
+    if model and model not in (weights("4b"), weights("9b")):
+        model = "External model"
+    return {"mode": mode, "state": live["state"], "version": live["version"], "model": model}
+
+
+def _in_use() -> ProviderError:
+    return ProviderError("local_busy", "Choose different weights or turn off local chat and the assistant first.", 409)
+
+
+def _check_selection(config: Config, plan: dict) -> None:
+    if config.mode == "external" or plan["id"] in _selection(config):
+        raise _in_use()
+    if config.mode == "managed":
+        for engine in (("llama", "mlx", "vllm") if config.engine == "auto" else (config.engine,)):
+            try:
+                repo = config.resolve(engine)
+            except ProviderError:
+                continue
+            if repo.lower() == plan["repo"].lower():
+                raise _in_use()
+
+
+def _check_assistant(mode: str, model: str, plan: dict) -> None:
+    if mode == "external" or mode != "off" and model.lower() == plan["repo"].lower():
+        raise _in_use()
+
+
+@contextmanager
+def _selection_lease():
+    from . import managed
+
+    # Apply can already hold an engine lease. Never wait on a remover holding this one.
+    try:
+        lease = managed._lease(config_dir().absolute() / "local-inference" / "selection")
+    except (OSError, ProviderError):
+        raise ProviderError("local_busy", "Cannot lock local model settings. Try again shortly.", 409) from None
+    try:
+        yield
+    finally:
+        os.close(lease)
+
+
+def _save_settings(config: Config) -> None:
+    from . import library
+
+    with _selection_lease():
+        if config.weights_id:
+            try:
+                row = library.resolve(config.weights_id).row
+            except library.WeightError:
+                row = {}
+            if not library.matches(config, row):
+                raise ProviderError("local_stale", "Refresh the inventory and select the installed model again.", 409)
+        if config.mode == "managed":
+            profiles.remember(config)
+        config.save()
+
+
+def _check_saved(plan: dict) -> None:
+    from ..mlx_support import weights
+
+    # A second process may have saved different startup settings since this one launched.
+    try:
+        raw = (config_dir() / "local_inference.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        pass
+    else:
+        _check_selection(Config().updated(json.loads(raw)), plan)
+    layers = read_layers()
+    mode, _ = layers.winner("QWEN_PROXY_MLX_MODE")
+    model, _ = layers.winner("QWEN_PROXY_MLX_MODEL")
+    _check_assistant((mode or "off").strip().lower(), weights((model or "auto").strip().lower()), plan)
+
+
+def _removal_plan(item: str) -> dict:
+    from . import removal
+
+    plan = removal.plan(item)
+    if plan["id"] != item or not plan["stamp"]:
+        raise ProviderError("local_stale", "Refresh the model inventory and try again.", 409)
+    _check_saved(plan)
+    return plan
+
+
+def _remove_weights(plan: dict, expires: float) -> None:
+    from . import removal
+
+    with _selection_lease():
+        _check_saved(plan)
+        if time.monotonic() >= expires:
+            raise ProviderError("local_stale", "Preview the current files again before removing them.", 409)
+        removal.remove(plan)
 
 
 class LocalService:
@@ -70,6 +205,9 @@ class LocalService:
         self._checking = 0
         self._probe: asyncio.Task[dict[str, Any]] | None = None
         self._expires = 0.0
+        self._scan: asyncio.Task[list[dict]] | None = None
+        self._scan_expires = 0.0
+        self._removal: tuple[str, str, float, dict] | None = None
         self._worker: Managed | None = None
         self._fallback: dict[str, str] | None = None
         self._offered_format = ""
@@ -90,11 +228,13 @@ class LocalService:
 
     def start_lifespan(self) -> None:
         self._closed = False
-        if self.config.mode == "managed" and self.config.autostart and self._state == "stopped":
+        if (self.config.mode == "managed" and self.config.autostart and self._state == "stopped"
+                and not self._controls.locked()):
             self._launch(update=False)
 
     async def close(self) -> None:
         self._closed = True
+        self._removal = None
         async with self._controls:
             try:
                 if self.benchmark:
@@ -158,10 +298,22 @@ class LocalService:
         # Share an in-flight probe even when a dashboard request disconnects.
         now = time.monotonic()
         if self._probe is None or self._probe.done() and (refresh or now >= self._expires):
-            self._probe = asyncio.create_task(asyncio.to_thread(hardware.detect))
+            self._probe = asyncio.create_task(asyncio.to_thread(_detect))
             self._expires = now + _PROBE_SECONDS
         machine = await asyncio.shield(self._probe)
         return {**machine, "scope": "proxy"}
+
+    async def _inventory(self, *, refresh: bool = False) -> list[dict]:
+        async def scan() -> list[dict]:
+            rows = await asyncio.to_thread(_inventory)
+            # A slow scan must not expire before its own snapshot can use it.
+            if self._scan is asyncio.current_task():
+                self._scan_expires = time.monotonic() + _INVENTORY_SECONDS
+            return rows
+
+        if self._scan is None or self._scan.done() and (refresh or time.monotonic() >= self._scan_expires):
+            self._scan = asyncio.create_task(scan())
+        return await asyncio.shield(self._scan)
 
     def _measurements(self) -> dict[str, Any]:
         if self.benchmark:
@@ -169,6 +321,10 @@ class LocalService:
         return {"state": "unavailable", "busy": False, "results": [], "verified_context": None}
 
     async def _plan(self, config: Config, machine: dict[str, Any], measurements: dict | None = None) -> dict[str, Any]:
+        if config.weights_id:
+            rows = await self._inventory()
+            machine = {**machine, "library": [row for row in rows if row.get("id") == config.weights_id
+                                              and row.get("source") in ("huggingface", "folder")]}
         if config == self.config and config.mode == "managed":
             data = measurements or self._measurements()
             rows = [row for row in data["results"] if row.get("stale") is False and row.get("validated") is True]
@@ -216,17 +372,21 @@ class LocalService:
         machine = await self._hardware(refresh=refresh)
         while True:
             config = self.config
+            inventory = await self._inventory(refresh=refresh)
+            refresh = False
             benchmark = self._measurements()
             plan, details = await asyncio.gather(self._plan(config, machine, benchmark), asyncio.to_thread(_details, config))
-            if config == self.config:
+            if config == self.config and self._scan and self._scan.done() and self._scan.result() is inventory:
                 break
         state = self.state
         message, code = self._message, self._error_code
         if state == "error" and self._state == "ready":
             message, code = "The managed server is no longer verified. Start it again.", "local_validation"
         worker = self._worker if state == "ready" else None
-        return {**details, "settings": asdict(config), "presets": presets(), "hardware": machine,
-                "queued": getattr(self, "queued", 0), "benchmark": benchmark,
+        settings = asdict(config)
+        return {**details, "settings": settings, "config_stamp": results._digest(settings),
+                "presets": presets(), "hardware": machine,
+                "inventory": inventory, "assistant": _assistant(), "queued": self.queued, "benchmark": benchmark,
                 "effective": getattr(worker, "effective", {}), "requested": getattr(worker, "requested", {}),
                 "revision": getattr(worker, "revision", None),
                 "plan": self._evidence(config, plan), "verified": state == "ready", "error_code": code,
@@ -251,10 +411,76 @@ class LocalService:
         finally:
             self._checking -= 1
 
+    def _idle_for_removal(self) -> None:
+        if (self._closed or self.active or self.queued or self._checking or self._committing
+                or self._state != "stopped" or self.config.mode == "external" or self._worker is not None
+                or self._starting and not self._starting.done() or self.benchmark and self.benchmark.busy):
+            raise ProviderError("local_busy", "Stop local inference and wait for requests to finish first.", 409)
+
+    async def _checked_removal(self, item: str) -> dict:
+        from ..mlx_support import MLX, weights
+
+        self._idle_for_removal()
+        try:
+            plan = await asyncio.to_thread(_removal_plan, item)
+        except ProviderError:
+            raise
+        except Exception:
+            raise ProviderError("local_removal", "Could not verify the local model and startup settings.", 409) from None
+        self._idle_for_removal()
+        _check_selection(self.config, plan)
+        settings, live = get_settings(), MLX.snapshot()
+        _check_assistant(settings.mlx_mode, weights(settings.mlx_model), plan)
+        _check_assistant(live["mode"], live["model"], plan)
+        return plan
+
+    async def preview_removal(self, item: str, host: str) -> dict:
+        async with self._controls:
+            self._removal = None
+            plan = await self._checked_removal(item)
+            offer = secrets.token_hex(16)
+            self._removal = offer, host, time.monotonic() + _OFFER_SECONDS, plan
+            details = {key: plan[key] for key in ("id", "source", "repo", "bytes", "files", "scope", "revision")}
+            return {**details, "offer": offer}
+
+    async def remove(self, item: str, host: str, offer: str, *, confirm: bool) -> None:
+        if confirm is not True:
+            raise ProviderError("needs_confirmation", "Confirm removal after reviewing the affected files.", 409)
+        await self._finish(self._remove(item, host, offer))
+
+    async def _remove(self, item: str, host: str, offer: str) -> None:
+        from ..mlx_support import MLX
+
+        async with self._controls:
+            pending, self._removal = self._removal, None
+            stale = ProviderError("local_stale", "Preview the current files again before removing them.", 409)
+            if (not pending or (offer, host) != pending[:2] or item != pending[3]["id"]
+                    or time.monotonic() >= pending[2]):
+                raise stale
+            # MLX.follow uses a separate lock when applying assistant settings.
+            async with MLX._serving or nullcontext():
+                plan = await self._checked_removal(item)
+                if plan != pending[3] or time.monotonic() >= pending[2]:
+                    raise stale
+                try:
+                    await asyncio.to_thread(_remove_weights, plan, pending[2])
+                except ProviderError:
+                    raise
+                except Exception:
+                    raise ProviderError("local_removal", "Could not remove the model. Refresh the inventory.", 409) from None
+                finally:
+                    self._scan = self._probe = None
+                self._message = "Model files moved to recovery. " + plan["scope"]
+
     async def change(self, action: str, *, settings: dict[str, Any] | None = None, confirm: bool = False,
-                     fallback: dict[str, str] | None = None) -> None:
+                     fallback: dict[str, str] | None = None, remote: bool = False,
+                     config_stamp: str | None = None) -> None:
         # A disconnected dashboard must not release the lock halfway through a file replace or a stop.
-        changing = asyncio.create_task(self._change(action, settings, confirm, fallback))
+        await self._finish(self._change(action, settings, confirm, fallback, remote, config_stamp))
+
+    @staticmethod
+    async def _finish(operation) -> None:
+        changing = asyncio.create_task(operation)
         try:
             await asyncio.shield(changing)
         except asyncio.CancelledError:
@@ -262,14 +488,20 @@ class LocalService:
             raise
 
     async def _save(self, config: Config) -> None:
-        if config.mode == "managed":
-            await asyncio.to_thread(profiles.remember, config)
-        await asyncio.to_thread(config.save)
-        self.config = config
+        try:
+            await asyncio.to_thread(_save_settings, config)
+            self.config = config
+        finally:
+            self._scan = None
 
     async def _change(self, action: str, settings: dict[str, Any] | None, confirm: bool,
-                      fallback: dict[str, str] | None) -> None:
+                      fallback: dict[str, str] | None, remote: bool, config_stamp: str | None) -> None:
         async with self._controls:
+            if config_stamp is not None and config_stamp != results._digest(asdict(self.config)):
+                raise ProviderError("local_stale", "Local settings changed. Refresh and confirm again.", 409)
+            self._removal = None
+            if remote and action not in ("stop", "cancel") and any(_selection(self.config)):
+                raise ProviderError("forbidden", "Control this installed selection on the host computer.", 403)
             if action == "cancel" and self.benchmark:
                 await self.benchmark.cancel()
                 return
@@ -278,6 +510,8 @@ class LocalService:
             if action == "save" and settings is not None:
                 previous = self.config
                 config = previous.updated(settings)
+                if remote and any(_selection(config)):
+                    raise ProviderError("forbidden", "Choose installed files on the host computer.", 403)
                 if confirm is not True and (config.mode == "managed" or config.autostart and not previous.autostart
                                             or config.auto_update and not previous.auto_update
                                             or config.memory_override and not previous.memory_override):
@@ -299,6 +533,12 @@ class LocalService:
                 raise ProviderError("needs_confirmation", "Confirm installation and model download before starting.", 409)
             if self.state == "starting":
                 raise ProviderError("local_busy", "The local server is already starting.", 409)
+            if action == "update" and self.config.runtime_id:
+                raise ProviderError("local_build", "Update this external runtime separately or save another selection.", 409)
+            if action == "download" and self.config.weights_id:
+                raise ProviderError("local_disk", "Installed weights are offline only. Save a download selection first.", 409)
+            if action == "fallback" and any(_selection(self.config)):
+                raise ProviderError("local_stale", "Save a new selection before changing installed files.", 409)
             if action in ("benchmark", "apply"):
                 if not self.benchmark or self.state != "ready" or not settings:
                     raise ProviderError("local_benchmark", "Start and verify a managed server before benchmarking.", 409)
@@ -307,12 +547,16 @@ class LocalService:
                 else:
                     machine = await self._hardware(refresh=True)
                     config = self.benchmark.recommendation(settings["id"])
+                    if _selection(config) != _selection(self.config):
+                        raise ProviderError("local_stale", "Save the installed selection before applying settings.", 409)
                     await self._apply(config, machine)
                 return
             if action == "restore":
                 saved = await asyncio.to_thread(profiles.last_working)
                 if not saved:
                     raise ProviderError("local_restore", "No verified configuration to restore.", 409)
+                if _selection(saved) != _selection(self.config):
+                    raise ProviderError("local_stale", "Save the installed selection before restoring settings.", 409)
                 config = saved.updated({"autostart": False, "auto_update": False, "memory_override": False})
                 await self._stop()
                 await self._save(config)
@@ -338,6 +582,8 @@ class LocalService:
         return any(f["engine"] == row["engine"] and f["accelerator"] == row["accelerator"] for f in self._failures)
 
     async def _alternatives(self, machine: dict[str, Any]) -> list[dict[str, Any]]:
+        if any(_selection(self.config)):
+            return []
         auto = self.config.updated({"engine": "auto", "accelerator": "auto"})
         plan = await self._plan(auto, machine)
         return [row for row in plan["candidates"] if row["eligible"] and row["compatible"] and not self._tried(row)]
@@ -354,6 +600,8 @@ class LocalService:
 
     async def _start(self, update: bool, approved: list[dict[str, Any]] | None, *, download: bool = False) -> None:
         try:
+            if self.config.weights_id:
+                await self._inventory(refresh=True)
             machine = await self._hardware(refresh=not approved)
             await self._select(machine, update, approved, download)
         except ProviderError as exc:
@@ -361,6 +609,8 @@ class LocalService:
         except Exception:
             self._state, self._error_code = "error", "local_load"
             self._message = "Could not start the local server. Check the settings and try again."
+        finally:
+            self._scan = None
 
     async def _select(self, machine: dict[str, Any], update: bool, approved: list[dict[str, Any]] | None,
                       download: bool) -> None:
@@ -403,6 +653,8 @@ class LocalService:
     async def _download(self, row: dict[str, Any]) -> None:
         from . import managed, weights
 
+        if self.config.weights_id:
+            raise ProviderError("local_disk", "Installed weights are offline only.", 409)
         engine = row["engine"]
         root = config_dir().absolute() / "local-inference" / engine
         try:

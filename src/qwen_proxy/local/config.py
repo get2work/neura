@@ -153,6 +153,8 @@ class Config:
     revision: str = ""
     model_file: str = ""
     tuning: dict[str, int | str] = field(default_factory=dict, hash=False)
+    runtime_id: str = ""
+    weights_id: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.tuning, dict):
@@ -171,6 +173,8 @@ class Config:
             raise _invalid("Unknown local inference setting.")
         if self.mode != "external" and changes.get("mode") == "external":
             changes = {"tuning": {}, "projector": "auto", "revision": "", "model_file": "", **changes}
+        if self.mode == "managed" and changes.get("mode") in ("external", "off"):
+            changes = {"runtime_id": "", "weights_id": "", **changes}
         config = replace(self, **changes)
         config._validate()
         return config
@@ -178,6 +182,14 @@ class Config:
     def _validate(self) -> None:
         if self.mode not in ("off", "managed", "external") or self.engine not in ("auto", *_ENGINES):
             raise _invalid("Choose a local inference mode and a supported engine.")
+        for key in ("runtime_id", "weights_id"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or value and not re.fullmatch("[0-9a-f]{32}", value):
+                raise _invalid(f"Choose a detected {key} or leave it blank.")
+        if (self.runtime_id or self.weights_id) and (self.mode != "managed" or self.engine == "auto"):
+            raise _invalid("Select a specific managed engine to reuse a runtime or local weights.")
+        if self.runtime_id and self.auto_update:
+            raise _invalid("Turn off automatic updates to use an existing runtime.")
         if self.accelerator not in ("auto", "cuda", "vulkan", "rocm", "metal", "cpu"):
             raise _invalid("Choose a supported local accelerator.")
         if not isinstance(self.preset, str) or self.preset not in _PRESETS:
@@ -280,6 +292,8 @@ class Config:
             return self.model
         if self.mode == "off":
             raise _invalid("Local inference is off.")
+        if (self.runtime_id or self.weights_id) and engine != self.engine:
+            raise _invalid("The selected installation requires the configured engine.")
         return self._repository(engine)
 
     @classmethod

@@ -83,7 +83,12 @@ test("Managed: separate, explicit consent for setup, download and update; stop d
   change("structured", true);
   change("autostart", true);
   change("auto_update", true);
-  assert.match(panel.textContent, /MLX ~24 GB.*\n.*llama.cpp ~24 GB.*\n.*15.69 GB.*3.85 GB/);
+  const setupCard = panel.querySelector(".local-setup");
+  assert.match(setupCard.textContent, /MLX ~24 GB/);
+  assert.doesNotMatch(setupCard.textContent, /15.69 GB/, "Auto on Apple Silicon should not quote unrelated GGUF weights");
+  change("engine", "llama");
+  assert.match(setupCard.textContent, /llama.cpp ~24 GB.*\n.*15.69 GB.*3.85 GB/);
+  change("engine", "auto");
   await click("save");
   assert.match(document.querySelector("dialog").textContent, /automatically.*week.*prereleases.*tens of GB.*license/);
   await answer("Cancel");
@@ -113,6 +118,61 @@ test("Managed: separate, explicit consent for setup, download and update; stop d
   await answer("Update and start");
   assert.deepEqual(posts.at(-1), ["/local/update", { confirm: true }, "test"]);
   assert.equal(posts.length, 4);
+});
+
+test("save, start and update bind consent to the reviewed setup, not a replacement", async (t) => {
+  const { data, panel, posts, plans, replies, reads } = await setup(t);
+  const { item } = detected(data);
+  item.location = "HF_HOME";
+  const initial = data.config_stamp = "a".repeat(64);
+  await click("refresh");
+  await useModel();
+  await click("save");
+  const next = { ...data.settings, ...item.settings };
+  assert.deepEqual(plans[0][1], { settings: next });
+  data.settings = next;
+  data.state = "stopped";
+  const pinned = data.config_stamp = "b".repeat(64);
+  await answer("Save setup");
+  assert.deepEqual(posts[0][1], { settings: next, confirm: true, config_stamp: initial });
+  await click("update");
+  await answer("Update and start");
+  assert.deepEqual(posts.at(-1), ["/local/update", { confirm: true, config_stamp: pinned }, "test"]);
+  await click("start");
+  assert.match(document.querySelector("dialog").textContent, /HF_HOME.*No model download/);
+  const before = reads.length;
+  data.config_stamp = "c".repeat(64);
+  data.settings = snapshot("managed").settings;
+  replies.push(Response.json({ error: { message: "Local setup changed. Review again." } }, { status: 409 }));
+  await answer("Start server");
+  assert.equal(reads.length, before + 1);
+  assert.deepEqual(posts.slice(2), [["/local/start", { confirm: true, config_stamp: pinned }, "test"]]);
+  assert.match(panel.textContent, /Local setup changed/);
+  await click("start");
+  assert.match(document.querySelector("dialog").textContent, /tens of GB/);
+  await answer("Cancel");
+});
+
+test("a changed stamp alone withdraws approval, but never accompanies stop or fallback", async (t) => {
+  const { data, posts, tab } = await setup(t, "managed");
+  data.config_stamp = "a".repeat(64);
+  await click("refresh");
+  change("context", 4096);
+  await click("save");
+  data.config_stamp = "b".repeat(64);
+  await click("refresh");
+  await answer("Save setup");
+  assert.deepEqual(posts, []);
+  assert.ok(tab.unsaved());
+  await click("discard");
+  data.state = "ready";
+  await click("refresh");
+  data.state = "stopped";
+  data.fallback = { engine: "llama", accelerator: "cpu", repo: "owner/Muse-GGUF", offer: "first" };
+  await click("stop");
+  await click("fallback");
+  await answer("Use alternative");
+  assert.deepEqual(posts, [["/local/stop", {}, "test"], ["/local/fallback", { ...data.fallback, confirm: true }, "test"]]);
 });
 
 test("Connect: loopback discovery is explicit, unsaved and independent of status polls", async (t) => {
@@ -357,7 +417,18 @@ test("Dashboard distinguishes host VRAM from shared memory and confirmed activit
   await answer("Stop and save");
   assert.deepEqual(posts, [["/local", { settings: data.settings, confirm: true }, "test"]]);
   assert.equal(panel.querySelector(".badge").textContent, "Off");
-  assert.match(panel.querySelector(".local-performance").textContent, /local\/muse \(configured\)/);
+  const performance = panel.querySelector(".local-performance");
+  assert.ok(performance.hidden);
+  assert.doesNotMatch(performance.textContent, /\(configured\)/);
+  data.samples = [{ model: "local/muse", ok: true, duration_ms: 1000, completion: 6, at: 123 }];
+  await click("refresh");
+  assert.equal(performance.hidden, false);
+  assert.match(performance.textContent, /local\/muse.*6 tok\/s/);
+  assert.doesNotMatch(performance.textContent, /\(configured\)/);
+  data.settings.mode = "managed";
+  data.state = "stopped";
+  await click("refresh");
+  assert.match(performance.textContent, /local\/muse \(configured\)/);
 });
 
 test("An older status read cannot overwrite a confirmed stop", async (t) => {
@@ -476,7 +547,7 @@ test("GGUF file and vision controls are scoped, and Connect clears managed setti
   change("model", "test");
   change("queue_timeout", 19);
   await click("save");
-  assert.deepEqual(posts[0][1].settings, { ...data.settings, mode: "external", preset: "custom", model: "test", queue_timeout: 19,
+  assert.deepEqual(posts[0][1].settings, { ...data.settings, mode: "external", preset: "custom", model: "test", engine: "auto", queue_timeout: 19,
     tuning: {}, revision: "", model_file: "", projector: "auto" });
 });
 
@@ -513,6 +584,7 @@ test("Remote management and lab actions use the selected device only, not the pr
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const data = snapshot("managed");
   delete data.settings.url;
+  data.config_stamp = "a".repeat(64);
   const row = { id: "studio", binding: "e".repeat(64), name: "Studio", address: "https://192.168.0.2:1234", online: true, allow_management: true, snapshot: data };
   const requests = [];
   globalThis.sessionStorage = { getItem: () => row.id };
@@ -544,7 +616,7 @@ test("Remote management and lab actions use the selected device only, not the pr
   await click("plan");
   assert.equal(requests.at(-1)[1].path, "/local/plan");
   assert.ok(!Object.hasOwn(requests.at(-1)[1].body.settings, "url"));
-  assert.ok(requests.some(([, request]) => request.path === "/local/start" && request.body.confirm));
+  assert.deepEqual(requests.find(([, request]) => request.path === "/local/start")[1].body, { confirm: true, config_stamp: data.config_stamp });
   assert.ok(requests.every(([url, request]) => url === "/ui/api/local/device" && request.device === row.id));
   await click("discard");
   await click("start");
@@ -566,6 +638,278 @@ test("Remote management and lab actions use the selected device only, not the pr
   assert.equal(requests.filter(([, request]) => request.path === "/local/start").length, 1, "do not transfer approval to a replacement");
   assert.ok(!requests.some(([, request]) => request.binding === row.binding));
   assert.ok(requests.every(([, request]) => request.binding === "e".repeat(64)));
+});
+
+const hidden = (key) => {
+  for (let node = byId(key); node; node = node.parentNode) if (node.hidden) return true;
+  return false;
+};
+
+function detected(data, source = "huggingface") {
+  Object.assign(data.settings, { runtime_id: "", weights_id: "" });
+  const runtime = { id: "b".repeat(32), engine: "mlx", source: "assistant", name: "MLX-VLM", version: "1.2", usable: true };
+  data.assistant = { state: "ready", model: "helper/4b" };
+  data.hardware.engine_status = { mlx: "not_installed" };
+  data.hardware.runtimes = [runtime, { ...runtime, id: "c".repeat(32), name: "MLX core", source: "current", usable: false,
+    reason: "MLX core is a library, not the MLX-VLM server." }];
+  const id = "d".repeat(32);
+  const settings = { engine: "mlx", mode: "managed", model: "owner/Muse-MLX", preset: "muse", alias: "muse-mlx", quant: "",
+    revision: "e".repeat(40), model_file: "", vision: false, projector: "auto", weights_id: source === "managed" ? "" : id };
+  const item = { settings, id, source, repo: settings.model, engine: settings.engine, complete: true, usable: true, files: ["chat.safetensors"] };
+  data.inventory = [item];
+  return { runtime, item };
+}
+
+async function useModel() {
+  const use = byId("inventory").querySelectorAll("button").find((button) => button.textContent === "Use model");
+  assert.ok(!use.disabled && !use.hidden);
+  use.click();
+  await idle();
+}
+
+test("Quick setup shows guidance and precise values without opening unsupported runtime controls", async (t) => {
+  const { panel, posts, plans, tab } = await setup(t);
+  assert.match(panel.querySelector(".local-advice").textContent, /Auto.*MLX.*8192/);
+  await click("managed");
+  assert.ok(hidden("quant") && hidden("model_file") && hidden("gpu_layers"));
+  const folds = panel.querySelectorAll(".local-fold");
+  assert.ok(folds.every((fold) => !fold.open));
+  for (const key of ["context", "max_tokens", "concurrency", "temperature", "top_p", "gpu_layers"]) {
+    const slider = byId(key + "-slider");
+    assert.equal(slider.type, "range");
+    assert.ok(slider.getAttribute("aria-valuetext").startsWith(byId(key).value));
+    assert.match(byId(key + "-tip").textContent, /Recommended:/);
+  }
+  const tip = byId("vision-tip");
+  assert.match(tip.textContent, /pictures.*Recommended:.*text-only/i);
+  const button = tip.parentNode.querySelector("button");
+  button.dispatchEvent(new Event("focus"));
+  assert.equal(tip.hidden, false);
+  button.dispatchEvent(new Event("keydown", { key: "Escape" }));
+  assert.ok(tip.hidden);
+  button.click();
+  assert.equal(tip.hidden, false);
+  button.click();
+  assert.equal(byId("vision").checked, false);
+  change("temperature-slider", 0.23);
+  change("top_p", 0.967321);
+  assert.equal(byId("temperature").value, "0.23");
+  assert.deepEqual(plans, []);
+  await click("plan");
+  assert.equal(plans[0][1].settings.temperature, 0.23);
+  assert.equal(plans[0][1].settings.top_p, 0.967321);
+  assert.match(panel.querySelector(".local-advice").textContent, /MLX.*Suggested: 4096/);
+  assert.equal(byId("context").value, "8192");
+  await click("apply");
+  assert.equal(byId("context-slider").getAttribute("aria-valuetext"), "4096");
+  assert.ok(byId("context").closest("details").open);
+  change("engine", "llama");
+  assert.equal(hidden("gpu_layers"), false);
+  change("gpu_layers", 2);
+  change("quant", "Q8_0");
+  change("engine", "auto");
+  assert.ok(hidden("quant"));
+  await click("plan");
+  assert.equal(plans.at(-1)[1].settings.gpu_layers, -1);
+  assert.equal(plans.at(-1)[1].settings.quant, "");
+  await click("discard");
+  assert.equal(byId("temperature-slider").getAttribute("aria-valuetext"), "0.7");
+  assert.equal(tab.unsaved(), false);
+  assert.deepEqual(posts, []);
+});
+
+test("Off prioritizes inventory over performance and only warns about a running repair assistant", async (t) => {
+  const { data, panel } = await setup(t);
+  detected(data);
+  data.assistant.state = "off";
+  await click("refresh");
+  const layout = [...panel.querySelector(".local-layout").children];
+  const graph = panel.querySelector(".local-performance");
+  assert.ok(layout.indexOf(panel.querySelector(".local-lab")) < layout.indexOf(graph));
+  assert.ok(graph.hidden);
+  const host = panel.querySelector(".local-hardware");
+  assert.doesNotMatch(host.textContent, /Settings →|If busy/);
+  assert.ok(host.querySelectorAll("p").some((p) => p.textContent === "Detected: MLX-VLM"));
+  assert.match(host.querySelector("details").textContent, /MLX-VLM · 1.2 · Repair assistant/);
+  data.assistant.state = "busy";
+  await click("refresh");
+  assert.match(host.textContent, /Settings → Models & answers → Local assistance/);
+  data.assistant.state = "unavailable";
+  await click("refresh");
+  assert.doesNotMatch(host.textContent, /Settings →/);
+});
+
+test("Duplicate runtime sources have stable short IDs in options, detection details and consent only when needed", async (t) => {
+  const { data, panel, posts, plans } = await setup(t, "managed");
+  const { runtime } = detected(data);
+  const first = { ...runtime, source: "venv", id: "a".repeat(32) };
+  const second = { ...first, id: "f".repeat(32) };
+  data.hardware.runtimes.push(first, second, { ...first, id: "/private/venv/python" });
+  await click("refresh");
+  const label = (id) => byId("runtime_id").options.find((o) => o.value === id).textContent;
+  const selected = label(second.id);
+  assert.match(selected, /Virtual environment.*ffffffff/);
+  assert.match(label(first.id), /Virtual environment.*aaaaaaaa/);
+  assert.equal(label(runtime.id), "MLX-VLM · 1.2 · Repair assistant");
+  assert.ok(!byId("runtime_id").options.some((o) => o.value.includes("private")));
+  const host = panel.querySelector(".local-hardware");
+  assert.ok(host.querySelector("details").textContent.includes(selected));
+  assert.doesNotMatch(panel.textContent, /private\/venv|a{32}|f{32}/);
+  change("runtime_id", second.id);
+  data.hardware.runtimes.reverse();
+  await click("refresh");
+  assert.equal(label(second.id), selected);
+  await click("save");
+  assert.equal(plans.at(-1)[1].settings.runtime_id, second.id);
+  assert.ok(document.querySelector("dialog").textContent.includes(selected));
+  await answer("Cancel");
+  assert.deepEqual(posts, []);
+});
+
+test("Managed mode alone allows Use model, not removal; edits still block both until reverted", async (t) => {
+  const { data, tab, posts, plans } = await setup(t);
+  const { item } = detected(data);
+  data.can_remove = item.removable = true;
+  await click("refresh");
+  const [use, remove] = byId("inventory").querySelectorAll("button");
+  assert.equal(remove.disabled, false);
+  await click("managed");
+  assert.ok(tab.unsaved());
+  assert.equal(use.disabled, false);
+  assert.equal(byId("inventory-jump").textContent, "Use a local model");
+  assert.ok(remove.disabled);
+  remove.dispatchEvent(new Event("click"));
+  change("context", 16384);
+  assert.ok(use.disabled && remove.disabled);
+  use.dispatchEvent(new Event("click"));
+  assert.equal(byId("context").value, "16384");
+  change("context", data.settings.context);
+  assert.equal(use.disabled, false);
+  change("preset-other", true);
+  assert.ok(use.disabled);
+  await click("discard");
+  await click("managed");
+  await click("refresh");
+  await useModel();
+  assert.equal(byId("repository").value, item.repo);
+  assert.ok(use.disabled && remove.disabled);
+  assert.deepEqual(plans, []);
+  assert.deepEqual(posts, []);
+});
+
+test("Reusing the assistant requires a choice, hides updates and never substitutes a missing runtime", async (t) => {
+  const { data, panel, posts, plans, tab } = await setup(t, "managed");
+  const { runtime } = detected(data);
+  data.settings.auto_update = true;
+  await click("refresh");
+  const host = panel.querySelector(".local-hardware").textContent;
+  assert.match(host, /MLX-VLM.*Repair assistant/);
+  assert.match(host, /Settings → Models & answers → Local assistance/);
+  assert.match(host, /MLX core is a library/);
+  assert.doesNotMatch(host, /MLX not installed/i);
+  assert.equal(tab.unsaved(), false);
+  assert.equal(byId("engine").value, "auto");
+  assert.deepEqual(byId("runtime_id").options.map((item) => item.value), ["", runtime.id]);
+  change("runtime_id", runtime.id);
+  assert.equal(byId("engine").value, "mlx");
+  assert.ok(hidden("auto_update") && hidden("update") && hidden("install_timeout") && hidden("upgrade_timeout"));
+  assert.deepEqual(posts, []);
+  assert.deepEqual(plans, []);
+  await click("save");
+  const next = { ...data.settings, runtime_id: runtime.id, engine: "mlx", auto_update: false };
+  assert.deepEqual(plans.at(-1)[1].settings, next);
+  assert.match(document.querySelector("dialog").textContent, /Use existing MLX-VLM.*without installing or updating/);
+  data.settings = next;
+  await answer("Save setup");
+  assert.deepEqual(posts[0][1].settings, next);
+  await click("update");
+  assert.equal(document.querySelector("dialog"), null);
+  await click("start");
+  runtime.usable = false;
+  await click("refresh");
+  await answer("Start server");
+  assert.equal(posts.length, 1, "disappearance during confirmation withdraws approval");
+  assert.ok(byId("start").disabled && byId("plan").disabled);
+  assert.equal(byId("runtime_id").value, runtime.id);
+  assert.equal(tab.unsaved(), false);
+  change("runtime_id", "");
+  assert.equal(byId("plan").disabled, false);
+});
+
+test("Use model stages exact local files and source without a request; an unavailable ID never downloads", async (t) => {
+  const { data, panel, posts, plans, tab } = await setup(t);
+  const { item, runtime } = detected(data);
+  item.location = "Default Hub cache";
+  await click("refresh");
+  await click("inventory-jump");
+  assert.equal(document.activeElement, byId("inventory"));
+  await useModel();
+  assert.ok(tab.unsaved());
+  assert.equal(byId("repository").value, item.repo);
+  assert.match(panel.querySelector(".local-setup").textContent, /Hugging Face cache.*Default Hub cache.*No model download/);
+  assert.deepEqual(posts, []);
+  assert.deepEqual(plans, []);
+  change("runtime_id", runtime.id);
+  change("temperature", 0.331);
+  const next = { ...data.settings, ...item.settings, runtime_id: runtime.id, temperature: 0.331 };
+  await click("save");
+  assert.deepEqual(plans[0][1].settings, next);
+  assert.match(document.querySelector("dialog").textContent, /Default Hub cache.*No model download/);
+  data.settings = next;
+  data.state = "stopped";
+  await answer("Save setup");
+  assert.deepEqual(posts, [["/local", { settings: next, confirm: true }, "test"]]);
+  assert.equal(tab.unsaved(), false);
+  await click("start");
+  data.inventory = [];
+  await click("refresh");
+  await answer("Start server");
+  assert.ok(byId("start").disabled && byId("plan").disabled && byId("update").disabled);
+  assert.match(panel.querySelector(".local-setup").textContent, /Selected files unavailable/);
+  const download = panel.querySelectorAll("button").find((button) => button.textContent === "Download weights");
+  assert.ok(download.hidden && download.disabled);
+  change("context", 4096);
+  assert.ok(byId("save").disabled);
+  assert.equal(posts.length, 1);
+  data.inventory = [item];
+  await click("refresh");
+  change("revision", "a".repeat(40));
+  await click("plan");
+  assert.equal(plans.at(-1)[1].settings.weights_id, "");
+  assert.equal(plans.at(-1)[1].settings.runtime_id, runtime.id);
+  await click("discard");
+  await click("external");
+  change("model", "test");
+  await click("save");
+  const external = posts.at(-1)[1].settings;
+  assert.equal(external.mode, "external");
+  for (const key of ["runtime_id", "weights_id", "revision", "model_file", "quant"]) assert.equal(external[key], "", key);
+});
+
+test("Managed inventory also loads an exact draft; a custom alias change releases local files", async (t) => {
+  const { data, posts, plans, tab } = await setup(t);
+  const { item } = detected(data, "managed");
+  await click("refresh");
+  await useModel();
+  await click("plan");
+  assert.deepEqual(plans[0][1].settings, { ...data.settings, ...item.settings });
+  await click("discard");
+  const custom = detected(data, "folder").item;
+  custom.settings.preset = "custom";
+  await click("refresh");
+  await useModel();
+  await click("plan");
+  assert.deepEqual(plans.at(-1)[1].settings, { ...data.settings, ...custom.settings });
+  change("alias", "my-chat");
+  assert.equal(byId("repository").value, "", "a local folder must never become a download source");
+  assert.equal(byId("revision").value, "");
+  assert.ok(byId("plan").disabled);
+  change("repository", "example/my-chat");
+  await click("plan");
+  assert.equal(plans.at(-1)[1].settings.weights_id, "");
+  await click("discard");
+  assert.equal(tab.unsaved(), false);
+  assert.deepEqual(posts, []);
 });
 
 test("Fresh #local dashboard: keyboard navigation, restart warning and separate repair settings", async (t) => {

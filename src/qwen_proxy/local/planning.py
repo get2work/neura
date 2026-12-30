@@ -56,7 +56,7 @@ def _device(hw: dict, accelerator: str) -> dict:
     return next((d for d in hw.get("gpu_devices", []) if accelerator in d.get("runtimes", [])), hw)
 
 
-def _platform(hw: dict, engine: str, accelerator: str) -> tuple[str, str]:
+def _platform(hw: dict, engine: str, accelerator: str, reuse: bool) -> tuple[str, str]:
     system, arch = hw.get("platform"), hw.get("arch")
     apple = system == "Darwin" and arch == "arm64"
     x64 = system in ("Windows", "Linux") and arch in ("x86_64", "amd64", "AMD64")
@@ -67,7 +67,7 @@ def _platform(hw: dict, engine: str, accelerator: str) -> tuple[str, str]:
     if not (apple or x64):
         return "local_architecture", "No managed build for this operating system and architecture."
     if accelerator == "cpu":
-        if "available" in hw and engine not in hw["available"]:
+        if not reuse and "available" in hw and engine not in hw["available"]:
             return "local_build", "No managed CPU build detected."
         return "", ""
     if (accelerator == "metal") != apple or accelerator == "rocm" and system != "Linux":
@@ -80,7 +80,7 @@ def _platform(hw: dict, engine: str, accelerator: str) -> tuple[str, str]:
     compute = device.get("compute_capability", hw.get("cuda_compute_capability"))
     if engine == "vllm" and compute is not None and compute < 7.5:
         return "local_architecture", "Managed vLLM needs CUDA compute capability 7.5 or newer."
-    if "available" in hw and engine not in hw["available"]:
+    if not reuse and "available" in hw and engine not in hw["available"]:
         return "local_build", "No managed build detected for this runtime."
     return "", ""
 
@@ -109,6 +109,22 @@ def _capacity(total: float | None, free: float | None, reserve: float) -> float 
     return round(min(limits), 2) if limits else None
 
 
+def selected_runtime(config: Config, hw: dict) -> dict | None:
+    if not config.runtime_id:
+        return None
+    return next((row for row in hw.get("runtimes", []) if row.get("id") == config.runtime_id
+                 and row.get("engine") == config.engine and row.get("source") != "managed"), None)
+
+
+def selected_weights(config: Config, hw: dict) -> dict | None:
+    if not config.weights_id:
+        return None
+    from . import library
+
+    return next((row for row in hw.get("library", []) if row.get("id") == config.weights_id
+                 and type(row.get("bytes")) is int and row["bytes"] > 0 and library.matches(config, row)), None)
+
+
 @dataclass(frozen=True)
 class _Budget:
     ram: float | None
@@ -117,6 +133,7 @@ class _Budget:
     shared: bool
     disk: float | None
     single: float | None
+    local_size: float | None
 
     @classmethod
     def for_backend(cls, hw: dict, accelerator: str, config: Config) -> _Budget:
@@ -125,8 +142,10 @@ class _Budget:
         ram = _capacity(total, hw.get("ram_available_gb"), reserve)
         gpu = _device(hw, accelerator)
         disk = hw.get("disk_free_gb")
+        local = selected_weights(config, hw)
+        size_gb = local["bytes"] / 2**30 if local else None
         if accelerator == "cpu":
-            return cls(ram, None, reserve, False, disk, None)
+            return cls(ram, None, reserve, False, disk, None, size_gb)
         shared = accelerator == "metal" or bool(gpu.get("unified", hw.get("unified")))
         size, free = gpu.get("vram_gb"), gpu.get("vram_available_gb")
         margin = config.tuning.get("gpu_reserve_mb", 0) / 1024
@@ -145,7 +164,7 @@ class _Budget:
         vram = min((n for n in limits if n is not None), default=None)
         if vram is not None and margin:
             vram = max(0.0, vram - margin)
-        return cls(ram, vram, reserve, shared, disk, device.get("max_allocation_gb"))
+        return cls(ram, vram, reserve, shared, disk, device.get("max_allocation_gb"), size_gb)
 
     def available(self, engine: str, accelerator: str) -> float | None:
         if engine != "llama":
@@ -214,12 +233,15 @@ def _placement(config: Config, engine: str, accelerator: str, budget: _Budget, l
 def _estimate(config: Config, engine: str, accelerator: str, model: str,
               budget: _Budget) -> tuple[dict, float | None, dict, str]:
     layout = context.layout(config)
-    if engine == "llama":
+    if budget.local_size is not None:
+        weights = budget.local_size
+    elif engine == "llama":
         # The downloader still requires an exact file to match the selected quant.
         weights = _GGUF.get(model, {}).get(config.llama_quant)
     else:
         weights = (_MLX if engine == "mlx" else _VLLM).get(model)
-    projector = _projector(config, engine, model)
+    # The library size already includes any selected projector.
+    projector = 0.0 if budget.local_size is not None else _projector(config, engine, model)
     slots = config.concurrency
     vision = projector + slots if config.vision and projector is not None else projector
     detail = {"weights_gb": weights, "vision_gb": vision, "os_reserve_gb": budget.reserve,
@@ -266,6 +288,9 @@ def _assess(config: Config, engine: str, accelerator: str, model: str, budget: _
     if budget.disk is not None and budget.disk < space:
         warning = f"Allow about {space:.1f} GiB for setup; only {budget.disk:.1f} GiB free on the installation drive."
         return detail, total, allocation, "local_disk", warning
+    available = budget.available(engine, accelerator)
+    if total is None and budget.local_size and available is not None and budget.local_size > available:
+        error = f"The selected weights alone exceed the {available:.1f} GiB memory budget."
     if budget.ram is not None and budget.ram < 1:
         error = "Less than 1 GiB of RAM remains after reserves for loading the model."
     if accelerator != "cpu" and budget.vram == 0:
@@ -295,9 +320,15 @@ def _installation(hw: dict, engine: str, floor: str) -> tuple[bool, str]:
 
 def _candidate(config: Config, hw: dict, engine: str, accelerator: str, model: str) -> tuple[dict, dict]:
     floor = minimum(engine, config, tools=config.tools, structured=config.structured)
-    installed, state = _installation(hw, engine, floor)
+    reuse = bool(config.runtime_id)
+    runtime = selected_runtime(config, hw) if engine == config.engine else None
+    if reuse:
+        installed = runtime is not None
+        state = "installed"
+    else:
+        installed, state = _installation(hw, engine, floor)
     budget = _Budget.for_backend(hw, accelerator, config)
-    cached = hw.get("weights_cached", {}).get(engine) is True
+    cached = budget.local_size is not None if config.weights_id else hw.get("weights_cached", {}).get(engine) is True
     unsupported = ""
     try:
         options.check(config, engine, accelerator)
@@ -308,10 +339,20 @@ def _candidate(config: Config, hw: dict, engine: str, accelerator: str, model: s
     else:
         detail, total, allocation, limit, warning = _assess(config, engine, accelerator, model, budget,
                                                             state != "installed", cached)
-    code, reason = _platform(hw, engine, accelerator)
+    code, reason = _platform(hw, engine, accelerator, reuse)
+    if not code and reuse:
+        if not runtime:
+            code, reason = "local_build", "The selected runtime is missing or belongs to another engine. Detect it again."
+        elif runtime.get("usable") is not True:
+            code, reason = "local_build", runtime.get("reason") or "The selected runtime is not usable."
+        elif not (engine == "llama" and runtime.get("version") == ""
+                  or meets(engine, runtime.get("version"), floor)):
+            code, reason = "local_build", f"Select an installed runtime at {floor} or newer, or update it separately."
+    if not code and config.weights_id and not cached:
+        code, reason = "local_format", "Local weights are incomplete, unavailable or do not match these settings."
     if not code and state == "incompatible":
         code, reason = "local_build", "The managed runtime is unavailable on this host."
-    installable = not code
+    available = not code
     repo, error = _repository(config, engine, model)
     excluded = _selection(config, engine, accelerator)
     status = "installable"
@@ -335,6 +376,8 @@ def _candidate(config: Config, hw: dict, engine: str, accelerator: str, model: s
     elif state == "outdated":
         status, code = "update_required", "local_build"
         reason = f"Update required. This selection needs {floor} or newer."
+    elif reuse:
+        reason = "Using the selected installation. Version, model and accelerator will be checked at startup."
     elif installed:
         reason = "Engine installed. Model and accelerator still need startup verification."
     else:
@@ -345,13 +388,17 @@ def _candidate(config: Config, hw: dict, engine: str, accelerator: str, model: s
     if eligible and limit == "local_memory":
         reason += " Memory override: " + warning
         code = code or limit
-    row = {"engine": engine, "accelerator": accelerator, "installed": installed, "installable": installable,
-           "compatible": installable and status != "incompatible", "recommended": False, "eligible": eligible,
+    row = {"engine": engine, "accelerator": accelerator, "installed": installed, "installable": available and not reuse,
+           "compatible": available and status != "incompatible", "recommended": False, "eligible": eligible,
            "allocation": allocation, "memory_override": eligible and limit == "local_memory",
            "status": status, "reason": reason, "code": code, "minimum": floor, "repo": repo,
            "estimated_gb": total, "weights_gb": detail["weights_gb"],
            "available_gb": budget.available(engine, accelerator),
            "format": _FORMAT[engine]}
+    if reuse:
+        row["runtime_id"] = config.runtime_id
+    if config.weights_id:
+        row["weights_id"] = config.weights_id
     if eligible and state == "installed" and hw.get("benchmarks"):
         _measurement(config, hw, row)
     return row, detail
@@ -359,7 +406,8 @@ def _candidate(config: Config, hw: dict, engine: str, accelerator: str, model: s
 
 def _measurement(config: Config, hw: dict, row: dict) -> None:
     engine, accelerator = row["engine"], row["accelerator"]
-    version = hw.get("installed_engines", hw.get("installed_versions", {})).get(engine)
+    runtime = selected_runtime(config, hw)
+    version = runtime["version"] if runtime else hw.get("installed_engines", hw.get("installed_versions", {})).get(engine)
     quant = config.llama_quant if engine == "llama" else ""
     actual = replace(config, engine=engine, accelerator=accelerator)
     settings = (results._runtime(actual), asdict(actual), results._runtime(config), asdict(config))
@@ -370,7 +418,9 @@ def _measurement(config: Config, hw: dict, row: dict) -> None:
         if (not isinstance(sample, dict) or sample.get("stale") is not False
                 or sample.get("validated", True) is not True
                 or sample.get("engine") != engine or sample.get("accelerator") != accelerator
-                or not version or sample.get("version") != version or sample.get("quant") != quant
+                or sample.get("quant") != quant
+                or version and sample.get("version") != version
+                or not version and not (runtime and meets(engine, sample.get("version"), row["minimum"]))
                 or sample.get("context") != config.context or sample.get("settings") not in settings
                 or sample.get("workload", results._WORKLOAD) != results._WORKLOAD
                 or config.revision and sample.get("revision") != config.revision
@@ -454,8 +504,7 @@ def _profile(config: Config, hw: dict, row: dict, safe: int | None) -> dict:
 def _smaller(config: Config, hw: dict, model: str, row: dict, safe: int | None) -> Config | None:
     engine, accelerator = row["engine"], row["accelerator"]
     budget = _Budget.for_backend(hw, accelerator, config)
-    _, state = _installation(hw, engine, row["minimum"])
-    install = state != "installed"
+    install = not config.runtime_id and _installation(hw, engine, row["minimum"])[1] != "installed"
     cached = hw.get("weights_cached", {}).get(engine) is True
     lower = min(config.context, max(512, config.max_tokens + 512))
     sizes = _GGUF.get(model, {}) if engine == "llama" else {}
@@ -480,7 +529,7 @@ def _suggest(config: Config, hw: dict, model: str, choices: list[tuple[dict, dic
     first = choices[0][0]
     if first["eligible"]:
         return _profile(config, hw, first, safe)
-    if (config.profile != "auto" or not first["compatible"] or config.model_file
+    if (config.profile != "auto" or not first["compatible"] or config.model_file or config.weights_id
             or first["code"] not in ("local_memory", "local_disk")):
         return _settings(config)
     trial = _smaller(config, hw, model, first, safe)
@@ -514,7 +563,11 @@ def plan(config: Config, hardware_dict: dict[str, Any]) -> dict[str, Any]:
         return {"candidates": [], "warnings": [], "breakdown": {}, "profile": config.profile,
                 "context": limits, "tuning_schema": {}, "suggested": _settings(config)}
     model = model_key(config)
-    choices = [_candidate(config, hw, engine, accelerator, model) for engine, accelerator in _OPTIONS]
+    pinned = bool(config.runtime_id or config.weights_id)
+    if pinned:
+        config._validate()
+    choices = [_candidate(config, hw, engine, accelerator, model) for engine, accelerator in _OPTIONS
+               if not pinned or config.engine == engine]
     choices.sort(key=lambda pair: _rank(config, pair[0]))
     first, detail = choices[0]
     first["recommended"] = first["eligible"]
@@ -548,11 +601,12 @@ def plan(config: Config, hardware_dict: dict[str, Any]) -> dict[str, Any]:
     if engine == "mlx" and layout and layout.window and "kv_bits" in config.tuning:
         warnings.append("MLX quantizes only the full attention cache. Sliding windows keep native precision.")
     limits.update(native=context.native(config), verified=first.get("verified_context"))
-    if first["allocation"] and first["installable"]:
+    supported = first["compatible"] if config.runtime_id else first["installable"]
+    if first["allocation"] and supported:
         limits["safe"] = _safe(config, engine, accelerator, model, budget)
-    if budget.shared and first["installable"]:
+    if budget.shared and supported:
         warnings.append("The GPU shares system RAM; unified memory is counted once.")
-    elif accelerator != "cpu" and first["installable"]:
+    elif accelerator != "cpu" and supported:
         if _device(hw, accelerator).get("vram_available_gb") is None:
             warnings.append("Free VRAM is unknown. Other GPU workloads may reduce capacity.")
         if first["engine"] == "llama" and (budget.vram or 0) < (first["estimated_gb"] or 0):

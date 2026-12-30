@@ -212,7 +212,9 @@ the page reads again instead of repeating it. See [the live test guide](LIVE_TES
 
 **Proxy host** describes the machine running Neura, not the browser or an external server's actual device use. In **Managed**, select **Preview plan** before saving. **Apply suggestions** edits the draft, not the running model. Review any change in quantization, context or concurrency. A smaller quant can mean a new download and a change in answer quality.
 
-Expand a **Server plan** row to see the minimum version, repository and six separate checks. **Installed** means a runtime was found, **Installable** that the host can provision it, **Compatible** that the format matches, **Recommended** that the planner chose it, **Running** that a worker is live and **Verified** that the running configuration passed inference. An installed runtime can still require an update. The candidate status is separate from the current server's lifecycle:
+**Detect hardware** refreshes software and model discovery as well as hardware. **Detection details** distinguishes the private chat runtime from the separate assistant, system installations and Python environments. **No private copy** doesn't mean MLX is absent. On the host, use **Model inventory → Use model**, check **Runtime source** and review the draft. Expand **Conversation & reply length** or **Sampling** for sliders and exact values; **?** explains each setting. See [reuse and detection](LOCAL.md#reuse-an-installed-model) and [removal and recovery](LOCAL.md#remove-and-recover-weights).
+
+Expand **Compare runtimes** in the plan, then a candidate row to see the minimum version, repository and six separate checks. **Installed** means a runtime was found, **Installable** that the host can provision it, **Compatible** that the format matches, **Recommended** that the planner chose it, **Running** that a worker is live and **Verified** that the running configuration passed inference. An installed runtime can still require an update. The candidate status is separate from the current server's lifecycle:
 
 | Candidate | Meaning and next step |
 |---|---|
@@ -225,7 +227,7 @@ Expand a **Server plan** row to see the minimum version, repository and six sepa
 
 After failure, review the reason for each attempt. **Review alternative** shows the proposed engine, accelerator and repository before consent. Check the actual running version after an update: a failed replacement can leave a compatible previous runtime in use only if it too passes startup verification.
 
-**Host activity** shows available telemetry, queue counts and model inventory. **Detect hardware** refreshes the hardware probe. **Requested and effective settings** separates launch choices from runtime reports. See [profiles, advanced tuning, offline trials and recovery](LOCAL.md) before using **Benchmarks**. A short startup check is not a long-context retrieval test.
+**Host activity** separates [whole-host memory from server RSS](LOCAL.md#read-memory-usage) and shows queue counts. **Requested and effective settings** separates launch choices from runtime reports. See [profiles, advanced tuning, offline trials and recovery](LOCAL.md) before using **Benchmarks**. A short startup check is not a long-context retrieval test.
 
 With [private devices](LOCAL.md#private-devices), check **Setup and server actions** before changing a model. Switching targets reloads the dashboard and loses unsaved drafts. **Device chat** has a separate one-prompt destination and authorization, not a global route.
 
@@ -352,11 +354,11 @@ The token is `secrets.token_urlsafe(32)`, made when the app is built and kept on
 
 ### Local inference API
 
-All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POSTs also require the [dashboard write checks](#tokens-and-origins) and JSON. These controls can install and run programs on the proxy computer. Successful calls return a status snapshot except for the plan preview and device list. Don't put credentials in settings, URLs, model IDs or diagnostic reports.
+All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POSTs also require the [dashboard write checks](#tokens-and-origins) and JSON. These controls can install and run programs on the proxy computer. Successful calls return a status snapshot except for plan and removal previews, the device list and relayed responses. Don't put credentials in settings, URLs, model IDs or diagnostic reports.
 
 | Method and path | Body and effect |
 |---|---|
-| `GET /ui/api/local` | Read `settings`, `presets`, `hardware`, `plan`, `state`, `engine`, `accelerator`, `verified`, `model_id`, `version`, `message`, `error_code`, `failures`, `fallback`, `active`, `queued`, `samples`, `models`, `telemetry`, `inventory`, `profiles`, `can_restore`, `requested`, `effective`, `revision` and `benchmark`. No model server contact. |
+| `GET /ui/api/local` | Read `settings`, `presets`, `hardware`, `plan`, `state`, `engine`, `accelerator`, `verified`, `model_id`, `version`, `message`, `error_code`, `failures`, `fallback`, `active`, `queued`, `samples`, `models`, `telemetry`, `inventory`, `assistant`, `can_remove`, `profiles`, `can_restore`, `requested`, `effective`, `revision` and `benchmark`. No model server contact. |
 | `POST /ui/api/local/plan` | `{"settings":{"mode":"managed","context":4096}}` previews a merge with saved settings. Returns `hardware` and `plan` (`candidates`, `breakdown`, `suggested`, `warnings`, `profile`, `context`, `tuning_schema`). No save, install, download or launch. |
 | `POST /ui/api/local/check` | `{"url":"http://127.0.0.1:1234/v1"}` lists server IDs in `models` without saving. `{}` checks the current target. |
 | `POST /ui/api/local` | `{"settings":{"mode":"external","preset":"custom","alias":"desk","url":"http://127.0.0.1:1234/v1","model":"example-id"}}` merges settings. Substitute the discovered ID. Changes stop the managed worker; saving alone does not launch one. Add top-level `"confirm":true` after consent for managed settings, enabling automation or enabling `memory_override`. |
@@ -364,7 +366,9 @@ All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POS
 | `POST /ui/api/local/update` | `{"confirm":true}` replaces the running worker with a runtime update attempt and start. |
 | `POST /ui/api/local/fallback` | After explicit approval, echo `engine`, `accelerator`, `repo` and the opaque `offer` unchanged from `snapshot.fallback` as top-level fields alongside `"confirm":true`. Don't construct an offer from a plan. On 409 `local_stale`, refresh and ask again. |
 | `POST /ui/api/local/stop` | `{}` cancels startup or stops the managed worker. Doesn't delete cached downloads. |
-| `POST /ui/api/local/detect` | `{}` refreshes hardware detection. |
+| `POST /ui/api/local/detect` | `{}` refreshes hardware, runtime and model inventory scans. Ordinary reads can reuse hardware results for 60 seconds and inventory for 20 seconds. |
+| `POST /ui/api/local/remove/preview` | `{"id":"<inventory id>"}` returns `id`, `source`, `repo`, `revision`, `files` (count), `bytes`, `scope` and a single-use `offer`. Does not move files. |
+| `POST /ui/api/local/remove` | `{"id":"<same id>","offer":"<preview offer>","confirm":true}` rechecks the selection and moves files to recovery. See restrictions below. |
 | `POST /ui/api/local/download` | `{"confirm":true}` stops the worker, downloads and checks weights, leaves it stopped. |
 | `POST /ui/api/local/restart` | `{"confirm":true}` stops and starts the saved managed setup. |
 | `POST /ui/api/local/restore` | `{"confirm":true}` replaces settings and starts the last verified setup with automation and memory override off. |
@@ -372,7 +376,15 @@ All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POS
 | `POST /ui/api/local/benchmark/cancel` | `{}` requests cancellation. Check `benchmark.busy` and worker state after cleanup. |
 | `POST /ui/api/local/benchmark/apply` | `{"confirm":true,"id":"<best_id>"}` with the reviewed `benchmark.best_id`. Recheck status; stale results require a new trial. |
 | `GET /ui/api/local/devices` | Poll configured private peers for `devices` (identity, address, grants, availability, latency and filtered snapshot). |
-| `POST /ui/api/local/device` | `{"device":"studio","method":"GET","path":"/local","body":{}}` reads the selected management target. For a permitted POST use the corresponding `/local…` path and body above. No `/local/check`, external URLs or nested device actions. For settings or preview specify `mode` as `managed` or `off`. |
+| `POST /ui/api/local/device` | `{"device":"studio","method":"GET","path":"/local","body":{}}` reads the selected management target. For a permitted POST use the corresponding `/local…` path and body above. No `/local/check`, removal, installed IDs, external URLs or nested device actions. For settings or preview specify `mode` as `managed` or `off`. |
+
+**Discovery and reuse.** `hardware.runtimes[]` reports `id`, `engine`, `name`, `source` (`managed`, `assistant`, `current`, `venv` or `system`), `version`, `usable` and `reason`. `assistant` reports `state`, `version` and `model` separately. `telemetry.neura_rss_mb` is nullable current server RSS (Windows working set) in MiB, not worker memory.
+
+`inventory[]` includes `id`, `source` (`managed`, `huggingface` or `folder`), `engine`, `repo`, `revision`, `quant`, `projector`, `files`, `bytes`, `complete`, `usable`, `reason`, `removable` and suggested `settings`. A folder revision is a local fingerprint, not a Hub commit. For a complete, usable row, merge its `settings` into a draft, choose the runtime separately and preview before saving. Use returned IDs, never host paths. A managed cache row uses an empty `weights_id`; don't substitute its inventory ID.
+
+Either nonempty ID pins the engine. No fallback to a different selection; applying a recommendation or restoring requires matching IDs. `/update` is unavailable with `runtime_id`; `/download` is unavailable with `weights_id`. Only the host dashboard can save nonempty IDs or change a saved pinned setup, except that remote stop and benchmark cancellation remain possible. Switching from Managed to Off or Connect clears both IDs by default.
+
+**Removal.** `can_remove` indicates a direct host request, not permission to remove every row. Both steps require loopback client, listener and Host on the configured port, no forwarding or peer headers and no query string. WireGuard and device management cannot remove files. Use the same Host for both requests. IDs and offers are 32 lowercase hex characters. Only the latest preview is valid, for up to 90 seconds; another control action can invalidate it. Show the full `scope`, count and bytes before consent: a Hub removal includes **all revisions** and counts regular files, not snapshot links. After `local_busy`, `local_stale` or `local_removal`, check [idle state, cache and recovery](LOCAL.md#remove-and-recover-weights) and obtain a new preview. Don't replay a lost confirmation.
 
 The [loopback peer endpoint](LOCAL.md#provision-a-peer) is separate from `/ui/api`: it requires its own peer token, not the page's write token.
 
@@ -381,6 +393,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
 | Settings | Defaults and bounds |
 |---|---|
 | `mode`, `engine` | `off` / `external` / `managed`; `auto` / `mlx` / `llama` / `vllm` |
+| `runtime_id`, `weights_id` | Both blank by default. In Managed with an explicit engine, choose a usable non-managed runtime ID (`auto_update:false`) and/or matching Hub or folder weights ID. Only selected existing weights are strictly offline; a private runtime may still need installation. |
 | `preset`, `alias`, `model`, `url` | `muse-glimmer-1.5-30b`; `custom` alias for the Custom preset; empty model (preset repository) or [exact ID or repository](PROVIDERS.md#local-inference); `http://127.0.0.1:1234/v1` |
 | `accelerator`, `memory_override` | `auto` / `cuda` / `vulkan` / `rocm` / `metal` / `cpu`; false (overriding risks exhausting memory) |
 | `quant`, `gpu_layers` | Blank for preset GGUF quant; −1 automatic, 0 CPU, 1–999 requested offload layers for llama.cpp |

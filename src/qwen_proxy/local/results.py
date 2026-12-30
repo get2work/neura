@@ -47,6 +47,9 @@ def hardware_key(machine: dict) -> str:
 
 def _runtime(config: Config) -> dict:
     ignored = ("url", "alias", "autostart", "auto_update", "download_timeout", "install_timeout", "upgrade_timeout")
+    # Keep legacy measurement keys when neither inventory is selected.
+    if not config.runtime_id and not config.weights_id:
+        ignored += ("runtime_id", "weights_id")
     return {key: value for key, value in asdict(config).items() if key not in ignored}
 
 

@@ -173,7 +173,9 @@ def _verified(data: dict, model: str) -> Config | None:
     if data["state"] != "ready" or data["verified"] is not True or data["model_id"] != model:
         return None
     settings = data["settings"]
-    if {f.name for f in fields(Config)} - {"url"} - settings.keys():
+    missing = {f.name for f in fields(Config)} - {"url"} - settings.keys()
+    # Default both IDs only for pre-inventory peers. Keep their exact settings for the wire recheck.
+    if missing and (missing != {"runtime_id", "weights_id"} or "config_stamp" in data):
         return None
     config = Config().updated(settings)
     actual, accelerator = data["engine"], data["accelerator"]

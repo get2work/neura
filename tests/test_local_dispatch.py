@@ -171,6 +171,23 @@ async def test_real_infer_pins_the_exact_status(monkeypatch):
         assert len(sent) == 1
 
 
+async def test_only_complete_legacy_or_current_settings_can_route(peers):
+    overview, infer = peers
+    async with proxy() as (http, _, local):
+        for missing, changes in [(("runtime_id",), {}), (("weights_id",), {}),
+                                 (("runtime_id", "weights_id", "context"), {}),
+                                 ((), {"runtime_id": None}), ((), {"weights_id": "bad"})]:
+            row = host()
+            settings = row["snapshot"]["settings"]
+            for key in missing:
+                del settings[key]
+            settings.update(changes)
+            overview.return_value = [row]
+            for headers in (MANUAL, {ROUTE: "generation", ALLOW: "studio"}):
+                assert (await http.post(CHAT, headers=headers, json=BODY)).status_code >= 400
+        infer.assert_not_awaited()
+
+
 async def test_unavailable_unauthorized_or_wrong_model_no_send(peers):
     overview, infer = peers
     async with proxy() as (http, _, local):

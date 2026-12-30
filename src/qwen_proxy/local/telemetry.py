@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes as ct
 import json
 import mmap
+import os
 import re
 import sys
 import threading
@@ -14,7 +15,7 @@ from . import hardware
 
 _FIELDS = ("cpu_percent", "gpu_percent", "ram_available_gb", "ram_used_gb", "vram_available_gb", "vram_used_gb",
            "swap_used_gb", "pressure", "power_w", "temperature_c", "battery_percent", "on_battery", "thermal",
-           "power_mode")
+           "power_mode", "neura_rss_mb")
 _previous = {}
 _lock = threading.Lock()
 
@@ -67,7 +68,34 @@ def _nvidia(row: dict, system: str) -> None:
 def _kernel():
     api = ct.WinDLL("kernel32.dll", winmode=0x800)
     api.CreateMemoryResourceNotification.restype = ct.c_void_p
+    api.GetCurrentProcess.restype = ct.c_void_p
     return api
+
+
+def _neura_rss(system: str) -> float | None:
+    """Current resident MiB of this server only, not separate inference workers."""
+    if system == "Windows":
+        class Counters(ct.Structure):
+            _fields_ = [("size", ct.c_uint32), ("faults", ct.c_uint32), ("peak", ct.c_size_t),
+                        ("working_set", ct.c_size_t), ("other", ct.c_size_t * 6)]
+
+        api = _kernel()
+        counters = Counters(size=ct.sizeof(Counters))
+        process = ct.c_void_p(api.GetCurrentProcess())
+        if not api.K32GetProcessMemoryInfo(process, ct.byref(counters), counters.size):
+            return None
+        size = counters.working_set
+    elif system == "Linux":
+        rss = re.search(r"^VmRSS:[ \t]+([0-9]{1,16}) kB$", hardware._read("/proc/self/status"), re.M)
+        if not rss:
+            return None
+        size = int(rss[1]) << 10
+    elif system == "Darwin":
+        rss = hardware._output("/bin/ps", "-o", "rss=", "-p", str(os.getpid()), timeout=0.4)
+        size = (hardware._integer(rss) or 0) << 10
+    else:
+        return None
+    return round(size / (1 << 20), 2) if 0 < size <= 2**60 else None
 
 
 def _pagefile() -> int | None:
@@ -204,6 +232,10 @@ def sample() -> dict:
     """First CPU reading and unsupported or failed counters are always unknown."""
     row = dict.fromkeys(_FIELDS)
     system = hardware.platform.system()
+    try:
+        row["neura_rss_mb"] = _neura_rss(system)
+    except (OSError, AttributeError, ValueError, ct.ArgumentError):
+        pass
     try:
         if system == "Windows":
             _windows(row)

@@ -36,7 +36,9 @@ function deviceFacts(snapshot) {
   const hw = snapshot.hardware ?? {};
   const live = snapshot.telemetry ?? {};
   const engines = Object.entries(hw.installed_engines ?? {}).map(([name, version]) => `${name} ${version}`);
-  const inventory = Array.isArray(snapshot.inventory) ? snapshot.inventory.map((item) => join(item?.repo, item?.quant,
+  const runtimes = Array.isArray(hw.runtimes) ? hw.runtimes.filter((item) => item && item.source !== "managed") : [];
+  const detected = runtimes.map((item) => join(item.name || item.engine, item.version, item.usable === false && "Unavailable for chat"));
+  const inventory = Array.isArray(snapshot.inventory) ? snapshot.inventory.map((item) => join(item?.repo, item?.location, item?.quant,
     fmtBytes(item?.bytes), item?.complete === false && "partial")) : null;
   return [
     ["OS", join(hw.platform === "Darwin" ? "macOS" : hw.platform, hw.os_version, hw.arch)],
@@ -44,7 +46,8 @@ function deviceFacts(snapshot) {
     [hw.unified ? "Unified RAM" : "RAM", join(units(hw.ram_gb, "GiB"), units(live.ram_available_gb ?? hw.ram_available_gb, "GiB free"))],
     ...(hw.unified ? [] : [["VRAM", join(units(hw.vram_gb, "GiB"), units(live.vram_available_gb ?? hw.vram_available_gb, "GiB free"))]]),
     ["Disk", units(hw.disk_free_gb, "GiB free")],
-    ["Installed", engines.join(", ") || (hw.installed_engines && "No engines")],
+    ["Neura-managed", engines.join(", ") || (hw.installed_engines && "No private copy")],
+    ...(detected.length ? [["Detected", detected.join(", ")]] : []),
     ["Inventory", inventory?.join(", ") || (inventory && "No models")],
     ["Runtime", join(snapshot.engine, snapshot.version, snapshot.accelerator)],
     ["Workload", join(units(snapshot.active, "active"), units(snapshot.queued, "queued"), snapshot.benchmark?.busy && "Benchmark running",

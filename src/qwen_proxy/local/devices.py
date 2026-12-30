@@ -31,6 +31,7 @@ from ..tools import _DIRECT_DECODER
 from . import transport
 from .adapter import _Stream
 from .config import Config
+from .service import valid_config_stamp
 from .stream import events
 
 PEER_PATH = "/ui/local-peer"
@@ -39,13 +40,14 @@ _PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 _FLAGS = ("allow_inference", "allow_management", "allow_automatic")
 _SETTINGS = {f.name for f in fields(Config)} - {"url"}
+_SELECTION = ("runtime_id", "weights_id")
 _ACTIONS = {
-    "/local": {"settings", "confirm"}, "/local/plan": {"settings"},
+    "/local": {"settings", "confirm", "config_stamp"}, "/local/plan": {"settings"},
     "/local/fallback": {"confirm", "engine", "accelerator", "repo", "offer"},
     "/local/detect": set(), "/local/stop": set(),
-    "/local/benchmark": {"confirm", "objective", "extended"},
-    "/local/benchmark/cancel": set(), "/local/benchmark/apply": {"confirm", "id"},
-    **{"/local/" + name: {"confirm"} for name in ("start", "update", "restart", "restore", "download")},
+    "/local/benchmark": {"confirm", "objective", "extended", "config_stamp"},
+    "/local/benchmark/cancel": set(), "/local/benchmark/apply": {"confirm", "id", "config_stamp"},
+    **{"/local/" + name: {"confirm", "config_stamp"} for name in ("start", "update", "restart", "restore", "download")},
 }
 _COMPLETION = {"model", "provider", "messages", "prompt", "stream", "stream_options", "n", "temperature",
                "top_p", "presence_penalty", "frequency_penalty", "stop", "max_tokens", "max_completion_tokens",
@@ -147,12 +149,14 @@ def check_control(action: dict, *, management: bool) -> None:
     if action["method"] == "GET" and path == "/local" and not body:
         return
     if (not management or action["method"] != "POST" or not isinstance(path, str)
-            or path not in _ACTIONS or body.keys() - _ACTIONS[path]):
+            or path not in _ACTIONS or body.keys() - _ACTIONS[path]
+            or "config_stamp" in body and not valid_config_stamp(body["config_stamp"])):
         raise forbidden()
     if path in ("/local", "/local/plan"):
         settings = body.get("settings")
         if (not isinstance(settings, dict) or settings.keys() - _SETTINGS
-                or settings.get("mode") not in ("managed", "off")):
+                or settings.get("mode") not in ("managed", "off")
+                or any(settings.get(key, "") != "" for key in _SELECTION)):
             raise forbidden()
 
 
@@ -200,7 +204,8 @@ def snapshot(data: dict) -> dict:
                "state", "engine", "model_id", "version", "active", "samples", "benchmark", "queued", "inventory",
                "telemetry", "profiles", "can_restore", "effective", "requested", "revision"}
     redacted = {"api_key", "key", "secret", "token", "token_env", "logs", "log", "events", "error", "message",
-                "url", "endpoint", "path", "headers", "authorization", "stderr", "stdout", "raw", "prompt_text"}
+                "url", "endpoint", "path", "headers", "authorization", "stderr", "stdout", "raw", "prompt_text",
+                "stamp", "config_stamp", "removable", "can_remove"}
 
     def clean(item: Any) -> Any:
         if isinstance(item, dict):
@@ -210,6 +215,10 @@ def snapshot(data: dict) -> dict:
         return item
 
     value = clean({k: v for k, v in data.items() if k in allowed})
+    if "config_stamp" in data:
+        if not valid_config_stamp(data["config_stamp"]):
+            raise ValueError
+        value["config_stamp"] = data["config_stamp"]
     if isinstance(value.get("settings"), dict):
         value["settings"] = {k: v for k, v in value["settings"].items() if k in _SETTINGS}
     return value
@@ -217,6 +226,11 @@ def snapshot(data: dict) -> dict:
 
 async def _control(device: _Device, action: dict) -> tuple[dict, dict]:
     check_control(action, management=device.allow_management)
+    body = action["body"]
+    if "settings" in body and "config_stamp" not in body:
+        # Pre-inventory peers reject even blank selection fields. Nonempty IDs were rejected above.
+        settings = {k: v for k, v in body["settings"].items() if k not in _SELECTION}
+        action = {**action, "body": {**body, "settings": settings}}
     async with _request(device, action, timeout=20 if action["method"] == "GET" else 120) as response:
         data = await transport._json(response, transport._MAX_BODY, device.token)
         if not isinstance(data.get("hardware"), dict) or action["path"] != "/local/plan" and not data.get("state"):

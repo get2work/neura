@@ -1,6 +1,50 @@
 # Neura local models: tuning, measurements and devices
 
-[Connect or start a model](PROVIDERS.md#local-inference) first. Open **Local models** (`/ui#local`) on the proxy that will run it. Start with 8,192 tokens, one request at a time and a short [chat request](PROVIDERS.md#local-requests). With **Connect**, the proxy enforces request limits but you configure the engine yourself. The startup checks, runtime options and benchmarks below are for **Managed**.
+Open **Local models** at `http://127.0.0.1:8090/ui#local` on the computer running Neura (adjust the port if needed). **Connect** uses an OpenAI-compatible server you already run there. Neura enforces request limits; you manage that server. **Managed** lets Neura start and stop a chat worker, including with software and files you already have. Startup checks, runtime options and benchmarks below are for Managed. See also [setup and supported platforms](PROVIDERS.md#local-inference).
+
+## Reuse an installed model
+
+**No private copy** means Neura hasn't installed that chat runtime in its own directory. It says nothing about your other installations. **Settings → Models & answers → Local assistance** runs a separate helper for web reply repair and review. A ready helper is not a ready `local/…` chat model. You can reuse its installation, not take over its running process.
+
+1. To reuse the helper's runtime, choose **Turn off** (or **Stop** during startup) in Local assistance first. This keeps the files. Don't run two copies just to check whether a model is installed.
+2. In **Local models**, save or discard pending edits. Choose **Detect hardware** under **Host activity**. Check **Proxy host → Detection details** for software, then **Model inventory** for weights. Detection reads local files; it doesn't start the detected programs or test generation.
+3. Choose **Use model** on the desired revision and format. This loads a draft, resets accelerator, GPU layers and tuning to Auto, and turns off automation and memory override in the draft. Check **Runtime source** separately: select a trusted MLX-VLM installation for MLX weights or `llama-server` for GGUF. The selector appears when there are usable alternatives or a saved selection. **Neura-managed** can install a private runtime instead.
+4. For a first try on a 64 GB M5 Pro, start with a small model, Auto accelerator, 8,192 context tokens, 1,024 reply tokens and one request at a time. **Preview plan**, review the memory estimate, software and downloads, then **Save changes** and start the server. Saving alone doesn't launch it. Wait for verified inference, then try **Chat → Local** or a [short request](PROVIDERS.md#local-requests).
+
+Runtime and weights are independent. Neura doesn't install or update a selected existing runtime. A **Hugging Face cache** or **Local folder** selection uses those files in place, rechecks them and available checksums offline, and fails rather than downloading replacements. A **Neura cache** selection can fetch missing files again. If files or software change, detect and select again. **Use repository instead** releases the file selection; check the repository before starting, especially if the old label came from a folder name.
+
+### What detection covers
+
+Detection is bounded, not a whole-disk or `PATH` search. It uses the proxy process's account and environment, not the browser's or necessarily your terminal's. Use direct loopback access on that host for existing installations and removal, not WireGuard or the device relay.
+
+- **Runtimes:** Neura's private installs, the active managed assistant installation (including `~/.qwen-proxy/mlx-vlm`), the current Python environment where applicable, common home virtual environments, pipx and uv tools, system and Homebrew locations, and `~/.local/bin` for llama.cpp. MLX-VLM needs MLX core in the same environment on Apple silicon macOS. MLX core alone, MLX-LM, user-site packages and `llama-cli` alone aren't chat servers. Existing native `llama-server` builds can be candidates on Apple silicon or x64 Linux; vLLM needs x64 Linux with NVIDIA CUDA. On Windows use a managed install or Connect. Ownership, permissions, platform, version and selected features can rule out a candidate. An unknown llama build is checked at start.
+- **Hugging Face:** `~/.cache/huggingface/hub` plus `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub` and `XDG_CACHE_HOME/huggingface/hub` when set. Use actual Hub cache roots containing `models--owner--name/snapshots/<commit>`. Standard snapshot links to that repository's blobs are supported.
+- **Folders:** `~/Models`, `~/.lmstudio/models` and configured directories, down to three subfolder levels. Look for GGUF files or complete shard sets (with a matching projector for pictures), or a self-contained safetensors directory with `config.json`, tokenizer and an index for multiple shards. The scanner infers MLX or vLLM from naming and quantization metadata. Custom code, extra files, unsupported links, partial downloads and scan limits can leave models unavailable or unlisted. A usable layout doesn't prove the architecture will load.
+
+For other locations, set these variables **before launching Neura from the same shell** (macOS/Linux example). Use absolute paths to trusted virtual environments or binary directories, and separately to model folders. Each list accepts up to 16 entries separated by `:` (`;` on Windows). Restart the actual proxy process after changing its environment; exporting in a terminal won't change an already running app.
+
+```sh
+export NEURA_RUNTIME_DIRS="$HOME/envs/vision:$HOME/tools/llama.cpp/bin"
+export NEURA_MODEL_DIRS="$HOME/AI/weights:/Volumes/Models/chat"
+```
+
+## Read memory usage
+
+**Whole Mac** estimates used unified memory as total RAM minus free and inactive pages, across macOS and all apps. Activity Monitor groups memory differently. CPU and GPU share that pool; don't add VRAM to it. **Neura server only** is current resident memory (RSS in MiB), already included in host usage. It excludes separate chat workers and the repair helper. Neither figure measures the model alone. Inventory sizes are file bytes, not RAM measurements.
+
+Watch pressure and swap over time. If they rise, stop the managed server and turn off unused assistance, then compare again. Try a smaller model, shorter context or fewer simultaneous requests before overriding checks. A high host total alone doesn't identify a leak. Missing readings aren't zero.
+
+## Remove and recover weights
+
+To release memory, stop the worker. **Remove model** is for disk cleanup, not uninstalling a runtime.
+
+1. Finish requests, downloads and benchmarks. Turn off Local assistance, close other apps using the cache and save **Off** in Local models. Stop any separately run server yourself. Stopping alone can leave the model selected in saved settings.
+2. In **Model inventory**, choose **Remove model** where offered. Ordinary local folders are never removed here. Neura can refuse busy, changed, unsafe or shared files. A private cache move covers the selection, its private projector if present and its download record. **A Hugging Face move covers the entire cached repository**, including all revisions, variants and blobs other apps may need. It doesn't delete anything on the Hub.
+3. Check the repository, file count, bytes, scope and recovery folder. Record the original cache root and the `Neura-Recovery-…` name before **Confirm removal**. If unsure which cache is involved, cancel. If the preview expires or files change, refresh and review again.
+
+On macOS the recovery folder goes in `~/.Trash` when usable on the same filesystem; otherwise it stays inside the original cache. **No disk space is reclaimed by the move.** Permanently delete that recovery folder only when sure you won't need it.
+
+To undo, quit Neura and other cache users. Move the **contents** of the named recovery folder, keeping names and subfolders intact, back into the original cache. For Hub files, put the whole `models--owner--name` directory directly under the original Hub root. For private files, return the JSON record and weight directories together to `<configuration directory>/local-inference/<engine>/weights/` (normally under `~/.neura`; see [Migration](MIGRATION.md)). Never overwrite or merge with recreated files. After an interrupted move, check both locations and return only missing items. Restart Neura, detect again and reselect the model.
 
 ## Choose a context
 
@@ -18,11 +62,13 @@ A conversation uses one slot. Leave room for the reply as well as the history, t
 
 ## Profiles and runtime options
 
+Use **?** for guidance. Under **Conversation & reply length** and **Sampling**, drag the sliders for common values or type exact numbers. **Files & offload** includes llama.cpp GPU layers (−1 Auto, 0 CPU). Timers and advanced safety settings have separate sections.
+
 Choose a **Performance profile**, then **Preview plan**. Auto can suggest a smaller selection for a tight fit. Balanced favors moderate batches; Faster replies favors cache reuse; Higher quality favors precision; Long conversations favors context; More simultaneous chats favors batching and concurrency; Lower power use favors lighter settings. Custom keeps manual choices. Suggestions depend on the backend and available evidence. They are not measurements of speed, quality or energy use.
 
 **Apply suggestions** changes the draft. Review it, save, then start. Managed saves remember the profile's limits, sampling, GPU layers, tuning and request timers for the selected model and runtime configuration. **Restore saved profile** loads those values into the draft, not the worker. It is different from **Restore last setup**.
 
-In **Advanced tuning**, preview the intended engine and accelerator. Leave runtime options blank for Auto. Only llama.cpp supports manual GPU layer placement. The plan's `tuning_schema` lists valid choices and ranges. Send only those keys in `settings.tuning`; `{}` clears overrides. There is no free-form command line. Clear incompatible choices before switching engines.
+Preview the intended engine and accelerator, then expand **Runtime options**. Leave runtime options blank for Auto. Only llama.cpp supports manual GPU layer placement. The plan's `tuning_schema` lists valid choices and ranges. Send only those keys in `settings.tuning`; `{}` clears overrides. There is no free-form command line. Clear incompatible choices before switching engines.
 
 - **llama.cpp:** key and value cache (`f16`, `q8_0`, `q4_0`), flash attention, GPU KV offload, generation and prompt threads, decimal CPU affinity mask, logical and physical batch, memory mapping and locking, prompt cache and continuous batching. Physical batch cannot exceed logical. Quantized values need flash attention. Lower precision can reduce accuracy. Linux has NUMA options; CUDA graphs can be disabled on CUDA. On supported GPUs choose automatic placement with a free-memory target (MiB, not a hard cap) **or** CPU placement for expert layers on suitable models. Reasoning budget needs a compatible template; `ngram-simple` speculative decoding uses prompt repetitions, not a downloaded draft model.
 - **MLX:** prefix caching or 4/8-bit KV cache, not both. Qwen4 does not support quantized KV cache on MLX; leave `kv_bits` unset. Managed prefix caching does not enable disk persistence.
@@ -32,7 +78,7 @@ In **Advanced tuning**, preview the intended engine and accelerator. Leave runti
 
 For reproducibility you can pin a full 40-character lowercase Hugging Face commit. Otherwise the manager records the resolved revision for reuse. For llama.cpp you can specify a repository-relative `.gguf` file and, with pictures enabled, a matching vision projector precision. Check the exact repository, quant and revision before changing formats.
 
-**Download weights** stops the managed worker, downloads and checks model files and leaves it stopped. It does not install a runtime or verify generation. Check the inventory for partial files. Retry the same selection to reuse checked files and resume eligible downloads. A complete cache under the configuration directory's `local-inference/<engine>` can avoid downloading weights again. Normal starts can still install or update software or fetch missing files. Offline benchmark restarts require the installed runtime and verified cached files; they don't fetch replacements.
+For repository selections, **Download weights** stops the managed worker, downloads and checks model files and leaves it stopped. It does not install a runtime or verify generation. Check the inventory for partial files. Retry the same selection to reuse checked files and resume eligible downloads. A complete cache under the configuration directory's `local-inference/<engine>` can avoid downloading weights again. Normal starts can still install or update software or fetch missing files. Offline benchmark restarts require the installed runtime and verified cached files; they don't fetch replacements.
 
 - **Queue** defaults to 0 (reject when full). Set a positive wait in seconds to admit up to 32 waiting requests in arrival order. Wait for both active and queued requests to finish before changing the server.
 - **Total request** defaults to four hours for upstream inference, separate from queuing. For streams, **Prompt** allows one hour for response headers, **First token** one hour after headers, then **Idle** five minutes between generation events. The total deadline still wins if earlier. JSON responses use the total, not the streaming timers. Allow enough time in the client and any intermediary too.
@@ -57,7 +103,7 @@ The test reserves reply space, calibrates a synthetic prompt with the runtime to
 
 Use **Cancel benchmark**, not a page reload. Wait for cleanup and check the original worker's state. Already recorded trials can remain. The monitor can stop trials on critical memory pressure or temperature, or swap growth of at least 1 GiB. This is not protection against every out-of-memory event. Extended trials can make the host unresponsive.
 
-If restoration fails, check disk, cached files, drivers and free memory. **Restart server** retries saved settings; **Restore last setup** replaces them with the last verified managed configuration and starts it with autostart, automatic updates and memory override disabled. This is not a backup of binaries or weights. For an interrupted install or download use **Stop server** and review [installation recovery](PROVIDERS.md#install-update-and-recover).
+If restoration fails, check disk, cached files, drivers and free memory. **Restart server** retries saved settings; When the saved runtime and weights IDs match, **Restore last setup** replaces them with the last verified managed configuration and starts it with autostart, automatic updates and memory override disabled. This is not a backup of binaries or weights. For an interrupted install or download use **Stop server** and review [installation recovery](PROVIDERS.md#install-update-and-recover).
 
 ## Private devices
 

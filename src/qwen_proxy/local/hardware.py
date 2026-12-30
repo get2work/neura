@@ -16,7 +16,7 @@ from typing import Any
 if __name__ != "__main__":
     from .. import settings
     from ..providers.errors import ProviderError
-    from . import install
+    from . import install, runtimes
     from .config import Config
 
 
@@ -558,6 +558,7 @@ def detect() -> dict[str, Any]:
         "metal_available": "metal" in found, "cuda_available": "cuda" in found,
         "vulkan_available": "vulkan" in found, "rocm_available": "rocm" in found,
         "disk_free_gb": disk, "installed_engines": versions, "engine_status": status,
+        "runtimes": runtimes.discover(versions),
         "recommended": recommended, "recommended_accelerator": accelerator if supported else None,
         "available": available, "reason": reason, "caution": caution,
     }

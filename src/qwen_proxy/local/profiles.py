@@ -22,6 +22,8 @@ def _folder(config: Config) -> Path:
     identity = (config.mode, config.model_id, config.model, config.engine, config.accelerator,
                 config.quant, config.revision, config.model_file, config.vision, config.projector,
                 config.url if config.mode == "external" else "")
+    if config.runtime_id or config.weights_id:
+        identity += (config.runtime_id, config.weights_id)
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     return config_dir() / "local-profiles" / key
 
@@ -81,7 +83,8 @@ def record_working(config: Config) -> None:
 
 def last_working() -> Config | None:
     row = _read(config_dir() / _LAST)
-    if row.get("mode") != "managed" or row.keys() != {field.name for field in fields(Config)}:
+    keys = {field.name for field in fields(Config)}
+    if row.get("mode") != "managed" or row.keys() not in (keys, keys - {"runtime_id", "weights_id"}):
         return None
     try:
         config = Config(**row)

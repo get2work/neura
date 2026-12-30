@@ -2,23 +2,53 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
 from fastapi import APIRouter, Request
 
 from ..errors import InvalidRequest
-from ..local.service import LocalService
+from ..local.service import LocalService, valid_config_stamp
+from ..mcp.http import _local_request
+from ..settings import get_settings
 from .provider_api import _trusted
+
+
+def _here(request: Request) -> bool:
+    from ..local.devices import PEER_HEADER
+
+    return (not request.scope.get("local_peer") and PEER_HEADER not in request.headers
+            and _local_request(request.scope, get_settings().port, typed=request.method == "GET"))
+
+
+def _removal_host(request: Request) -> str:
+    from .dashboard import Forbidden
+
+    if not _here(request) or request.scope["query_string"]:
+        raise Forbidden("Remove models only from the dashboard on this computer.")
+    return request.headers["host"].lower()
+
+
+def _identifier(body: dict, key: str) -> str:
+    value = body.get(key)
+    if not isinstance(value, str) or not re.fullmatch("[a-f0-9]{32}", value):
+        raise InvalidRequest("Send a valid inventory ID and, for removal, its preview offer.")
+    return value
 
 
 async def _body(request: Request, *fields: str) -> dict[str, Any]:
     from .app import _json_body
 
     body = await _json_body(request)
-    if body.keys() - set(fields) or not isinstance(body.get("confirm", False), bool):
+    if (body.keys() - set(fields) or not isinstance(body.get("confirm", False), bool)
+            or "config_stamp" in body and not valid_config_stamp(body["config_stamp"])):
         raise InvalidRequest("Invalid local control options.")
     return body
+
+
+async def _snapshot(request: Request, local: LocalService, **options: Any) -> dict[str, Any]:
+    return {**await local.snapshot(**options), "can_remove": _here(request)}
 
 
 def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
@@ -28,16 +58,32 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
 
     @router.get("/ui/api/local")
     async def local_status(request: Request) -> dict[str, Any]:
-        return await _trusted(request).local.snapshot()
+        return await _snapshot(request, _trusted(request).local)
 
     @router.post("/ui/api/local", dependencies=writes)
     async def local_settings(request: Request) -> dict[str, Any]:
         local = _trusted(request).local
-        body = await _body(request, "settings", "confirm")
+        body = await _body(request, "settings", "confirm", "config_stamp")
         if not isinstance(body.get("settings"), dict):
             raise InvalidRequest("Send local settings as an object.")
-        await local.change("save", settings=body["settings"], confirm=body.get("confirm", False))
-        return await local.snapshot()
+        await local.change("save", settings=body["settings"], confirm=body.get("confirm", False),
+                           remote=not _here(request), config_stamp=body.get("config_stamp"))
+        return await _snapshot(request, local)
+
+    @router.post("/ui/api/local/remove/preview", dependencies=writes)
+    async def local_remove_preview(request: Request) -> dict[str, Any]:
+        local = _trusted(request).local
+        host = _removal_host(request)
+        body = await _body(request, "id")
+        return await local.preview_removal(_identifier(body, "id"), host)
+
+    @router.post("/ui/api/local/remove", dependencies=writes)
+    async def local_remove(request: Request) -> dict[str, Any]:
+        local = _trusted(request).local
+        host = _removal_host(request)
+        body = await _body(request, "id", "offer", "confirm")
+        await local.remove(_identifier(body, "id"), host, _identifier(body, "offer"), confirm=body.get("confirm", False))
+        return await _snapshot(request, local)
 
     @router.post("/ui/api/local/plan", dependencies=writes)
     async def local_plan(request: Request) -> dict[str, Any]:
@@ -55,8 +101,8 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
         confirm = body.pop("confirm", False)
         if not all(isinstance(body.get(key), str) and body[key] for key in fields):
             raise InvalidRequest("Send the proposed engine, accelerator, repository and offer ID.")
-        await local.change("fallback", confirm=confirm, fallback=body)
-        return await local.snapshot()
+        await local.change("fallback", confirm=confirm, fallback=body, remote=not _here(request))
+        return await _snapshot(request, local)
 
     @router.post("/ui/api/local/check", dependencies=writes)
     async def local_check(request: Request) -> dict[str, Any]:
@@ -64,13 +110,14 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
         body = await _body(request, "url")
         if "url" in body and not isinstance(body["url"], str):
             raise InvalidRequest("Send the address of the local server as text.")
-        return await local.snapshot(models=await local.check(body.get("url")))
+        return await _snapshot(request, local, models=await local.check(body.get("url")))
 
     async def control(request: Request, action: str) -> dict[str, Any]:
         local: LocalService = _trusted(request).local
-        body = await _body(request) if action == "stop" else await _body(request, "confirm")
-        await local.change(action, confirm=body.get("confirm", False))
-        return await local.snapshot()
+        body = await _body(request) if action == "stop" else await _body(request, "confirm", "config_stamp")
+        await local.change(action, confirm=body.get("confirm", False), remote=not _here(request),
+                           config_stamp=body.get("config_stamp"))
+        return await _snapshot(request, local)
 
     @router.post("/ui/api/local/start", dependencies=writes)
     async def local_start(request: Request) -> dict[str, Any]:
@@ -88,7 +135,7 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     async def local_detect(request: Request) -> dict[str, Any]:
         local = _trusted(request).local
         await _body(request)
-        return await local.snapshot(refresh=True)
+        return await _snapshot(request, local, refresh=True)
 
     @router.post("/ui/api/local/restart", dependencies=writes)
     async def local_restart(request: Request) -> dict[str, Any]:
@@ -105,24 +152,26 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     @router.post("/ui/api/local/benchmark", dependencies=writes)
     async def local_benchmark(request: Request) -> dict[str, Any]:
         local = _trusted(request).local
-        body = await _body(request, "confirm", "objective", "extended")
+        body = await _body(request, "confirm", "objective", "extended", "config_stamp")
         if not isinstance(body.get("objective"), str) or not isinstance(body.get("extended"), bool):
             raise InvalidRequest("Send a benchmark objective and an extended flag.")
-        await local.change("benchmark", settings=body, confirm=body.get("confirm", False))
-        return await local.snapshot()
+        await local.change("benchmark", settings=body, confirm=body.get("confirm", False),
+                           remote=not _here(request), config_stamp=body.get("config_stamp"))
+        return await _snapshot(request, local)
 
     @router.post("/ui/api/local/benchmark/cancel", dependencies=writes)
     async def local_benchmark_cancel(request: Request) -> dict[str, Any]:
         local = _trusted(request).local
         await _body(request)
         await local.change("cancel")
-        return await local.snapshot()
+        return await _snapshot(request, local)
 
     @router.post("/ui/api/local/benchmark/apply", dependencies=writes)
     async def local_benchmark_apply(request: Request) -> dict[str, Any]:
         local = _trusted(request).local
-        body = await _body(request, "confirm", "id")
+        body = await _body(request, "confirm", "id", "config_stamp")
         if not isinstance(body.get("id"), str) or not body["id"]:
             raise InvalidRequest("Send the benchmark recommendation ID.")
-        await local.change("apply", settings=body, confirm=body.get("confirm", False))
-        return await local.snapshot()
+        await local.change("apply", settings=body, confirm=body.get("confirm", False),
+                           remote=not _here(request), config_stamp=body.get("config_stamp"))
+        return await _snapshot(request, local)

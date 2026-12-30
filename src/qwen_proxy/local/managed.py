@@ -19,7 +19,7 @@ import aiohttp
 
 from .. import settings
 from ..providers.errors import ProviderError
-from . import compatibility, evidence, install, process, runtime_options, transport
+from . import compatibility, context, evidence, install, process, runtime_options, transport
 from .config import Config
 from .install import Installed, InstallError, provision
 from .weights import WeightError, Weights, prepare
@@ -235,6 +235,37 @@ async def _finish(future: asyncio.Future) -> None:
             raise asyncio.CancelledError
 
 
+def _check_version(config: Config, engine: str, installed: Installed) -> None:
+    required = compatibility.minimum(engine, config, tools=config.tools, structured=config.structured)
+    if not compatibility.meets(engine, installed.version, required):
+        if config.runtime_id:
+            raise ProviderError("local_build", f"Select an installed runtime at {required} or newer.", 503)
+        raise ProviderError("local_build", "The installed build is too old for this model. Update the runtime.", 503)
+
+
+def _check_revision(config: Config, weights: Weights) -> None:
+    if (not re.fullmatch(r"[0-9a-f]{40}", weights.revision)
+            or config.revision and config.revision != weights.revision):
+        raise ProviderError("local_format", "Could not verify the cached model revision.", 503)
+
+
+async def _check_selection(config: Config) -> None:
+    from . import library
+
+    # Re-scan structure and fingerprints without hashing multi-GB blobs a second time.
+    entry = await asyncio.to_thread(library.resolve, config.weights_id)
+    if not library.matches(config, entry.row):
+        raise WeightError("local_format", library._STALE)
+
+
+async def _resolve_runtime(config: Config, engine: str, accelerator: str) -> Installed:
+    from . import runtimes
+
+    pending = asyncio.get_running_loop().run_in_executor(None, runtimes.resolve, config.runtime_id, engine, accelerator)
+    await _finish(pending)
+    return pending.result()
+
+
 class Managed:
     def __init__(self) -> None:
         self.url = self.model = self.api_key = self.version = self.notice = ""
@@ -245,6 +276,7 @@ class Managed:
         self._used = False
         self._starting: asyncio.Task | None = None
         self._lease: int | None = None
+        self._assistant_lease: int | None = None
         self._child: process._Session | process._Job | None = None
         self._work: tempfile.TemporaryDirectory | None = None
         self._port = 0
@@ -301,22 +333,30 @@ class Managed:
 
     async def _boot(self, root: Path, config: Config, engine: str, installed: Installed, weights: Weights,
                     accelerator: str, progress: Callable[[str], None]) -> None:
-        required = compatibility.minimum(engine, config, tools=config.tools, structured=config.structured)
-        if not compatibility.meets(engine, installed.version, required):
-            raise ProviderError("local_build", "The installed build is too old for this model. Update the runtime.", 503)
+        _check_version(config, engine, installed)
         self._port = _port(self._port)
         url = f"http://{_HOST}:{self._port}"
         key = secrets.token_urlsafe(32)
         model = str(weights.model) if engine == "mlx" else "local-" + secrets.token_hex(12)
         argv = _command(config, engine, installed, weights, model, self._port, accelerator)
+        if config.runtime_id and engine != "llama":
+            argv.insert(2, "-B")  # Don't write bytecode into someone else's environment.
         env = _environment(engine, root, key, installed)
         env.update(runtime_options.environment(config, engine))
         requested = runtime_options.requested(config, engine, accelerator)
         self._evidence = evidence.Evidence(engine)
         progress("Starting the engine and loading local weights")
+
+        def spawn() -> None:
+            if config.runtime_id:
+                from . import runtimes
+
+                runtimes.revalidate(config.runtime_id, engine, accelerator, installed)
+            self._spawn(argv, root, env)
+
         failure = "local_build"
         try:
-            await _finish(asyncio.get_running_loop().run_in_executor(None, self._spawn, argv, root, env))
+            await _finish(asyncio.get_running_loop().run_in_executor(None, spawn))
             failure = "local_validation"
             effective = await self._wait(url, engine, model, config, key)
             progress("Checking inference with a short local prompt")
@@ -324,6 +364,8 @@ class Managed:
             if not self.running:
                 raise ValueError
         except Exception as exc:
+            if isinstance(exc, InstallError):
+                raise
             if self._child and not self.running:
                 await asyncio.to_thread(self._child.reader.join, 0.5)
             if not self._evidence.error and isinstance(exc, ProviderError) and exc.code in _FAILURES:
@@ -334,12 +376,14 @@ class Managed:
             self._evidence.done = True
         actual = self._evidence.accelerator
         if (accelerator != "auto" and actual != accelerator
-                or config.gpu_layers > 0 and actual in ("cpu", "unknown")):
+                or config.gpu_layers > 0 and actual in ("cpu", "unknown")
+                or config.runtime_id and actual == "unknown"):
             raise ProviderError("local_accelerator", "Could not verify inference on the selected accelerator.", 503)
         effective.update(self._evidence.settings())
         if actual != "unknown":
             effective["accelerator"] = actual
-        installed.commit()
+        if not config.runtime_id:
+            installed.commit()
         self.requested, self.effective, self.revision = requested, effective, weights.revision
         self.url, self.model, self.api_key = url + "/v1", model, key
         self.version, self.notice = installed.version, installed.notice
@@ -348,6 +392,22 @@ class Managed:
         elif actual == "unknown":
             self.notice = ("Inference passed, but GPU acceleration is unconfirmed. " + self.notice).strip()
         self.accelerator, self._verified = actual, True
+
+    async def _reuse(self, config: Config, engine: str, accelerator: str) -> Installed:
+        from . import runtimes
+
+        installed = await _resolve_runtime(config, engine, accelerator)
+        helper = runtimes.assistant_root(installed) if engine == "mlx" else None
+        if helper is not None:
+            # The assistant can replace either slot between discovery and taking its lock.
+            try:
+                self._assistant_lease = _lease(helper)
+            except ProviderError:
+                raise ProviderError("local_busy", "Stop the MLX assistant before using its runtime.", 503) from None
+            installed = await _resolve_runtime(config, engine, accelerator)
+            if runtimes.assistant_root(installed) != helper:
+                raise ProviderError("local_build", "The assistant installation changed. Detect it again.", 503)
+        return installed
 
     async def _start(self, config: Config, engine: str, accelerator: str, update: bool, offline: bool,
                      progress: Callable[[str], None]) -> None:
@@ -359,22 +419,45 @@ class Managed:
         if accelerator == "auto" and config.gpu_layers == 0:
             accelerator = "cpu"
         runtime_options.check(config, engine, accelerator)
+        if config.runtime_id and update:
+            raise ProviderError("invalid_settings", "Cannot update an existing runtime. Choose managed installation.", 400)
+        native = context.native(config)
+        if native and config.context > native:
+            raise ProviderError("local_context", f"Requested context exceeds the model's native limit of {native}.", 400)
         if offline and update:
             raise ProviderError("invalid_settings", "Cannot update a runtime during an offline start.", 400)
         root = settings.config_dir().absolute() / "local-inference" / engine
         self._lease = _lease(root)
-        if offline:
-            installed = await asyncio.to_thread(install.offline, engine, root, accelerator)
-            weights = await prepare(config, engine, root, progress=progress, offline=True)
-        else:
-            installed = await provision(engine, root, config=config, accelerator=accelerator, update=update,
-                                        auto_update=config.auto_update, progress=progress)
-            weights = await prepare(config, engine, root, progress=progress)
-        if (not re.fullmatch(r"[0-9a-f]{40}", weights.revision)
-                or config.revision and config.revision != weights.revision):
-            raise ProviderError("local_format", "Could not verify the cached model revision.", 503)
+        if not config.runtime_id:
+            if offline:
+                installed = await asyncio.to_thread(install.offline, engine, root, accelerator)
+            else:
+                if config.weights_id:
+                    await _check_selection(config)  # Reject stale selections before installing anything.
+                installed = await provision(engine, root, config=config, accelerator=accelerator, update=update,
+                                            auto_update=config.auto_update, progress=progress)
+        if config.weights_id:
+            from . import library
+
+            weights = await library.prepare(config, engine, progress=progress)
+            _check_revision(config, weights)
+        if config.runtime_id:
+            progress("Checking the selected runtime")
+            installed = await self._reuse(config, engine, accelerator)
+            if config.weights_id:
+                await _check_selection(config)
+            else:
+                _check_version(config, engine, installed)  # Refuse before a possible model download.
+        if not config.weights_id:
+            options = {"offline": True} if offline else {}
+            weights = await prepare(config, engine, root, progress=progress, **options)
+            _check_revision(config, weights)
+            if config.runtime_id:
+                from . import runtimes
+
+                await asyncio.to_thread(runtimes.revalidate, config.runtime_id, engine, accelerator, installed)
         boot = self._boot(root, config, engine, installed, weights, accelerator, progress)
-        if not installed.previous:
+        if config.runtime_id or not installed.previous:
             await boot
             return
         try:
@@ -383,6 +466,8 @@ class Managed:
         except Exception:
             await self._stop_child()
         progress("The updated engine failed to start. Loading the previous version")
+        if config.weights_id:
+            await _check_selection(config)
         await self._boot(root, config, engine, installed.previous, weights, accelerator, progress)
         self.notice = ("The update failed to start. Using the previous engine. " + self.notice).strip()
 
@@ -441,6 +526,9 @@ class Managed:
         except Exception:
             raise ProviderError("local_stop", "Could not stop the local engine.", 503) from None
         finally:
+            if self._assistant_lease is not None:
+                os.close(self._assistant_lease)
+                self._assistant_lease = None
             if self._lease is not None:
                 os.close(self._lease)
                 self._lease = None

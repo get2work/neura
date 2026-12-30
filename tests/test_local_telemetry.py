@@ -12,7 +12,7 @@ from qwen_proxy.local import hardware, telemetry
 
 _FIELDS = {"cpu_percent", "gpu_percent", "ram_available_gb", "ram_used_gb", "vram_available_gb", "vram_used_gb",
            "swap_used_gb", "pressure", "power_w", "temperature_c", "battery_percent", "on_battery", "thermal",
-           "power_mode"}
+           "power_mode", "neura_rss_mb"}
 
 
 @pytest.fixture
