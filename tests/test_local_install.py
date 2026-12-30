@@ -584,8 +584,31 @@ async def test_prefer_compatible_stable_and_filter_drafts_and_old_builds(github)
     preview.commit()
     github.publish("b13368")
     github.add(llama._CPU, zipped("llama-server.exe"))
+    github.urls.clear()
     text = await github.start(config=Config(preset="qwen4-35b-a3b"), auto=False)
-    assert not text.notice and text.version == "b13368" and text.previous == preview
+    assert text == preview and not github.urls
+
+
+async def test_lower_feature_floor_never_downgrades_activated_preview(github):
+    build = github.publish("b14000", preview=True)
+    github.add(llama._CPU, zipped("llama-server.exe"))
+    github.replies[llama._API + "?per_page=5"] = [build]
+    first = await github.start(config=Config(tools=True), auto=False)
+    first.commit()
+    github.publish("b13368")
+    github.add(llama._CPU, zipped("llama-server.exe"))
+    github.urls.clear()
+    text = Config(tools=False)
+    assert await github.start(config=text, auto=False) == first
+    assert await github.start(config=text) == first
+    assert not github.urls
+    github.replies[llama._API + "?per_page=5"] = []
+    update = await github.start(config=text, update=True)
+    assert update.executable == first.executable and "Update failed" in update.notice
+    github.publish("b14001")
+    github.add(llama._CPU, zipped("llama-server.exe"))
+    newer = await github.start(config=text, update=True)
+    assert newer.version == "b14001" and not newer.notice and newer.previous == first
 
 
 def archive(folder, names):

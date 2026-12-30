@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..providers.errors import ProviderError
 from ..settings import config_dir
-from . import compatibility, hardware, profiles
+from . import compatibility, hardware, profiles, results
 from .config import Config, presets
 
 if TYPE_CHECKING:
@@ -305,9 +305,9 @@ class LocalService:
                 if action == "benchmark":
                     await self.benchmark.start(settings["objective"], settings["extended"])
                 else:
-                    await self._hardware(refresh=True)
+                    machine = await self._hardware(refresh=True)
                     config = self.benchmark.recommendation(settings["id"])
-                    await self._apply(config)
+                    await self._apply(config, machine)
                 return
             if action == "restore":
                 saved = await asyncio.to_thread(profiles.last_working)
@@ -418,12 +418,13 @@ class LocalService:
         self._expires = 0.0
         self._state, self._message = "stopped", "Model weights downloaded and checked. Start to verify inference."
 
-    async def _apply(self, config: Config) -> None:
+    async def _apply(self, config: Config, machine: dict) -> None:
         # Keep the saved settings intact until the trial passes the same checks as a normal start.
         previous = {"engine": self._engine, "accelerator": self._accelerator, "repo": self.config.resolve(self._engine),
                     "version": self.version, "revision": getattr(self._worker, "revision", None)}
-        choice = {**previous, "accelerator": config.accelerator}
+        choice = {**previous, "accelerator": config.accelerator, "hardware": results.hardware_key(machine)}
         await self._stop()
+        self._probe = None  # A concurrent dashboard probe may include the original allocation.
         self._state, self._message = "starting", "Applying the measured settings."
         self._starting = asyncio.create_task(self._activate(config, choice, previous))
 
@@ -448,6 +449,16 @@ class LocalService:
         if config.resolve(self._engine) != row["repo"]:
             raise ProviderError("local_format", "The selected model does not match the planned repository.", 503)
         try:
+            if apply:
+                machine = await self._hardware(refresh=True)
+                plan = await self._plan(config, machine)
+                match = next((r for r in plan["candidates"] if _proposal(r) == _proposal(row)), None)
+                if not match or results.hardware_key(machine) != row["hardware"]:
+                    raise ProviderError("local_stale", "The measured hardware or model changed.", 409)
+                if not match["eligible"] or not match["compatible"]:
+                    raise ProviderError(match["code"] or "local_stale", match["reason"], 409)
+                if not match["installed"] or match["code"] == "local_build":
+                    raise ProviderError("local_build", "The measured engine is no longer installed or compatible.", 409)
             worker = self._worker = managed.Managed()
             runtime = config.updated({"engine": self._engine, "accelerator": self._accelerator})
             options = {"offline": True} if offline else {}

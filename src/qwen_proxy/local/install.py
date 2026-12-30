@@ -355,15 +355,13 @@ async def provision(engine: str, root: Path, *, update: bool, auto_update: bool,
             prior = None
             with suppress(UnicodeError):
                 prior = _installed(root / current, engine)
-            if prior and prior._backend == backend and compatibility.meets(engine, prior.version, minimum):
-                active = prior
-                # Prefer a compatible stable build over a newer preview, never downgrade stable.
-                if not active.notice:
-                    minimum = active.version
+            if prior and compatibility.meets(engine, prior.version, minimum):
+                # A lower model floor is not consent to downgrade, even from a preview.
+                minimum = prior.version
+                if prior._backend == backend:
+                    active = prior
         checked = root / "checked"
-        # A less demanding model may be supported by stable even when the last one wasn't.
-        recheck = active and active.notice and _read(root / current / ".preview") != minimum
-        if active and not update and not recheck:
+        if active and not update:
             if not auto_update or (_check(checked) and 0 <= time.time() - checked.stat().st_mtime < _WEEK):
                 return active
         _check(checked)

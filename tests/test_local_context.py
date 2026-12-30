@@ -62,6 +62,19 @@ def test_muse_saturates_sliding_layers_only():
     assert small["index_gb"] == small["recurrent_gb"] == 0
 
 
+@pytest.mark.parametrize("bits,group_bytes", [(4, 36), (8, 68)])
+@pytest.mark.parametrize("tokens", [1024, 8192])
+def test_mlx_muse_quantizes_full_but_not_sliding_cache(bits, group_bytes, tokens):
+    config = replace(_MUSE, engine="mlx", context=tokens, concurrency=2, tuning={"kv_bits": bits})
+    cache = context.layout(config).cache(tokens, 2, config.tuning, "mlx")
+    assert cache.full == tokens * 2 * 2 * 4 * group_bytes
+    assert cache.sliding == min(tokens, 2048) * 2 * 1024
+    assert cache.largest_tensor == max(cache.full, cache.sliding) // 2
+    mac = dict(_CPU, platform="Darwin", arch="arm64", metal_available=True)
+    result = plan(config, mac)
+    assert result["breakdown"]["kv_cache_gb"] * 2**30 == 13 * cache.full + 39 * cache.sliding
+
+
 @pytest.mark.parametrize("config,kind,full,linear,experts,kv,index", [
     (_QWEN, "GQA", 10, 30, 256, 20, 5), (_NEMO, "MQA", 8, 32, 512, 8, 2),
 ])

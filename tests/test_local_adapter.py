@@ -43,6 +43,7 @@ def chunk(text=None, finish=None, **fields):
 @pytest.fixture
 async def proxy(monkeypatch):
     factory = Mock(side_effect=AssertionError("unexpected Qwen request"))
+    monkeypatch.setattr(eventlog, "_stopping", False)  # ASGITransport skips lifespan startup.
     application = app.create_app(factory)
     local = application.state.providers.local
     local.config = Config(mode="external", model="private-upstream", preset="custom", alias="tiny",

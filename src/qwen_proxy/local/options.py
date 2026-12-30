@@ -62,6 +62,9 @@ def schema(engine: str, accelerator: str, model: str) -> dict[str, dict[str, Any
     if engine not in _OPTIONS or accelerator not in ("auto", *_BACKENDS[engine]):
         return {}
     result = deepcopy(_OPTIONS[engine])
+    if engine == "mlx" and model.startswith("qwen4-"):
+        # MLX-VLM's QSAKVCache.to_batch cannot batch quantized caches.
+        del result["kv_bits"]
     if engine == "llama":
         if accelerator != "cuda":
             del result["cuda_graphs"]
@@ -121,6 +124,8 @@ def check(config: Config, engine: str, accelerator: str) -> None:
         raise _invalid("Choose a compatible engine and accelerator.")
     if engine != "llama" and (config.model_file or config.projector != "auto"):
         raise _invalid("GGUF files and vision projectors require llama.cpp.")
+    if engine == "mlx" and "kv_bits" in config.tuning and "kv_bits" not in fields:
+        raise _invalid("MLX cannot quantize Qwen4's batched KV cache.")
     if config.tuning.keys() - fields.keys():
         raise _invalid("Some tuning settings are unavailable for this engine, accelerator or model.")
     if "gpu_reserve_mb" in config.tuning and config.tuning.get("cpu_moe"):

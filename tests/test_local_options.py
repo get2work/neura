@@ -122,9 +122,20 @@ def test_schema_filters_and_never_exposes_internal_choices(monkeypatch):
     assert not options.schema("external", "cpu", _MODEL)
     assert not options.schema("vllm", "metal", _MODEL)
     assert set(options.schema("vllm", "cuda", _MODEL)) == {"gpu_memory_percent", "prefix_cache", "kv_dtype"}
-    mlx = options.schema("mlx", "metal", _MODEL)
+    assert set(options.schema("mlx", "metal", _MODEL)) == {"prefix_cache"}
+    mlx = options.schema("mlx", "metal", "muse-glimmer-1.5-30b")
     assert set(mlx) == {"kv_bits", "prefix_cache"}
     assert mlx["kv_bits"]["type"] == "int" and mlx["kv_bits"]["choices"] == ["4", "8"]
+
+
+@pytest.mark.parametrize("preset", [_MODEL, "qwen4-35b-uncensored"])
+def test_mlx_qsa_cache_disallows_quantization(preset):
+    assert "kv_bits" not in options.schema("mlx", "auto", preset)
+    for bits in (4, 8):
+        config = replace(_MANAGED, engine="auto", preset=preset, accelerator="metal", tuning={"kv_bits": bits})
+        with pytest.raises(ProviderError, match="Qwen4"):
+            options.check(config, "mlx", "metal")
+        options.check(replace(config, preset="muse-glimmer-1.5-30b"), "mlx", "metal")
 
 
 @pytest.mark.parametrize("engine,backend", [("llama", "cuda"), ("mlx", "metal"), ("vllm", "cuda")])

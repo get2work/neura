@@ -225,16 +225,56 @@ def test_memory_override_is_opt_in_and_suggestions_fit_without_it():
     assert any("override" in note for note in plan(override, hw)["warnings"])
 
 
+def test_auto_reduces_qwen4_context_on_mlx_before_considering_gguf():
+    hw = dict(_MAC, ram_available_gb=53)
+    config = replace(_QWEN, context=1048576)
+    result = plan(config, hw)
+    first = result["candidates"][0]
+    assert first["engine"] == "mlx" and first["code"] == "local_memory" and not first["eligible"]
+    assert result["context"]["configured"] == config.context == 1048576
+    safe = result["context"]["safe"]
+    assert safe == 710524
+    trial = config.updated(result["suggested"])
+    assert trial == replace(config, context=safe)
+    assert hardware.choose(trial, hw) == "mlx"
+    assert not _eligible(replace(trial, context=safe + 1), hw)
+    assert not any("GGUF" in note or "llama.cpp" in note for note in result["warnings"])
+
+
 def test_alternate_quant_is_only_suggested_and_does_not_mask_the_original_failure():
     hw = dict(_MAC, ram_gb=32, ram_available_gb=28)
     result = plan(_QWEN, hw)
     assert not _eligible(_QWEN, hw)
     quant = result["suggested"]["quant"]
-    assert quant and quant != _QWEN.llama_quant and any(quant in note for note in result["warnings"])
+    assert quant and quant != _QWEN.llama_quant
+    assert any("MLX" in note and "llama.cpp" in note and "GGUF" in note and quant in note
+               for note in result["warnings"])
+    assert any("quality" in note and "approval" in note for note in result["warnings"])
+    assert not any("No estimated fit" in note for note in result["warnings"])
     trial = _QWEN.updated(result["suggested"])
     assert _eligible(trial, hw)[0] == ("llama", "metal")
     assert _rows(trial, hw)[0]["weights_gb"] < _rows(_QWEN, hw)[0]["weights_gb"]
     assert _QWEN.quant == ""
+
+
+def test_auto_can_suggest_the_default_gguf_if_mlx_exceeds_the_metal_budget():
+    hw = dict(_MAC, ram_available_gb=53, metal_working_set_gb=24)
+    config = replace(_QWEN, context=1048576)
+    result = plan(config, hw)
+    assert result["context"]["safe"] == 0
+    trial = config.updated(result["suggested"])
+    assert config.max_tokens <= trial.context < config.context and trial.quant == config.quant
+    assert hardware.choose(trial, hw) == "llama"
+    assert any("MLX" in note and "llama.cpp" in note and trial.llama_quant in note for note in result["warnings"])
+
+
+def test_no_gguf_rescue_for_explicit_mlx_pinned_revision_or_when_nothing_fits():
+    pinned = replace(_QWEN, revision="a" * 40)
+    for config, free in [(replace(_QWEN, engine="mlx"), 28), (pinned, 28), (_QWEN, 12)]:
+        result = plan(config, dict(_MAC, ram_available_gb=free))
+        assert result["context"]["safe"] == 0 and config.updated(result["suggested"]) == config
+        assert any("No estimated fit" in note for note in result["warnings"])
+        assert not any("GGUF" in note or "llama.cpp" in note for note in result["warnings"])
 
 
 def test_every_published_gguf_quant_has_a_size_including_shards():
@@ -376,6 +416,18 @@ def test_throughput_profile_ranks_matching_parallel_trials_only():
     assert result["candidates"][0]["accelerator"] == "vulkan"
     assert result["candidates"][0]["benchmark"]["score"] == 40
     assert config.updated(result["suggested"]) == config
+
+
+@pytest.mark.parametrize("engine", ["auto", "mlx"])
+def test_qwen4_mlx_cache_bits_never_recommended_even_with_override(engine):
+    for config in (_QWEN, replace(_MUSE, model=_QWEN.resolve("mlx").upper())):
+        trial = replace(config, engine=engine, accelerator="metal", memory_override=True, tuning={"kv_bits": 4})
+        result = plan(trial, _MAC)
+        assert not _eligible(trial, _MAC)
+        mlx = next(row for row in result["candidates"] if row["engine"] == "mlx")
+        assert mlx["code"] == "invalid_settings" and not mlx["compatible"] and mlx["estimated_gb"] is None
+        assert "kv_bits" not in result["tuning_schema"] and "kv_bits" not in result["suggested"]["tuning"]
+        assert trial.tuning == {"kv_bits": 4}
 
 
 def test_mlx_and_vllm_estimated_cache_precision_and_utilization_are_explicit():

@@ -19,6 +19,7 @@ from test_local_routing import CHAT, MESSAGE, MODELS, TEXT, TURN, offline, provi
 DEVICE = "X-Local-Device"
 ALLOW = "X-Local-Allow"
 ROUTE = "X-Local-Route"
+BINDINGS = "X-Local-Bindings"
 MANUAL = {DEVICE: "studio"}
 AUTO = {ROUTE: "generation", ALLOW: "studio, desk"}
 REVISION = "1" * 40
@@ -76,7 +77,8 @@ async def test_mixed_malformed_cloud_and_untrusted_requests_do_not_probe(peers):
                       {"messages": []}, {"prompt": "SECRET"}, {"max_tokens": -1}, {"stream": 1},
                       {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": "https://invalid"}]}]}):
             rejected(await http.post(CHAT, json={**BODY, **extra}, headers=MANUAL))
-        for key in ("device", "local_device", "route", "localRoute", "x-local-allow", "local_allow", "X-Local-Device"):
+        for key in ("device", "local_device", "route", "localRoute", "x-local-allow", "local_allow", "X-Local-Device",
+                    "local_bindings", "X-Local-Bindings"):
             rejected(await http.post(CHAT, json={**BODY, key: "desk"}))
             rejected(await http.post(CHAT, json=BODY, params={key: "desk"}, headers=MANUAL))
         rejected(await http.post(CHAT, json=dict(BODY, project_id="one"), headers={**MANUAL, "X-Project-Id": "two"}))
@@ -87,6 +89,36 @@ async def test_mixed_malformed_cloud_and_untrusted_requests_do_not_probe(peers):
         assert (await http.post(CHAT, json=BODY)).status_code >= 400
         overview.assert_not_awaited()
         infer.assert_not_awaited()
+
+
+async def test_bindings_require_exact_remote_set_before_polling(peers):
+    overview, infer = peers
+    studio = "studio:" + "a" * 64
+    desk = "desk:" + "b" * 64
+    async with proxy() as (http, _, local):
+        for bad in ("", studio[:-1], studio + "0", studio.upper(), "studio:" + "A" * 64, studio + ",",
+                    studio + "," + studio, studio + "," + desk, "here:" + "a" * 64, desk):
+            rejected(await http.post(CHAT, headers={**MANUAL, BINDINGS: bad}, json=BODY))
+        for bad in ({BINDINGS: studio}, {**AUTO, BINDINGS: studio}, {DEVICE: "here", BINDINGS: studio},
+                    [(ROUTE, "auto"), (ALLOW, "studio,desk"), (BINDINGS, studio), (BINDINGS, desk)]):
+            rejected(await http.post(CHAT, headers=bad, json=BODY))
+    overview.assert_not_awaited()
+    infer.assert_not_awaited()
+
+
+async def test_automatic_requires_current_binding_even_for_slower_device(peers):
+    overview, infer = peers
+    studio, desk = overview.return_value
+    studio["binding"], desk["binding"] = "a" * 64, "b" * 64
+    headers = {**AUTO, BINDINGS: "desk:" + desk["binding"] + ",studio:" + studio["binding"]}
+    async with proxy() as (http, _, local):
+        result = await http.post(CHAT, headers=headers, json=BODY)
+        assert result.status_code == 200 and infer.await_args.args[0] == "desk"
+        studio["binding"] = "c" * 64
+        assert (await http.post(CHAT, headers=headers, json=BODY)).status_code == 409
+        del studio["binding"]
+        assert (await http.post(CHAT, headers=headers, json=BODY)).status_code == 409
+    assert infer.await_count == 1
 
 
 async def test_remote_without_running_hub_no_metadata_and_per_project_claim(peers):

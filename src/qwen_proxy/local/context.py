@@ -73,8 +73,10 @@ class Layout:
             window = (window + tuning.get("ubatch", 512) + 255) // 256 * 256
         count = tokens * slots
         index = _row(self.index_dim, k if engine == "llama" else "f16")
-        return Cache(count * (key + value), min(tokens, window) * slots * (key + value), count * index,
-                     slots * self.recurrent_bytes, count * max(key, value, index))
+        # MLX rotating caches stay at native precision even with quantized full attention.
+        sliding = min(tokens, window) * slots * (4 * width if engine == "mlx" else key + value)
+        largest = max(count * max(key, value, index), sliding // 2)
+        return Cache(count * (key + value), sliding, count * index, slots * self.recurrent_bytes, largest)
 
     def compute(self, engine: str, slots: int, tuning: dict) -> float:
         """GiB allowance, not a measured peak. Routed weights all stay resident."""

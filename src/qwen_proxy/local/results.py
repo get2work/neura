@@ -32,8 +32,16 @@ def hardware_key(machine: dict) -> str:
     keys = ("platform", "os_version", "arch", "cpu", "ram_gb", "gpu", "gpu_vendor", "vram_gb", "unified",
             "cuda_compute_capability", "driver", "driver_version", "gpu_driver", "drivers")
     identity = {name: machine.get(name) for name in keys}
-    identity["devices"] = [{k: v for k, v in gpu.items() if k not in ("vram_available_gb", "gpu_budget_gb")}
-                           for gpu in machine.get("gpu_devices", [])]
+    devices = []
+    for gpu in machine.get("gpu_devices", []):
+        device = {k: v for k, v in gpu.items() if k not in ("vram_available_gb", "gpu_budget_gb", "gpu_budget_source")}
+        if "runtime_limits" in device:
+            device["runtime_limits"] = {
+                runtime: {k: v for k, v in limits.items() if k != "gpu_budget_gb"}
+                for runtime, limits in gpu["runtime_limits"].items()
+            }
+        devices.append(device)
+    identity["devices"] = devices
     return _digest(identity)
 
 

@@ -451,13 +451,7 @@ def _profile(config: Config, hw: dict, row: dict, safe: int | None) -> dict:
     return _settings(trial) if total is not None and not error else current
 
 
-def _suggest(config: Config, hw: dict, model: str, row: dict, warnings: list[str], safe: int | None) -> dict:
-    if row["eligible"]:
-        return _profile(config, hw, row, safe)
-    current = _settings(config)
-    if (config.profile != "auto" or not row["compatible"] or config.model_file
-            or row["code"] not in ("local_memory", "local_disk")):
-        return current
+def _smaller(config: Config, hw: dict, model: str, row: dict, safe: int | None) -> Config | None:
     engine, accelerator = row["engine"], row["accelerator"]
     budget = _Budget.for_backend(hw, accelerator, config)
     _, state = _installation(hw, engine, row["minimum"])
@@ -469,21 +463,46 @@ def _suggest(config: Config, hw: dict, model: str, row: dict, warnings: list[str
                if q != "NVFP4" and sizes[q] < sizes.get(config.llama_quant, 0)]
     for quant in [config.quant, *smaller]:
         trial = replace(config, concurrency=1, quant=quant)
-        length = _safe(trial, engine, accelerator, model, budget)
+        length = safe if trial == config else None
+        if length is None:
+            length = _safe(trial, engine, accelerator, model, budget)
         if not length or length < lower:
             continue
         trial = replace(trial, context=min(length, config.context))
         if _assess(trial, engine, accelerator, model, budget, install, cached and quant == config.quant)[3]:
             continue
-        if quant != config.quant:
-            warnings.append(f"{quant} uses about {sizes[quant]:.1f} GiB of weights. Changing quantization "
-                            "can reduce quality and requires approval for another download.")
-        if trial.context != config.context or trial.concurrency != config.concurrency:
-            warnings.append(f"Optional smaller selection: {trial.context} tokens and one request at a time. "
-                            "Requires confirmation; the requested limits have not changed.")
-        return _settings(trial)
-    warnings.append("No estimated fit found with smaller settings. Try another model or free resources.")
-    return current
+        return trial
+    return None
+
+
+def _suggest(config: Config, hw: dict, model: str, choices: list[tuple[dict, dict]],
+             warnings: list[str], safe: int | None) -> dict:
+    first = choices[0][0]
+    if first["eligible"]:
+        return _profile(config, hw, first, safe)
+    if (config.profile != "auto" or not first["compatible"] or config.model_file
+            or first["code"] not in ("local_memory", "local_disk")):
+        return _settings(config)
+    trial = _smaller(config, hw, model, first, safe)
+    # The displayed safe limit belongs to the first candidate, not to a different repository.
+    if trial is None and first["engine"] != "llama" and not config.revision:
+        fallback = next((row for row, _ in choices if row["engine"] == "llama" and row["compatible"]
+                         and not _selection(config, "llama", row["accelerator"])), None)
+        if fallback:
+            trial = _smaller(config, hw, model, fallback, None)
+            if trial:
+                warnings.append(f"Optional switch from {first['engine'].upper()} to llama.cpp with GGUF "
+                                f"{trial.llama_quant}. Different weights require confirmation before download.")
+    if trial is None:
+        warnings.append("No estimated fit found with smaller settings. Try another model or free resources.")
+        return _settings(config)
+    if trial.quant != config.quant:
+        warnings.append(f"{trial.quant} uses about {_GGUF[model][trial.quant]:.1f} GiB of weights. Changing quantization "
+                        "can reduce quality and requires approval for another download.")
+    if trial.context != config.context or trial.concurrency != config.concurrency:
+        warnings.append(f"Optional smaller selection: {trial.context} tokens and one request at a time. "
+                        "Requires confirmation; the requested limits have not changed.")
+    return _settings(trial)
 
 
 def plan(config: Config, hardware_dict: dict[str, Any]) -> dict[str, Any]:
@@ -526,6 +545,8 @@ def plan(config: Config, hardware_dict: dict[str, Any]) -> dict[str, Any]:
     accelerator = first["accelerator"]
     budget = _Budget.for_backend(hw, accelerator, config)
     engine = first["engine"]
+    if engine == "mlx" and layout and layout.window and "kv_bits" in config.tuning:
+        warnings.append("MLX quantizes only the full attention cache. Sliding windows keep native precision.")
     limits.update(native=context.native(config), verified=first.get("verified_context"))
     if first["allocation"] and first["installable"]:
         limits["safe"] = _safe(config, engine, accelerator, model, budget)
@@ -538,12 +559,8 @@ def plan(config: Config, hardware_dict: dict[str, Any]) -> dict[str, Any]:
             warnings.append("Weights may exceed VRAM. Partial CPU offload can slow inference and needs free RAM.")
     if any(row["eligible"] and row["repo"] != first["repo"] for row, _ in choices):
         warnings.append("A fallback using different weights requires confirmation before another download.")
-    target = first
-    if not first["eligible"] and first["code"] in ("local_disk", "local_memory"):
-        # A smaller GGUF can rescue Auto even when the preferred MLX variant cannot shrink.
-        target = next((row for row, _ in choices if row["engine"] == "llama" and row["compatible"]
-                       and not _selection(config, "llama", row["accelerator"])), first)
-    suggested = _suggest(config, hw, model, target, warnings, limits["safe"])
+    suggested = _suggest(config, hw, model, choices, warnings, limits["safe"])
+    schema = options.schema(engine, accelerator, model)
+    suggested["tuning"] = {k: v for k, v in suggested["tuning"].items() if k in schema}
     return {"candidates": [row for row, _ in choices], "suggested": suggested, "warnings": warnings,
-            "breakdown": detail, "context": limits, "profile": config.profile,
-            "tuning_schema": options.schema(engine, accelerator, model)}
+            "breakdown": detail, "context": limits, "profile": config.profile, "tuning_schema": schema}

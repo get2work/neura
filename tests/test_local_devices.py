@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ import aiohttp
 import httpx
 import pytest
 
-from qwen_proxy.local import adapter, devices, hardware, service
+from qwen_proxy.local import adapter, devices, hardware, runtime_options, service
 from qwen_proxy.local.config import Config
 from qwen_proxy.providers.errors import ProviderError
 from qwen_proxy.server import eventlog
@@ -64,7 +65,8 @@ def ready(app, monkeypatch):
     local.config = Config(mode="managed", engine="llama")
     local._worker = SimpleNamespace(verified=True, running=True, version="b13810", model="SECRET weights",
                                     url="http://127.0.0.1:4321/v1", api_key="SECRET-worker", revision="a" * 40,
-                                    effective={"context": 8192}, accelerator="cpu")
+                                    requested=runtime_options.requested(local.config, "llama", "cpu"),
+                                    effective={"context": local.config.context, "accelerator": "cpu"}, accelerator="cpu")
     local._state, local._engine, local._accelerator = "ready", "llama", "cpu"
     calls = []
 
@@ -171,6 +173,44 @@ async def test_roster_rejects_ambiguous_or_unsafe_configuration(wire, monkeypatc
     assert not wire.calls
 
 
+async def test_device_token_aliases_share_one_secret_and_fail_closed(app, wire, monkeypatch):
+    variable = "NEURA_LOCAL_DEVICE_STUDIO"
+    roster(dict(DEVICE, token_env=variable))
+    async with connection(app) as http:
+        assert (await http.get(LIST)).json()["devices"][0]["online"]
+        monkeypatch.setenv(DEVICE["token_env"], secrets.token_hex(32))
+        monkeypatch.setenv(variable, TOKEN)
+        for name in (DEVICE["token_env"], variable):
+            roster(dict(DEVICE, token_env=name))
+            result = await http.get(LIST)
+            assert result.json()["devices"][0]["online"] and TOKEN not in result.text and name not in result.text
+        monkeypatch.setenv("NEURA_LOCAL_PEER_TOKEN", TOKEN)
+        assert (await http.get(LIST)).status_code == 503
+        monkeypatch.delenv("NEURA_LOCAL_PEER_TOKEN")
+        monkeypatch.setenv(variable, "")
+        assert (await http.get(LIST)).status_code == 503
+        roster(dict(DEVICE, token_env="NEURA_LOCAL_PEER_TOKEN"))
+        monkeypatch.setenv("NEURA_LOCAL_PEER_TOKEN", TOKEN)
+        assert (await http.get(LIST)).status_code == 503
+    assert wire.calls == [GET] * 3
+
+
+async def test_peer_token_and_scope_aliases_take_precedence_even_when_empty(app, incoming, ready, monkeypatch):
+    _, calls = ready
+    monkeypatch.setenv("QWEN_PROXY_LOCAL_PEER_TOKEN", secrets.token_hex(32))
+    monkeypatch.setenv("NEURA_LOCAL_PEER_TOKEN", TOKEN)
+    monkeypatch.setenv("NEURA_LOCAL_PEER_ALLOW", "inference")
+    async with connection(app) as http:
+        assert (await http.post(PEER, headers=AUTH, json=INFER)).status_code == 200
+        assert (await http.post(PEER, headers=AUTH, json=SAVE)).status_code == 403
+        monkeypatch.setenv("NEURA_LOCAL_PEER_ALLOW", "")
+        assert (await http.post(PEER, headers=AUTH, json=INFER)).status_code == 403
+        monkeypatch.setenv("QWEN_PROXY_LOCAL_PEER_TOKEN", TOKEN)
+        monkeypatch.setenv("NEURA_LOCAL_PEER_TOKEN", "")
+        assert (await http.post(PEER, headers=AUTH, json=GET)).status_code == 403
+    assert len(calls) == 1
+
+
 async def test_peer_rejects_nonloopback_forwarding_mixed_headers_wrong_or_duplicate_token(app, incoming):
     async with connection(app, "10.0.0.1") as outside:
         assert (await outside.post(PEER, json=GET, headers=AUTH)).status_code == 403
@@ -224,9 +264,10 @@ async def test_host_writes_guard_exact_selection_and_peer_handler(app, wire):
         assert row["online"] and row["allow_management"] and not row["allow_inference"]
         assert row["snapshot"]["fallback"]["offer"] == "offer-id"
         assert row["address"] == DEVICE["endpoint"] and row["latency_ms"] >= 0
-        for private in (TOKEN, DEVICE["sha256"], DEVICE["token_env"], "SECRET", "127.0.0.1", "binding"):
+        assert re.fullmatch("[0-9a-f]{64}", row["binding"])
+        for private in (TOKEN, DEVICE["sha256"], DEVICE["token_env"], "SECRET", "127.0.0.1"):
             assert private not in listing.text
-        save = dict(SAVE, device="studio")
+        save = dict(SAVE, device="studio", binding=row["binding"])
         refused = await http.post(CONTROL, headers=headers, json={**save, "body": {"settings": {"mode": "managed"}}})
         assert refused.status_code == 409 and local.config.mode == "off"
         saved = await http.post(CONTROL, headers=headers, json=save)
@@ -236,6 +277,44 @@ async def test_host_writes_guard_exact_selection_and_peer_handler(app, wire):
         roster(DEVICE)
         local._fallback = {"offer": "private-offer"}
         assert "private-offer" not in (await http.get(LIST)).text
+
+
+async def test_binding_identifies_roster_destination_and_grants_not_credentials(wire, monkeypatch):
+    monkeypatch.setattr(devices, "_control", AsyncMock(side_effect=devices.forbidden()))
+    roster(DEVICE)
+    [shown] = await devices.overview()
+    monkeypatch.setenv(DEVICE["token_env"], secrets.token_hex(32))
+    other_env = DEVICE["token_env"] + "2"
+    monkeypatch.setenv(other_env, secrets.token_hex(32))
+    roster(dict(DEVICE, token_env=other_env))
+    [rotated] = await devices.overview()
+    assert rotated["binding"] == shown["binding"]
+    for change in ({"name": "Other"}, {"id": "desk"}, {"allow_management": True},
+                   {"allow_inference": True}, {"allow_automatic": True}):
+        roster({**DEVICE, **change})
+        [updated] = await devices.overview()
+        assert updated["binding"] != shown["binding"]
+
+
+async def test_stale_dashboard_selection_does_not_retarget_chat_or_controls(app, ready, wire):
+    local, calls = ready
+    allowed = dict(DEVICE, allow_management=True, allow_inference=True, allow_automatic=True)
+    roster(allowed)
+    async with connection(app) as http:
+        [shown] = (await http.get(LIST)).json()["devices"]
+        headers = await page(http)
+        save = dict(SAVE, device=shown["id"], binding=shown["binding"])
+        for bad in (None, "", [], 1, shown["binding"] + "0"):
+            result = await http.post(CONTROL, headers=headers, json=dict(save, binding=bad))
+            assert 400 <= result.status_code < 500
+        for change in ({"endpoint": "https://10.23.1.5:8443"}, {"sha256": "ab" * 32}, {"name": "New"}):
+            roster({**allowed, **change})
+            assert (await http.post(CONTROL, headers=headers, json=save)).status_code == 409
+            for route in ({"X-Local-Device": "studio"}, {"X-Local-Route": "auto", "X-Local-Allow": "here,studio"}):
+                route["X-Local-Bindings"] = "studio:" + shown["binding"]
+                result = await http.post("/v1/chat/completions", headers=route, json=TURN)
+                assert result.status_code == 409, result.text
+    assert wire.calls == [GET] and not calls and local.state == "ready"
 
 
 async def test_remote_controls_are_finite_and_never_check_a_url(app, incoming, monkeypatch):
@@ -282,13 +361,17 @@ async def test_chat_selection_end_to_end_without_forwarding_headers(app, ready, 
     local, calls = ready
     roster(dict(DEVICE, allow_inference=True))
     async with connection(app) as http:
-        response = await http.post("/v1/chat/completions", headers={"X-Local-Device": "studio", "X-Agent-Id": "host-only"},
-                                   json=dict(TURN, stream=stream))
+        headers = {"X-Local-Device": "studio", "X-Agent-Id": "host-only"}
+        if stream:
+            [shown] = (await http.get(LIST)).json()["devices"]
+            headers["X-Local-Bindings"] = "studio:" + shown["binding"]
+        response = await http.post("/v1/chat/completions", headers=headers, json=dict(TURN, stream=stream))
         assert response.status_code == 200, response.text
         assert "ok" in response.text and ("[DONE]" in response.text) == stream and "error" not in response.text
         assert all(value not in response.text + caplog.text for value in (TOKEN, "SECRET"))
     [sent] = [request for request in wire.calls if "inference" in request]
     assert sent["expected"]["revision"] == local._worker.revision and "host-only" not in str(sent)
+    assert "binding" not in str(sent)
     assert len(calls) == 1 and calls[0]["messages"] == TURN["messages"] and local.active == 0
     assert wire.closed == len(wire.calls)
 
@@ -311,6 +394,11 @@ async def test_rechecks_roster_and_model_before_disclosing_prompt(wire, ready):
     permitted = dict(DEVICE, allow_inference=True)
     roster(permitted)
     [row] = await devices.overview()
+    original = row["binding"]
+    row["binding"] = "0" * 64
+    with pytest.raises(ProviderError):
+        await devices.infer("studio", TURN, expected=row)
+    row["binding"] = original
     roster(dict(permitted, sha256="ab" * 32))
     with pytest.raises(ProviderError):
         await devices.infer("studio", TURN, expected=row)

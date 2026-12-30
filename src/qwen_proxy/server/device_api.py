@@ -2,15 +2,14 @@
 
 Publish ONLY POST /ui/local-peer through a private, TLS-terminating VPN reverse proxy.
 Rewrite Host to the loopback listener, strip forwarding headers and do not log bodies
-or X-QP-Local-Peer. Set QWEN_PROXY_LOCAL_PEER_TOKEN and explicitly grant comma-separated
-QWEN_PROXY_LOCAL_PEER_ALLOW scopes (management,inference,automatic); token alone is read-only.
+or X-QP-Local-Peer. Set NEURA_LOCAL_PEER_TOKEN and explicitly grant comma-separated
+NEURA_LOCAL_PEER_ALLOW scopes (management,inference,automatic); token alone is read-only.
 """
 
 from __future__ import annotations
 
 import hmac
 import json
-import os
 from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import asdict
@@ -20,6 +19,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from ..errors import QwenError
+from ..identity import env
 from ..local import devices
 from ..mcp.http import _local_request
 from ..providers.errors import ProviderError
@@ -32,13 +32,13 @@ _HEADERS = {"host", "accept", "accept-encoding", "content-type", "content-length
 
 
 def _permissions(request: Request) -> set[str]:
-    secret = os.environ.get("QWEN_PROXY_LOCAL_PEER_TOKEN", "")
+    secret = env("QWEN_PROXY_LOCAL_PEER_TOKEN") or ""
     supplied = request.headers.getlist(devices.PEER_HEADER)
     if (not _local_request(request.scope, get_settings().port) or request.scope["query_string"]
             or set(request.headers) - _HEADERS or not devices.valid_token(secret) or len(supplied) != 1
             or not hmac.compare_digest(secret.encode(), supplied[0].encode())):
         raise devices.forbidden()
-    scopes = set(filter(None, os.environ.get("QWEN_PROXY_LOCAL_PEER_ALLOW", "").split(",")))
+    scopes = set(filter(None, (env("QWEN_PROXY_LOCAL_PEER_ALLOW") or "").split(",")))
     if scopes - {"management", "inference", "automatic"}:
         raise devices.forbidden()
     return scopes
@@ -138,7 +138,10 @@ def add_device_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     async def local_device(request: Request) -> dict:
         _trusted(request)
         action = await _json_body(request)
-        return await devices.manage(action.pop("device", None), action)
+        if "binding" in action and not isinstance(action["binding"], str):
+            raise devices.forbidden()
+        binding = action.pop("binding", None)
+        return await devices.manage(action.pop("device", None), action, binding=binding)
 
     @router.post(devices.PEER_PATH, include_in_schema=False)
     async def local_peer(request: Request) -> Response:

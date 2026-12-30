@@ -392,8 +392,12 @@ class Agent:
             if content.strip():
                 last_text = content
                 self._emit("text", {"text": content})
-            messages.append({"role": "assistant", "content": content or None,
-                             "tool_calls": [call.wire() for call, _ in batch]})
+            assistant = {"role": "assistant", "content": content or None,
+                         "tool_calls": [call.wire() for call, _ in batch]}
+            reasoning = body["choices"][0]["message"].get("reasoning_content")
+            if local and isinstance(reasoning, str) and reasoning:
+                assistant["reasoning_content"] = reasoning
+            messages.append(assistant)
             # Check replays too: a repeated invalid call still invalidates its new siblings.
             for call, _ in batch:
                 self._validate(call, by_name.get(call.name), offered)

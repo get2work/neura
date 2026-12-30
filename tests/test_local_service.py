@@ -821,6 +821,32 @@ async def test_benchmark_guards_cancel_and_offline_apply_rollback(worker):
     assert bench.cancel.await_count == 2
 
 
+async def test_dashboard_apply_rechecks_memory_without_saving_the_trial(monkeypatch, worker):
+    from qwen_proxy.local import workload
+
+    host = {"platform": "Windows", "arch": "x86_64", "ram_gb": 64, "disk_free_gb": 100,
+            "installed_engines": {"llama": worker.version}, "recommended": "llama"}
+    worker.revision = "e" * 40
+    monkeypatch.setattr(hardware, "detect", lambda: host.copy())
+    monkeypatch.setattr(planning, "plan", _real_plan)
+    monkeypatch.setattr(telemetry, "sample", lambda: {"pressure": "normal"})
+    monkeypatch.setattr(workload, "measure", AsyncMock(return_value={"total_ms": 900, "prompt_tps": 30}))
+    async with page() as (http, headers, local):
+        await local.change("save", settings=MANAGED, confirm=True)
+        await local.change("start", confirm=True)
+        assert (await settled(local))["verified"]
+        options = {"objective": "prompt", "extended": False, "confirm": True}
+        snapshot(await http.post(API + "/benchmark", json=options, headers=headers))
+        await asyncio.wait_for(local.benchmark._task, 60)
+        best = snapshot(await http.get(API))["benchmark"]["best_id"]
+        host["ram_available_gb"] = 0.25
+        snapshot(await http.post(API + "/benchmark/apply", json={"id": best, "confirm": True}, headers=headers))
+        restored = await settled(local)
+        assert restored["verified"] and local.config == Config.load() == Config().updated(MANAGED)
+        assert restored["failures"][0]["code"] == "local_memory" and "Restored" in restored["message"]
+        assert worker.offline == [False, True]
+
+
 async def test_real_benchmark_result_reaches_planner_and_stale_measurement_cannot_apply(monkeypatch, worker):
     from qwen_proxy.local import workload
 

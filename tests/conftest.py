@@ -13,10 +13,10 @@ from qwen_proxy.send_log import SENDS
 
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Keep every test away from the real ~/.qwen-proxy, ~/.claude.json, .env files and QWEN_* env.
+    """Keep every test away from the real ~/.neura, ~/.qwen-proxy, ~/.claude.json and .env files.
 
     HOME/USERPROFILE/APPDATA point into a temp folder, the cwd is an empty temp
-    folder, QWEN_* variables are removed, QWEN_PROXY_CONFIG points at a missing
+    folder, NEURA_* and QWEN_* variables are removed, QWEN_PROXY_CONFIG points at a missing
     file, and the process-wide Settings is reset.
     """
     home = tmp_path / "home"
@@ -30,7 +30,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     for name in list(os.environ):
-        if name.startswith("QWEN_") or name == "CLAUDE_CONFIG_DIR":
+        if name.startswith(("QWEN_", "NEURA_")) or name == "CLAUDE_CONFIG_DIR":
             monkeypatch.delenv(name)
     monkeypatch.setenv("QWEN_PROXY_CONFIG", str(home / ".qwen-proxy" / "missing-config.env"))
     monkeypatch.chdir(work)

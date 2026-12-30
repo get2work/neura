@@ -16,7 +16,7 @@ from .config import Config
 from .messages import Prepared, prepare
 from .service import LocalService
 
-_HEADERS = ("x-local-device", "x-local-route", "x-local-allow")
+_HEADERS = ("x-local-device", "x-local-route", "x-local-allow", "x-local-bindings")
 _GOALS = ("auto", "generation", "quality", "context", "latency", "throughput", "power")
 _ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -25,6 +25,7 @@ _ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 class Route:
     goal: str
     allowed: tuple[str, ...]
+    bindings: dict[str, str] | None = None
 
 
 def check_fields(request: Request, body: dict) -> None:
@@ -33,12 +34,12 @@ def check_fields(request: Request, body: dict) -> None:
     extra = body.get("extra_body")
     for key in (*body, *request.query_params, *(extra if isinstance(extra, dict) else ())):
         field = re.sub("[-_ ]", "", key.strip().lower())
-        if (field.startswith(("localdevice", "localroute", "localallow", "localrouting", "xlocal"))
-                or field in ("device", "deviceid", "route", "routing", "allow", "local")):
+        if (field.startswith(("localdevice", "localroute", "localallow", "localbinding", "localrouting", "xlocal"))
+                or field in ("device", "deviceid", "route", "routing", "allow", "binding", "bindings", "local")):
             raise InvalidRequest("Select a local device with headers only.")
     for key in request.headers:
         name = key.replace("_", "-")
-        if name.startswith(("x-local-", "x-localdevice", "x-localroute", "x-localallow")) and (
+        if name.startswith(("x-local-", "x-localdevice", "x-localroute", "x-localallow", "x-localbinding")) and (
             key not in _HEADERS or request.method != "POST" or request.scope["path"] != "/v1/chat/completions"
         ):
             raise InvalidRequest("Local routing headers require a local chat completion.")
@@ -54,18 +55,28 @@ def selection(request: Request, body: dict, *, text: bool) -> Route | None:
     if (text or not isinstance(model, str) or len(model) > 70 or "extra_body" in body
             or not re.fullmatch(r"local/[a-z0-9]+(?:[-.][a-z0-9]+)*", model) or "prompt" in body):
         raise InvalidRequest("Device selection requires an explicit local chat model.")
-    device, goal, allow = fields
-    counts = [len(values) for values in fields]
-    if counts == [1, 0, 0]:
-        route = Route("", (device[0],))
-    elif counts == [0, 1, 1] and goal[0] in _GOALS:
-        route = Route(goal[0], tuple(value.strip(" ") for value in allow[0].split(",")))
+    device, goal, allow, supplied = fields
+    counts = len(device), len(goal), len(allow)
+    if counts == (1, 0, 0):
+        allowed = (device[0],)
+    elif counts == (0, 1, 1) and goal[0] in _GOALS:
+        allowed = tuple(value.strip(" ") for value in allow[0].split(","))
     else:
-        raise InvalidRequest("Use X-Local-Device alone, or X-Local-Route with X-Local-Allow.")
-    if (len(route.allowed) > 32 or len(set(route.allowed)) != len(route.allowed)
-            or any(len(key) > 64 or not _ID.fullmatch(key) or key in ("local", "auto", "self") for key in route.allowed)):
+        raise InvalidRequest("Use X-Local-Device, or X-Local-Route with X-Local-Allow.")
+    if (len(allowed) > 32 or len(set(allowed)) != len(allowed)
+            or any(len(key) > 64 or not _ID.fullmatch(key) or key in ("local", "auto", "self") for key in allowed)):
         raise InvalidRequest("Expected distinct local device IDs.")
-    return route
+    bindings = None
+    if supplied:
+        bindings = {}
+        for pair in supplied[0].split(","):
+            key, _, value = pair.strip(" ").partition(":")
+            if key in bindings or not re.fullmatch("[a-f0-9]{64}", value):
+                raise InvalidRequest("Invalid X-Local-Bindings.")
+            bindings[key] = value
+        if len(supplied) != 1 or bindings.keys() != set(allowed) - {"here"}:
+            raise InvalidRequest("Expected one binding per remote device.")
+    return Route(goal[0] if goal else "", allowed, bindings)
 
 
 def current(service: LocalService, config: Config) -> None:
@@ -243,7 +254,13 @@ async def _dispatch(route: Route, service: LocalService, config: Config, prepare
                      "online": True, "latency_ms": 0})
     if any(key != "here" for key in route.allowed):
         current(service, config)
-        rows.extend(await devices.overview())
+        if route.bindings is None:
+            rows.extend(await devices.overview())
+        else:
+            remote = await devices.overview(bindings=route.bindings)
+            if {row["id"]: row.get("binding") for row in remote} != route.bindings:
+                raise devices.stale()
+            rows.extend(remote)
     current(service, config)
     try:
         chosen = _choose(rows, route, prepared)

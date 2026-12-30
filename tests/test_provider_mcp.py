@@ -305,13 +305,24 @@ async def test_partial_reply_or_error_never_executes_or_resends(failure):
     assert result.stopped == "error" and manager.calls == [] and len(llm.payloads) == 1
 
 
+@pytest.mark.parametrize("model,reasoning", [("qwen4-max", "private"), (LOCAL, ""), (LOCAL, None)])
+async def test_tool_history_omits_cloud_or_empty_reasoning(model, reasoning):
+    body = reply(calls=[call(READ)])
+    body["choices"][0]["message"]["reasoning_content"] = reasoning
+    llm = FakeLLM(body, reply("ok"))
+    result = await agent(FakeManager([tool(READ, auto=True)]), llm, model).run("test")
+    assert result.answer == "ok" and "reasoning_content" not in llm.payloads[1]["messages"][-2]
+
+
 async def test_local_agent_through_openai_routes(tmp_path, monkeypatch):
     from qwen_proxy.local import adapter
+    from qwen_proxy.server import eventlog
     from qwen_proxy.server.app import create_app
     from test_integration_entrypoints import asgi_http
 
     path = tmp_path / "mcp.json"
     save_server(path, ServerEntry("a", "stdio", command="fake", auto_approve=["read"]))
+    monkeypatch.setattr(eventlog, "_stopping", False)  # ASGITransport skips lifespan startup.
     app = create_app(backend_factory=lambda: pytest.fail("touched Qwen"))
     local = app.state.providers.local
     local.config = local.config.updated({"mode": "external", "model": "served-id"})
@@ -320,6 +331,8 @@ async def test_local_agent_through_openai_routes(tmp_path, monkeypatch):
     async def complete(url, payload, **kwargs):
         sent.append(payload)
         body = agent_llm(payload)
+        if len(sent) == 1:
+            body["choices"][0]["message"]["reasoning_content"] = "read first"
         body["choices"][0]["finish_reason"] = "tool_calls" if len(sent) == 1 else "stop"
         yield body
 
@@ -329,6 +342,7 @@ async def test_local_agent_through_openai_routes(tmp_path, monkeypatch):
     assert not error and text.startswith("final answer"), text
     first, second = sent
     assert first["model"] == second["model"] == "served-id"
+    assert second["messages"][-2]["reasoning_content"] == "read first" and "read first" not in text
     assert [t["function"]["name"] for t in first["tools"]] == ["a__read"]
     assert second["messages"][-1] == {"role": "tool", "tool_call_id": "c1", "content": "read says hi"}
 

@@ -329,6 +329,66 @@ async def test_stale_identity_rechecked_on_apply(rig, change):
     assert not bench.snapshot()["best_id"] and bench.snapshot()["results"][0]["stale"]
 
 
+async def test_runtime_budgets_are_not_hardware_identity(rig):
+    bench = await rig.ready("cpu")
+    gpu = rig.host["gpu_devices"][0]
+    limits = {"vulkan": {"gpu_budget_gb": 10, "max_allocation_gb": 4}, "rocm": {"gpu_budget_gb": 11}}
+    gpu.update(runtime_limits=limits, gpu_budget_source="vulkan")
+    best = (await rig.run("prompt"))["best_id"]
+    limits["vulkan"]["gpu_budget_gb"] = 9.99
+    assert not bench.snapshot()["results"][0]["stale"]
+    limits["rocm"]["gpu_budget_gb"] = 9
+    gpu.update(gpu_budget_source="rocm")
+    assert bench.recommendation(best) == rig.runtime
+    assert limits["vulkan"]["gpu_budget_gb"] == 9.99
+    limits["vulkan"]["max_allocation_gb"] = 2
+    assert bench.snapshot()["results"][0]["stale"]
+
+
+@pytest.mark.parametrize("available", [0.25, 240, None])
+async def test_apply_rechecks_exact_trial_after_releasing_worker(monkeypatch, rig, available):
+    bench = await rig.ready("cpu")
+    best = (await rig.run("throughput"))["best_id"]
+    trial = bench.recommendation(best)
+    assert trial.concurrency == 4 and trial != rig.runtime
+    rig.starts.clear()
+    probes = []
+
+    def detect():
+        probes.append(bool(rig.live))
+        if not rig.live and available is None:
+            raise OSError("SECRET")
+        return dict(rig.host, ram_available_gb=0.25 if rig.live else available)
+
+    monkeypatch.setattr(hardware, "detect", detect)
+    service = rig.service
+    await service.change("apply", settings={"id": best}, confirm=True)
+    await asyncio.wait_for(service._starting, 60)
+    assert [start[0] for start in rig.starts] == [trial if available == 240 else rig.runtime]
+    assert probes == [True, False] and service.state == "ready" and rig.live == [service._worker]
+    assert service.config == Config.load() == (trial if available == 240 else rig.original)
+    if available != 240:
+        assert "Restored" in service._message and "SECRET" not in str(service._failures)
+        if available is not None:
+            assert service._failures[0]["code"] == "local_memory"
+
+
+async def test_apply_rechecks_measured_gpu_not_another_eligible_backend(rig):
+    bench = await rig.ready()
+    limits = {"gpu_budget_gb": 100}
+    rig.host["gpu_devices"][0]["runtime_limits"] = {"cuda": limits}
+    best = (await rig.run())["best_id"]
+    trial = bench.recommendation(best)
+    assert trial.accelerator == "cuda" and trial.gpu_layers > 0
+    rig.starts.clear()
+    limits["gpu_budget_gb"] = 0
+    await rig.service.change("apply", settings={"id": best}, confirm=True)
+    await asyncio.wait_for(rig.service._starting, 60)
+    assert [start[0] for start in rig.starts] == [rig.runtime]
+    assert rig.service._failures[0]["code"] == "local_memory" and rig.service.state == "ready"
+    assert Config.load() == rig.original
+
+
 async def test_no_consent_unverified_or_conflicting_work(rig):
     bench = await rig.ready()
     for key in ("active", "queued", "_checking"):
