@@ -12,9 +12,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dotenv import dotenv_values
-
-from .settings import config_dir, config_file_path
+from .settings import _read_env_file, config_dir, config_file_path, registry_key, registry_values
 
 _OLD_PREFIX = "QWEN_PORTAL_"
 _NEW_PREFIX = "QWEN_PROXY_"
@@ -56,16 +54,20 @@ def _import_config(old: Path, report: ImportReport, *, dry_run: bool, overwrite:
         return
     target = config_file_path()
     existing = stored_values(target)
-    updates: dict[str, str | None] = {}
-    for key, value in dotenv_values(old, interpolate=False).items():
-        if value is None:
-            continue
+    source = _read_env_file(old, interpolate=False)
+    # Resolve aliases as one config layer, but keep the original names for the report.
+    resolved = registry_values({_new_key(k): v for k, v in source.items() if k not in _NOT_COPIED})
+    updates: dict[str, str] = {}
+    for key, value in source.items():
         if key in _NOT_COPIED:
             report.skipped.append(f"{key} (not used in a config file)")
             continue
-        new = _new_key(key)
+        new = registry_key(_new_key(key))
         if new in existing and not overwrite:
             report.skipped.append(f"{new} (already set)")
+            continue
+        if new in updates or value != resolved[new]:
+            report.skipped.append(f"{key} (duplicate setting {new})")
             continue
         updates[new] = value
         report.copied.append(new if new == key else f"{new} (was {key})")

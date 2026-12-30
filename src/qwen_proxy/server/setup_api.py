@@ -26,6 +26,7 @@ from .. import cdp, mlx_managed, mlx_worker, phone_alert, restarting, settings_s
 from ..errors import ConfigError, InvalidRequest, QwenError
 from ..mlx_support import MLX, weights
 from ..settings import SPECS_BY_KEY, Settings, format_value, get_settings, parse_value
+from ..terminal import product, program
 from ..tunnel import TUNNEL, has_address
 from ..wireguard import cut_off, interface, trusted
 
@@ -59,12 +60,12 @@ _STEP_FAILED = {
     "packages": "The packages for the local model could not be installed. Check the internet connection and the free space on the disk.",
     "model": "The model could not be downloaded or loaded. Check the internet connection, the free space on the disk and the memory.",
 }
-_SETUP_FAILED = "The folder of the local model cannot be used. Another qwen-proxy may be using it."
+_SETUP_FAILED = "The local model folder is unavailable. Another instance may be using it."
 _ERRORS = {  # mlx_support's words
     "Invalid MLX timeout": "The saved time limit cannot be used.",
     "Invalid local assistant URL": "The saved address of the local server cannot be used.",
     "Invalid MLX port": "The saved port of the local server cannot be used.",
-    "MLX cannot use the proxy port": "The local server's port is the one of qwen-proxy itself. Use the port of your local server.",
+    "MLX cannot use the proxy port": "The local model server needs a different port from the API. Use the port of your local server.",
     "Invalid local assistant model ID": "The saved model ID cannot be used.",
     "Managed MLX requires Apple Silicon macOS": _NOT_HERE,
     "MLX request cancelled": "The last question to the local model was cut off.",
@@ -169,7 +170,7 @@ def _browser_question(value: str | None, now: Settings) -> str | None:
     name = _name(value)
     if value and name is None:
         raise InvalidRequest("Choose chrome, edge, brave or chromium. The path of a program can only be set with "
-                             f"`qwen-proxy config set {BROWSER}`.")
+                             f"`{program()} config set {BROWSER}`.")
     if name and not cdp.chrome_candidates(name):
         raise InvalidRequest(f"{_BROWSERS[name]} was not found on this computer.")
     saved = settings_store.stored_values().get(BROWSER) or ""
@@ -178,7 +179,7 @@ def _browser_question(value: str | None, now: Settings) -> str | None:
         says.append(f"The program set in config.env, {saved.strip()}, is taken out; the page cannot set it again.")
     if name != _name(now.browser_path) or (now.browser_path and _name(now.browser_path) is None):
         which = _BROWSERS[name] if name else "the first browser it finds (Chrome, Chromium, Edge, Brave)"
-        says.append(f"After a restart qwen-proxy uses {which}. A browser other than the one before is not signed in to Qwen: "
+        says.append(f"After a restart {product()} uses {which}. A browser other than the one before is not signed in to Qwen: "
                     "you may have to sign in there again.")
     return " ".join(says) or None
 
@@ -237,7 +238,7 @@ def _tunnel_question(value: str, now: Settings, request: Request) -> str | None:
         if moved and restarting.APP.listens and has_address(str(old.ip)):
             says.append(f"If it is still missing at the restart, {old.ip} is kept.")
     elif not (old is not None and old.ip == new.ip and port == now.port) and port and _taken(str(new.ip), port):
-        says.append(f"Another program uses port {port} there now: qwen-proxy does not start with this address until that is over.")
+        says.append(f"Another program uses port {port} there now: {product()} does not start with this address until that is over.")
     return " ".join(says)
 
 
@@ -250,11 +251,11 @@ def _model_question(new: Mapping[str, Any], now: Settings) -> tuple[str, bool]:
         if not mlx_worker.supported():
             raise NotHere(_NOT_HERE)
         # The environment can disappear between the question and the actual start.
-        says.append("If needed, qwen-proxy installs Python packages from PyPI in a folder of their own.")
+        says.append(f"If needed, {product()} installs Python packages from PyPI in a folder of their own.")
         says.append(f"It downloads the model {weights(after.model)}, several gigabytes, from Hugging Face if it is not here yet, "
                     "and keeps it in this computer's memory.")
     if after.auto_update and not now.mlx_auto_update:
-        says.append("At a start, at most once a week, qwen-proxy installs newer packages for the managed local model from PyPI by itself.")
+        says.append(f"At startup, at most once a week, {product()} installs newer packages for the managed local model from PyPI.")
     if after.review != "off" and now.mlx_review == "off":
         says.append("The local model gets excerpts of Qwen's replies, which can hold private text. "
                     + ("Every web reply is held back until it was looked at." if after.review == "all" else "A reply that is looked at comes later."))
@@ -269,7 +270,7 @@ def browser_row(row: dict[str, Any]) -> dict[str, Any]:
     """The row of the browser setting: the four names, and a path only where one is set already."""
     choices = [{"value": name, "label": label, "hint": f"Use {label}, if it is installed."} for name, label in _BROWSERS.items()]
     row = {**row, "input": "select", "placeholder": None, "help": "Which browser to start; without a choice the first one it finds. The path "
-           "of another Chromium-based program can only be set with `qwen-proxy config set`."}
+           f"of another Chromium-based program can only be set with `{program()} config set`."}
     for field in ("value", "pending"):
         row[field] = _name(row[field]) or row[field]
         if row[field] and row[field] not in [choice["value"] for choice in choices]:

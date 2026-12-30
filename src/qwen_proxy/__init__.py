@@ -1,4 +1,4 @@
-"""qwen-proxy: a headless, OpenAI-compatible local proxy to chat.qwen.ai.
+"""Neura — All your AI. One place. AI Inference & Model Management.
 
 Not a library: only ``__version__`` is public. See docs/ARCHITECTURE.md for the modules.
 """

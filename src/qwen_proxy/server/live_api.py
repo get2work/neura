@@ -20,6 +20,7 @@ from .. import accounts, phone_alert
 from ..errors import ConfigError, InvalidRequest, QwenError
 from ..mcp.http import _loopback_ip
 from ..settings import get_settings
+from ..terminal import product
 from . import eventlog
 
 __all__ = ["add_routes", "Live"]
@@ -86,7 +87,7 @@ class Live:
         url = f"http://{host}:{settings.port}"
         with self._lock:
             if self._closed or eventlog.stopping() or self.state in _ACTIVE:
-                raise Changed("A live check is already running or qwen-proxy is stopping. Try again when it is ready.")
+                raise Changed(f"A live check is already running or {product()} is stopping. Try again when it is ready.")
             if body.get("id") != self.id:
                 raise _changed()
             self.id, self.check, self.state = secrets.token_hex(16), check, "running"

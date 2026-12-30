@@ -24,7 +24,7 @@ def test_help_and_bad_action_need_no_desktop(monkeypatch, capsys):
 
 @pytest.fixture
 def desktop(monkeypatch):
-    launcher = Path("Fake Applications") / "Qwen Proxy.app"
+    launcher = Path("Fake Applications") / "Neura.app"
     fake = SimpleNamespace(main=Mock(return_value=7), install=Mock(return_value=launcher),
                            uninstall=Mock(return_value=launcher))
     monkeypatch.setitem(sys.modules, "qwen_proxy.tray", fake)

@@ -26,8 +26,9 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 
-from . import ending, settings, settings_store
+from . import ending, identity, settings, settings_store
 from .errors import ConfigError
 
 __all__ = ["AT_START", "APP", "App", "RESTARTING", "Failure", "failure", "request", "reply", "Saved", "saved", "changed",
@@ -219,6 +220,8 @@ def failure(kind: str, **fields: Any) -> Failure:
     why, keys = _FAILED[kind]
     if kind == "setting":
         keys = (fields["key"],)
+    if identity.is_neura():
+        why = why.replace("qwen-proxy", "Neura")
     return Failure(why.format(**fields), None if keys is None else frozenset(keys))
 
 
@@ -317,16 +320,21 @@ def _read() -> str:
 
 def _values(text: str) -> dict[str, str]:
     """As ``settings_store.stored_values`` reads them."""
-    return {key: raw for key, raw in dotenv_values(stream=io.StringIO(text), interpolate=False).items() if raw is not None}
+    values = dotenv_values(stream=io.StringIO(text.removeprefix("\ufeff")), interpolate=False)
+    return settings.registry_values({key: raw for key, raw in values.items() if raw is not None})
 
 
 def _lines(text: str, values: Mapping[str, str]) -> dict[str, str]:
     """The line of each value, where one line is all of it."""
     found = {}
-    for line in text.split("\n"):
-        match = settings_store._ASSIGNMENT.match(line)
-        if match and match[1] in values and _values(line).get(match[1]) == values[match[1]]:
-            found[match[1]] = line.removesuffix("\r")
+    for row in parse_stream(io.StringIO(text.removeprefix("\ufeff"))):
+        if row.key is None:
+            continue
+        key = settings.registry_key(row.key)
+        if key in values and row.value == values[key]:
+            line = row.original.string.rstrip("\r\n").rsplit("\n", 1)[-1]
+            if _values(line).get(key) == row.value:
+                found[key] = line
     return found
 
 
@@ -350,22 +358,7 @@ def _same(key: str, raw: str, runs: str | None) -> bool:
 
 def _with_lines(text: str, lines: Mapping[str, str | None]) -> str:
     """``text`` with these lines for these settings; None: without the setting."""
-    out: list[str] = []
-    done: set[str] = set()
-    for line in text.split("\n"):
-        match = settings_store._ASSIGNMENT.match(line)
-        key = match[1] if match else ""
-        if key not in lines:
-            out.append(line)
-            continue
-        new = lines[key]
-        if new is not None and key not in done:
-            out.append(new + ("\r" if line.endswith("\r") else ""))
-        done.add(key)
-    if out[-1:] != [""]:
-        out.append("")
-    out[-1:-1] = [line for key, line in lines.items() if line is not None and key not in done]
-    return "\n".join(out)
+    return settings_store._with_lines(text, lines)[0]
 
 
 def _shown(key: str, raw: str | None) -> str | None:

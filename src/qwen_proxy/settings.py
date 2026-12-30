@@ -4,7 +4,9 @@ Precedence, highest first::
 
     flags  >  real environment  >  .env (cwd, then each parent)  >  config file  >  defaults
 
-The config file is ``~/.qwen-proxy/config.env``, or ``$QWEN_PROXY_CONFIG`` when set.
+Within each layer, ``NEURA_*`` wins over its legacy spelling. The config file
+is config.env under the selected data home unless NEURA_CONFIG or
+QWEN_PROXY_CONFIG points elsewhere.
 
 Typical use::
 
@@ -36,6 +38,7 @@ from typing import Any, Literal
 
 from dotenv import dotenv_values
 
+from . import identity
 from .contracts import DEFAULT_MODEL
 from .errors import ConfigError
 from .ntfy_config import validate_topic
@@ -58,6 +61,8 @@ __all__ = [
     "parse_value",
     "format_value",
     "layer_has_value",
+    "registry_key",
+    "registry_values",
     "read_layers",
     "load_settings",
     "get_settings",
@@ -83,8 +88,8 @@ _FALSE = {"0", "false", "no", "off"}
 
 
 def config_dir() -> Path:
-    """``~/.qwen-proxy`` (resolved now, so tests that move HOME see the move)."""
-    return Path.home() / ".qwen-proxy"
+    """The shared data home (resolved now, so tests that move HOME see the move)."""
+    return identity.data_dir()
 
 
 @dataclass(frozen=True)
@@ -492,10 +497,10 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "Keep a record on this computer of what goes to Qwen and of every limit it meets: times, models, counts "
                 "and sizes, never text. Off writes nothing.", soft=True),
     SettingSpec("QWEN_PROXY_UPDATE_CHECK", "bool", "update_check", True,
-                "Ask GitHub for a newer qwen-proxy at start and every 12 hours. Off never sends a request to GitHub."),
-    SettingSpec("QWEN_PROXY_UPDATE_REPO", "str", "update_repo", "https://github.com/get2work/qwen-proxy",
+                "Ask GitHub for a newer Neura at start and every 12 hours. Off never sends a request to GitHub."),
+    SettingSpec("QWEN_PROXY_UPDATE_REPO", "str", "update_repo", "https://github.com/get2work/neura",
                 "The GitHub repository whose main branch the update check compares with.", check=_check_update_repo,
-                off="https://github.com/get2work/qwen-proxy", placeholder="https://github.com/get2work/qwen-proxy"),
+                off="https://github.com/get2work/neura", placeholder="https://github.com/get2work/neura"),
     SettingSpec("QWEN_CODE_MODE", "str", "code_mode", "off",
                 "When turns go to Qwen Code (api.qwen.ai) instead of the web chat. Qwen Code uses your weekly Agent "
                 "limit and has no captchas.", check=_check_code_mode, off="off", soft=True, choices=(
@@ -528,7 +533,7 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "weights and starts the server automatically on Apple Silicon only.", off="off", soft=True, choices=(
                     Choice("off", "Off", "Do not start or contact a local model."),
                     Choice("external", "External", "Use an existing local server such as llama.cpp or MLX-VLM."),
-                    Choice("managed", "Managed", "Let qwen-proxy set up and run MLX-VLM on Apple Silicon."),
+                    Choice("managed", "Managed", "Let Neura set up and run MLX-VLM on Apple Silicon."),
                 )),
     SettingSpec("QWEN_PROXY_MLX_MODEL", "str", "mlx_model", "auto",
                 "Which local model to use. Auto favors speed and uses the smaller 4B model.",
@@ -581,7 +586,7 @@ SETTINGS: tuple[SettingSpec, ...] = (
                     Choice("2", "Two drags", "Drag a second time before calling you."),
                 )),
     SettingSpec("QWEN_PROXY_MCP_CONFIG", "path", "mcp_config", help="The file that lists your MCP servers.",
-                default_factory=lambda: config_dir() / "mcp.json", placeholder="~/.qwen-proxy/mcp.json"),
+                default_factory=lambda: config_dir() / "mcp.json", placeholder="~/.neura/mcp.json"),
     SettingSpec("QWEN_PROXY_URL", "str", "proxy_url", "http://127.0.0.1:8090",
                 "Legacy proxy URL for the old stdio helper. Accepted for compatibility but unused by /mcp.",
                 placeholder="http://127.0.0.1:8090"),
@@ -613,7 +618,15 @@ SETTINGS: tuple[SettingSpec, ...] = (
 SPECS_BY_KEY: dict[str, SettingSpec] = {s.key: s for s in SETTINGS}
 _SPECS_BY_ATTR: dict[str, SettingSpec] = {s.attr: s for s in SETTINGS}
 
-# QWEN_PORTAL_* names are NOT read (spec §16).
+# Keep the dashboard and config writer on a single, backwards-compatible schema.
+_ALIASES = {identity.env_name(s.key): s.key for s in SETTINGS}
+if len(_ALIASES) != len(SETTINGS):
+    raise RuntimeError("Ambiguous Neura setting: give it a distinct name in identity.env_name")
+
+
+def registry_key(key: str) -> str:
+    """Known Neura aliases use their registry key. Unknown names stay distinct."""
+    return _ALIASES.get(key, key)
 
 
 @dataclass
@@ -683,7 +696,7 @@ class Settings:
     allow_api_reset: bool = False
     send_log: bool = True
     update_check: bool = True
-    update_repo: str = "https://github.com/get2work/qwen-proxy"
+    update_repo: str = "https://github.com/get2work/neura"
     code_mode: str = "off"
     code_reserve: int = 20
     code_models: str = "qwen4-max,qwen3.8-max,qwen3.8-flash"
@@ -730,20 +743,22 @@ class Settings:
 
     def source_of(self, key: str) -> Source:
         """Where KEY's value came from."""
+        key = registry_key(key)
         if key not in SPECS_BY_KEY:
             raise KeyError(key)
         return self.sources.get(key, "default")
 
     def winning_source(self, key: str) -> Source:
         """Even a bad flag or environment value that fell back to the default still overrides config.env."""
-        return self.rejected_overrides.get(key, self.source_of(key))
+        return self.rejected_overrides.get(registry_key(key), self.source_of(key))
 
     def get(self, key: str) -> Any:
         """Value by setting KEY (``"QWEN_PORT"``)."""
-        return getattr(self, SPECS_BY_KEY[key].attr)
+        return getattr(self, SPECS_BY_KEY[registry_key(key)].attr)
 
     def set(self, key: str, raw: str, source: Source = "flag") -> None:
         """Parse and assign a raw string for KEY (live apply). Raises ConfigError."""
+        key = registry_key(key)
         spec = SPECS_BY_KEY.get(key)
         if spec is None:
             raise ConfigError(f"unknown setting {key}")
@@ -828,9 +843,9 @@ def format_value(spec: SettingSpec, value: Any) -> str:
 
 
 def config_file_path(environ: Mapping[str, str] | None = None) -> Path:
-    """``$QWEN_PROXY_CONFIG`` if set, else ``~/.qwen-proxy/config.env``."""
+    """A process override only, never a path supplied by a project .env file."""
     env = os.environ if environ is None else environ
-    override = env.get(CONFIG_ENV_VAR)
+    override = env.get("NEURA_CONFIG") or env.get(CONFIG_ENV_VAR)
     return Path(os.path.expanduser(override)) if override else config_dir() / "config.env"
 
 
@@ -847,7 +862,8 @@ def find_dotenv_file(cwd: Path | None = None) -> Path | None:
 def _read_env_file(path: Path | None, *, interpolate: bool) -> dict[str, str]:
     if path is None or not path.is_file():
         return {}
-    return {k: v for k, v in dotenv_values(path, interpolate=interpolate).items() if v is not None}
+    values = dotenv_values(path, encoding="utf-8-sig", interpolate=interpolate)
+    return {k: v for k, v in values.items() if v is not None}
 
 
 @dataclass(frozen=True)
@@ -863,6 +879,7 @@ class Layers:
 
     def winner(self, key: str) -> tuple[str | None, Source]:
         """The raw value that wins for KEY and its source (``(None, "default")`` if unset)."""
+        key = registry_key(key)
         for source, layer in (("flag", self.flag), ("env", self.env), (".env", self.dotenv), ("config", self.config)):
             if key in layer:
                 return layer[key], source  # type: ignore[return-value]
@@ -871,7 +888,19 @@ class Layers:
 
 def layer_has_value(key: str, value: str | None) -> bool:
     """An explicit blank must not enable delivery or a private link from a lower layer."""
-    return value is not None and (value != "" or key in ("QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET"))
+    return value is not None and (value != "" or registry_key(key) in ("QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET"))
+
+
+def registry_values(source: Mapping[str, str]) -> dict[str, str]:
+    """Resolve one layer, retaining empty and unknown keys for config editing."""
+    result = {}
+    for name, raw in source.items():
+        key = registry_key(name)
+        if name != key and layer_has_value(key, raw):
+            result[key] = raw
+        elif not layer_has_value(key, result.get(key)):
+            result[key] = raw
+    return result
 
 
 def read_layers(
@@ -890,18 +919,18 @@ def read_layers(
     env = os.environ if environ is None else environ
     flag_values: dict[str, str] = {}
     for key, value in (flags or {}).items():
-        if key not in SPECS_BY_KEY:
+        if registry_key(key) not in SPECS_BY_KEY:
             raise ConfigError(f"unknown setting {key}")
         if layer_has_value(key, value):
             flag_values[key] = str(value)
 
     def known(src: Mapping[str, str]) -> dict[str, str]:
-        return {k: v for k, v in src.items() if k in SPECS_BY_KEY and layer_has_value(k, v)}
+        return {k: v for k, v in registry_values(src).items() if k in SPECS_BY_KEY and layer_has_value(k, v)}
 
     dotenv_path = find_dotenv_file(cwd)
     path = config_path if config_path is not None else config_file_path(env)
     return Layers(
-        flag=flag_values,
+        flag=registry_values(flag_values),
         env=known(env),
         dotenv=known(_read_env_file(dotenv_path, interpolate=True)),
         config=known(_read_env_file(path, interpolate=False)),

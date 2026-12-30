@@ -1,7 +1,7 @@
-"""Checks of a running qwen-proxy with two real Qwen accounts, for the person at its computer (docs/LIVE_TEST.md).
+"""Checks of a running Neura server with two real Qwen accounts, for the person at its computer (docs/LIVE_TEST.md).
 
 Public API: main, harmless, HARMLESS, OTHER, CHECKS, TERMS, from_page. Started from the dashboard (server/live_api.py),
-``qwen-proxy live-check CHECK`` or ``python -m qwen_proxy.live_check CHECK``.
+``neura live-check CHECK`` or ``python -m qwen_proxy.live_check CHECK``.
 
 It asks the running proxy over HTTP, as any program does, and asks the person before every step that sends something to Qwen. It
 changes no setting itself: it says what to click on the dashboard, looks whether that worked, and has it put back.
@@ -87,13 +87,13 @@ CAPTCHAS = {
     "qwen_blocked": "{who} is blocked by Qwen's captcha for a while. Stopped: wait before you try again",
 }
 PROBLEMS = {
-    "account_not_signed_in": "{who} is not signed in. `qwen-proxy accounts login NAME` opens its Chrome: sign in there",
+    "account_not_signed_in": "{who} is not signed in. `neura accounts login NAME` opens its Chrome: sign in there",
     "account_login_unchecked": "Qwen gave no usable answer to the question who is signed in on {who}; this is not your sign-in",
     "account_wrong_login": "{who} is signed in with a Qwen login that belongs to another account. Each account needs a login of its own",
-    "account_disabled": "{who} is switched off. `qwen-proxy accounts enable NAME` switches it on",
-    "unknown_account": "{who} is not known to the proxy. `qwen-proxy accounts list` shows the names",
+    "account_disabled": "{who} is switched off. `neura accounts enable NAME` switches it on",
+    "unknown_account": "{who} is not known to the proxy. `neura accounts list` shows the names",
     "account_forbidden": "{who} may only be chosen from the computer that runs the proxy. Start this check there",
-    "accounts_unreadable": "{who} cannot be used: the proxy cannot read its accounts file. `qwen-proxy accounts list` says why",
+    "accounts_unreadable": "{who} cannot be used: the proxy cannot read its accounts file. `neura accounts list` says why",
     "invalid_api_key": "{who} was refused by Qwen: the login has expired. Sign in again in its Chrome window",
     "model_not_found": "{who} does not have this model, or is not signed in. Another model can be named with --model",
     "upstream_timeout": "{who} got no answer in time. Qwen may still have received the message",
@@ -269,7 +269,7 @@ def by_hand(what: str) -> bool:
 
 
 def allow(what: str, cost: str, most: int) -> None:
-    say(f"\n   Next: {what}\n   Cost: {cost}\n   Never more than {most} messages: when Qwen is busy or answers badly, qwen-proxy may ask again by itself.")
+    say(f"\n   Next: {what}\n   Cost: {cost}\n   Never more than {most} messages: when Qwen is busy or answers badly, Neura may ask again by itself.")
     if page := _page.get():
         said = page.ask("Send these messages to Qwen? This can open the accounts' Chrome windows and use their logins.",
                         yes="Send messages", no="No")
@@ -351,7 +351,7 @@ class Call(threading.Thread):
             try:
                 connection.connect()
             except OSError:
-                raise Stop("nothing answers at the proxy's address. Start qwen-proxy first and look at the address it prints: if it is "
+                raise Stop("nothing answers at the proxy's address. Start Neura first and look at the address it prints: if it is "
                            "another one, add --url", "down", self.proxy.url) from None
             self._socket = connection.sock
             if self._unwanted:
@@ -398,7 +398,7 @@ class Proxy:
         self.url = f"{parts.scheme}://{self.host}:{self.port}{self.prefix}"
 
     def stranger(self) -> Stop:
-        return Stop("something answers at the proxy's address, but it is not qwen-proxy. Look at the address qwen-proxy prints and use "
+        return Stop("something answers at the proxy's address, but it is not Neura. Look at the address Neura prints and use "
                     "--url", "down", self.url)
 
     def get(self, path: str, *, timeout: float = QUICK, headers: dict[str, str] | None = None) -> Reply:
@@ -635,14 +635,14 @@ class Kit:
 
     @property
     def head(self) -> str:
-        return (f"qwen-proxy live check, {self.began}, {'Windows' if WINDOWS else 'Mac' if MAC else 'another system'}, "
+        return (f"Neura live check, {self.began}, {'Windows' if WINDOWS else 'Mac' if MAC else 'another system'}, "
                 f"Python {sys.version_info[0]}.{sys.version_info[1]}, version {self.version}"
                 + (f", these checks are from {self.own_version}" if self.own_version != self.version else ""))
 
     def added(self) -> list[dict[str, Any]]:
         found = self.health.get("accounts")
         if isinstance(found, dict) and found.get("error"):
-            raise Stop("the proxy cannot read its accounts file. `qwen-proxy accounts list` says why")
+            raise Stop("the proxy cannot read its accounts file. `neura accounts list` says why")
         rows = found.get("browser") if isinstance(found, dict) else None
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
@@ -657,7 +657,7 @@ class Kit:
                 raise Stop("this check needs a second account, and the proxy has none that is switched on. Part 2 of the guide says how to "
                            "add one. Nothing was sent")
             if len(rest) > 1:
-                raise Stop("the proxy has several added accounts. Say which one is account 2 with --second NAME (`qwen-proxy accounts "
+                raise Stop("the proxy has several added accounts. Say which one is account 2 with --second NAME (`neura accounts "
                            "list` shows the names)")
             wanted = str(rest[0].get("id"))
         found = self.find(number, str(wanted))
@@ -675,7 +675,7 @@ class Kit:
         for row in self.added():
             if key in (str(row.get("id")).casefold(), str(row.get("label")).casefold()):
                 return Account(number, str(row.get("id")), str(row.get("label")), row)
-        raise Stop("the proxy has no browser account with the name you gave. `qwen-proxy accounts list` shows the names. Nothing was sent")
+        raise Stop("the proxy has no browser account with the name you gave. `neura accounts list` shows the names. Nothing was sent")
 
     def whose(self, name: Any, code: bool = False) -> str:
         """An account id as the results call it."""
@@ -708,12 +708,12 @@ class Kit:
         doctor = status.get("doctor") if isinstance(status, dict) else None
         if any(a.name == "default" for a in found) and any(
                 isinstance(d, dict) and d.get("id") == "login" and d.get("state") == "bad" for d in doctor or []):
-            raise Stop("the default account is not signed in. Run `qwen-proxy warmup`, sign in to chat.qwen.ai in that window, restart the "
+            raise Stop("the default account is not signed in. Run `neura warmup`, sign in to chat.qwen.ai in that window, restart the "
                        "proxy and start again. Nothing was sent")
         title = "{first}"
         with contextlib.suppress(Stop):
             title = str((self.settings().get("QWEN_PROXY_CHAT_TITLE") or {}).get("value"))
-        say("\n   `qwen-proxy live-check undo` lists the chat addresses returned in test replies for you to review." + (
+        say("\n   `neura live-check undo` lists the chat addresses returned in test replies for you to review." + (
             f' Their names have "{MARK}" in them.' if "{first}" in title else
             " Your setting QWEN_PROXY_CHAT_TITLE gives them names that do not show where they come from."))
 
@@ -829,7 +829,7 @@ class Kit:
         """Whose login Qwen used, from outside the proxy. ``there`` and ``gone``: a chat and a word in it (or none), which the
         login in ``account``'s Chrome must have, and must not have."""
         who, other = account.who, TWO if account.number == 1 else ONE
-        which = ("the Chrome qwen-proxy has always used" if account.name == "default" else
+        which = ("the Chrome Neura has always used" if account.name == "default" else
                  f"the Chrome that opened when you added {who if _page.get() else account.label}")
         say(f"\n   Now look yourself, because only you can see which Qwen login really got the messages.\n"
             f"   Go to {which}: that is the one of {who}. Open the address in a new tab there.\n"
@@ -859,7 +859,7 @@ class Kit:
         found = self.proxy.get("/ui/api/settings").data
         groups = found.get("groups") if isinstance(found, dict) else None
         if not isinstance(groups, list):
-            raise Stop("the proxy's dashboard is off. `qwen-proxy config set QWEN_PROXY_UI 1` and a restart switch it on. Nothing was sent")
+            raise Stop("the proxy's dashboard is off. `neura config set QWEN_PROXY_UI 1` and a restart switch it on. Nothing was sent")
         return {row["key"]: {**row, "card": group.get("name")} for group in groups for row in group.get("settings") or []}
 
     @staticmethod
@@ -877,7 +877,7 @@ class Kit:
     def change(self, wanted: dict[str, str]) -> None:
         rows = self.settings()
         if any(key not in rows for key in wanted):
-            raise Stop("the running qwen-proxy does not have all the settings this check needs. Update it and restart it. Nothing was sent")
+            raise Stop("the running Neura server does not have all the settings this check needs. Update it and restart it. Nothing was sent")
         todo = {key: value for key, value in wanted.items() if not self.same(rows[key], value)}
         fixed = [key for key in todo if rows[key].get("overridden")]
         if fixed:
@@ -887,7 +887,7 @@ class Kit:
         had = {key: None if rows[key].get("source") == "default" else rows[key].get("value") for key in todo}  # None: he never set it
         self.keep(settings={**had, **self.state.get("settings", {})})
         if not self.click(todo, "For this check a few settings have to be different. They are put back at the end.\n   They count for "
-                                "everything that uses qwen-proxy: close your coding tools and other programs that use it until then, or their\n"
+                                "everything that uses Neura: close your coding tools and other programs that use it until then, or their\n"
                                 "   conversations can go to the other account too."):
             raise Stop("the settings were not changed, so the check was not done", "no")
 
@@ -938,7 +938,7 @@ class Kit:
         self.keep(settings=left)
         still = [key for key in mine if key in left]
         if still:
-            check.unsure("not put back yet: {keys}. `qwen-proxy live-check undo` says how", keys=still)
+            check.unsure("not put back yet: {keys}. `neura live-check undo` says how", keys=still)
         else:
             check.note("the settings are back to what they were")
 
@@ -961,7 +961,7 @@ class Kit:
             row = self.settings().get("QWEN_PROXY_ROTATE") or {}
             if row.get("source") == "config" and self.same(row, "0"):
                 check.note("QWEN_PROXY_ROTATE is set to off, so nothing moves at a limit. If you did not do that yourself, the first version of "
-                           "these checks left it so. `qwen-proxy config unset QWEN_PROXY_ROTATE` and a restart switch moving on")
+                           "these checks left it so. `neura config unset QWEN_PROXY_ROTATE` and a restart switch moving on")
 
     @staticmethod
     def no_code(rows: dict[str, dict[str, Any]]) -> dict[str, str]:
@@ -975,7 +975,7 @@ class Kit:
         found = self.proxy.get("/ui/api/accounts").data
         if not isinstance(found, dict) or not all(isinstance(found.get(k), kind) for k, kind in (
                 ("groups", list), ("rotation", dict), ("browser", list), ("code", list))):
-            raise Stop("the running qwen-proxy has no Accounts page: it is too old, or its dashboard is off (QWEN_PROXY_UI). Part 1 of the "
+            raise Stop("the running Neura server has no Accounts page: it is too old, or its dashboard is off (QWEN_PROXY_UI). Part 1 of the "
                        "guide says how to update it. Nothing was sent")
         return found
 
@@ -991,7 +991,7 @@ class Kit:
             raise Stop("account 1 is not the first one of the group. Put it first on the dashboard's Accounts page, or say which one is "
                        "account 1 with --first NAME. Nothing was sent")
         if not group["other_projects"]:
-            raise Stop("the group does not take requests without a project. `qwen-proxy accounts group rest NAME` lets it. Nothing was sent")
+            raise Stop("the group does not take requests without a project. `neura accounts group rest NAME` lets it. Nothing was sent")
         return one, two
 
     def sends(self) -> dict[str, dict[str, int]]:
@@ -1014,9 +1014,9 @@ class Kit:
 
     def ready_or_not(self, check: Check) -> None:
         page = self.page()
-        check.good("qwen-proxy answers, and it has the Accounts page")
+        check.good("Neura answers, and it has the Accounts page")
         if "not known" not in (self.version, self.own_version) and self.version != self.own_version:
-            check.note("the running qwen-proxy and these checks are not the same version. After an update, quit qwen-proxy and start it again")
+            check.note("the running Neura server and these checks are not the same version. After an update, quit Neura and start it again")
         try:
             one, two = self.account(1), self.account(2)
         except Stop as exc:
@@ -1086,7 +1086,7 @@ class Kit:
         self.models(check, one, two)
         with contextlib.suppress(ConfigError):
             if one.name == "default" and accounts.known_login("default") and accounts.verified(two.name):
-                check.note("qwen-proxy has compared the two Qwen logins: they are different")
+                check.note("Neura has compared the two Qwen logins: they are different")
         self.in_chrome(check, two, [(second.chat, words[1])], [(first.chat, words[0])])
 
     @staticmethod
@@ -1176,7 +1176,7 @@ class Kit:
             if page.check == "after-restart":
                 self.after_restart(check, one, two, port)
                 return
-            allow("begin a conversation. After you restart qwen-proxy and close account 2's Chrome, start after-restart separately",
+            allow("begin a conversation. After you restart Neura and close account 2's Chrome, start after-restart separately",
                   "1 message to start, 2 more only if you continue after the restart", MAX_SENDS)
             first = self.send(check, Ask(remember(word)), watched=(one, two))[0]
             if first is None:
@@ -1190,18 +1190,18 @@ class Kit:
             self.keep(restart={"server": page.server, "at": at, "pair": pair, "word": word,
                                "chat": first.chat, "account": first.account})
             page.restart_saved(at)
-            check.note("first part done. Quit Qwen Proxy, quit account 2's Chrome, then start Qwen Proxy again. Open Live check and "
+            check.note("first part done. Quit Neura, quit account 2's Chrome, then start Neura again. Open Live check and "
                        "choose after-restart with the same accounts within an hour. Nothing is sent again until you agree")
             return
-        allow("a short conversation begins. You restart qwen-proxy and close account 2's Chrome. Then the conversation goes on, and account 2 "
+        allow("a short conversation begins. You restart Neura and close account 2's Chrome. Then the conversation goes on, and account 2 "
               "is asked once", "3 messages, 2 on account 1 and 1 on account 2", 3 * MAX_SENDS)
         talk = remember(word)
         first = self.send(check, Ask(talk), watched=(one, two))[0]
         if first is None:
             return
-        if not by_hand("1. Quit qwen-proxy (menu bar or tray: Quit Qwen Proxy; in a Terminal: Ctrl+C). 2. If account 2's Chrome is still "
+        if not by_hand("1. Quit Neura (menu bar or tray: Quit Neura; in a Terminal: Ctrl+C). 2. If account 2's Chrome is still "
                        "open, quit " + ("it: close all its windows." if WINDOWS else "it: click on its window and press Cmd+Q.")
-                       + " 3. Start qwen-proxy again and wait until it shows its address."):
+                       + " 3. Start Neura again and wait until it shows its address."):
             check.unsure("the restart was skipped")
             return
         for wait in range(60):
@@ -1213,7 +1213,7 @@ class Kit:
                     raise
                 time.sleep(1)
         if not began or self.started_at() == began:
-            check.unsure("qwen-proxy was not restarted, so this says nothing")
+            check.unsure("Neura was not restarted, so this says nothing")
             return
         self.finish_restart(check, one, two, port, word, talk, first)
 
@@ -1222,7 +1222,7 @@ class Kit:
         if not saved or not saved.get("server") or not 0 <= time.time() - saved.get("at", 0) < 3600:
             raise Stop("start the restart check first. Its second part is available for one hour")
         if saved["server"] == _page.get().server:
-            raise Stop("qwen-proxy was not restarted. Quit Qwen Proxy, quit account 2's Chrome and start Qwen Proxy again first")
+            raise Stop("Neura was not restarted. Quit Neura, quit account 2's Chrome and start Neura again first")
         pair = self.logins()
         if not pair or saved.get("pair") != pair:
             raise Stop("the accounts or logins have changed since the first part. Start the restart check again")
@@ -1302,7 +1302,7 @@ class Kit:
             if first.account != two.name:
                 check.unsure("the conversation began on {who}, not on account 2, so nothing moved. Is account 2's Chrome open and signed in, does "
                              "it have the model {model}, and does its project live-check, if it has one, hold no other files? "
-                             "`qwen-proxy live-check accounts` opens that Chrome",
+                             "`neura live-check accounts` opens that Chrome",
                              who=self.whose(first.account), model=self.model)
                 return
             self.carried(check, two, first, words[0], numbers[0], rule)
@@ -1394,7 +1394,7 @@ class Kit:
         for name, who in zip(ids, (CODE_ONE, CODE_TWO)):
             self.whose_id[f"code {name}"] = who
             if not rows.get(name, {}).get("logged_in"):
-                raise Stop("{who} is not logged in. `qwen-proxy code login` is for the default one, `qwen-proxy accounts login NAME` for an "
+                raise Stop("{who} is not logged in. `neura code login` is for the default one, `neura accounts login NAME` for an "
                            "added one. Nothing was sent", who=who)
         allow("each Qwen Code account is asked once by name. Then, if the first one has less of its week left than the second, one more "
               "message shows that it moves", "2 or 3 short messages on Qwen Code (the weekly Agent limit, not the chat limit)", 16)
@@ -1449,20 +1449,20 @@ class Kit:
     def alerts(self, check: Check) -> None:
         rows = self.settings()
         if self.same(rows["QWEN_PROXY_CAPTCHA_SOUND"], "1"):
-            if by_hand("turn the volume up. After Enter you hear the sound that qwen-proxy makes at a captcha."):
+            if by_hand("turn the volume up. After Enter you hear the sound that Neura makes at a captcha."):
                 notify.beep()
                 check.asked(told("Did you hear it?"), "the sound can be heard", "no sound was heard")
         else:
             check.note("the sound at a captcha is off")
         if not (rows.get("QWEN_PROXY_NTFY_URL") or {}).get("value"):
-            check.note("alerts on the phone are not set up. The README of qwen-proxy says how, under Captchas")
+            check.note("alerts on the phone are not set up. The Neura README says how, under Captchas")
             return
         if page := _page.get():
             sent = page.test_alert()
             if sent is False:
                 check.bad("the test alert could not be sent. Check phone alerts in Settings")
         else:
-            sent = by_hand("in the Terminal run  qwen-proxy notify-test  and look at your phone.")
+            sent = by_hand("in the Terminal run  neura notify-test  and look at your phone.")
         if sent:
             check.asked(told('Did your phone show "CAPTCHA test"?'), "the alert reached the phone", "the alert did not reach the phone")
         target, tunnel = rows["QWEN_PROXY_NTFY_TARGET"].get("value"), str(rows["QWEN_PROXY_WIREGUARD"].get("value") or "").partition("/")[0]
@@ -1504,7 +1504,7 @@ class Kit:
         if not known and not moved:
             check.verdict = NOT_RUN
             check.note("no limit, no captcha and no move is on record. Moving at a limit is on: {on}. Just go on working, and start this again "
-                       "when one happened, before you restart qwen-proxy", on=page["rotation"].get("on"))
+                       "when one happened, before you restart Neura", on=page["rotation"].get("on"))
             return
         if not worked:
             return
@@ -1564,7 +1564,7 @@ class Kit:
         for line in kept:
             check.own.append("      log: " + "".join(c if c.isprintable() else " " for c in line)[:700])
         if kept:
-            check.note("{count} lines of qwen-proxy's log about limits, captchas and moves are in your own file", count=len(kept))
+            check.note("{count} lines of Neura's log about limits, captchas and moves are in your own file", count=len(kept))
 
     def one_move(self, check: Check, rows: list[dict[str, Any]], n: int) -> bool:
         """One line about the request ``rows[n]`` (newest first) that moved; whether it was answered."""
@@ -1597,9 +1597,9 @@ class Kit:
         first, second = self.options.first_port, self.second_port()
         self.pids = {1: process_on(first), 2: process_on(second)}
         if self.pids[2] is None:
-            raise Stop("the Chrome of account 2 is not open. `qwen-proxy accounts login NAME` opens it")
+            raise Stop("the Chrome of account 2 is not open. `neura accounts login NAME` opens it")
         if self.pids[1] is None:
-            check.unsure("the Chrome of the default account is not open, so only account 2 was looked at. Start qwen-proxy first")
+            check.unsure("the Chrome of the default account is not open, so only account 2 was looked at. Start Neura first")
         else:
             check.either(self.pids[1] != self.pids[2], "the Chromes of both accounts run side by side, each as a program of its own",
                          "both accounts are in one and the same Chrome")
@@ -1628,7 +1628,7 @@ class Kit:
         try:
             found = [a.port for a in accounts.load().browser if a.enabled and (not wanted or wanted in (a.id.casefold(), a.label.casefold()))]
         except ConfigError as exc:
-            raise Stop("the proxy's accounts file cannot be read. `qwen-proxy accounts list` says why", mine=str(exc)) from None
+            raise Stop("the proxy's accounts file cannot be read. `neura accounts list` says why", mine=str(exc)) from None
         if len(found) != 1:
             raise Stop("which Chrome is that of account 2 is not clear. Say which account it is with --second NAME")
         return found[0]
@@ -1670,7 +1670,7 @@ class Kit:
         check.asked(right, "the window of account 2 came to the front, as it would at a captcha",
                     "the wrong window was in front. A captcha of account 2 is then easy to miss")
         if done is False:
-            check.note("the system did not let qwen-proxy bring the window forward")
+            check.note("the system did not let Neura bring the window forward")
         if right is False and end is not None:
             check.note("in front was the Chrome of account 1: {one}, your own Chrome: {own}", one=end == self.pids[1], own=end in self.own_chromes())
 
@@ -1713,8 +1713,8 @@ class Kit:
             gone = self.own_chrome_is_gone()
             for number, port in enumerate(ports, 1):
                 if self.pids[number] is not None and process_on(port) != self.pids[number]:
-                    check.unsure("the Chrome of {who} was closed instead, so where links open was not tried. `qwen-proxy warmup` opens that of the "
-                                 "default account again, `qwen-proxy accounts login NAME` that of an added one", who=ONE if number == 1 else TWO)
+                    check.unsure("the Chrome of {who} was closed instead, so where links open was not tried. `neura warmup` opens that of the "
+                                 "default account again, `neura accounts login NAME` that of an added one", who=ONE if number == 1 else TWO)
                     return
             if gone:
                 break
@@ -1773,7 +1773,7 @@ class Kit:
             self.keep(replies={})
             check.good("you deleted the {count} chats of these checks", count=len(ours))
         else:
-            check.unsure("{count} chats of these checks are still at Qwen. `qwen-proxy live-check undo` lists them again", count=len(ours))
+            check.unsure("{count} chats of these checks are still at Qwen. `neura live-check undo` lists them again", count=len(ours))
 
     def our_chats(self) -> dict[str, str]:
         """Chat id -> account id from successful test replies only. Unknown records are not deletion candidates."""
@@ -1826,7 +1826,7 @@ class Kit:
                     check.mine(f"{type(exc).__name__}: {exc}")
                 if check.eyes and check.result == PASSED and self.state.get("two_logins") != (self.logins() or "unknown"):
                     check.unsure("that the two accounts are two Qwen logins is not proven yet, or an account or its login changed since. Do "
-                                 "`qwen-proxy live-check all` first, with the same --second NAME if you use one")
+                                 "`neura live-check all` first, with the same --second NAME if you use one")
                 self.save()
         except Stop as exc:
             if _page.get():
@@ -1842,7 +1842,7 @@ class Kit:
                 self.checks[-1].note("stopped. Messages of this check already sent or on their way: {count}" if _page.get() else
                                      "stopped with Ctrl+C. Messages of this check already sent or on their way: {count}", count=self.checks[-1].sent)
         if self.state.get("settings") and self.checks:
-            self.checks[-1].unsure("settings may still be different from before. `qwen-proxy live-check undo` says how to put them back")
+            self.checks[-1].unsure("settings may still be different from before. `neura live-check undo` says how to put them back")
         self.save()
         if _page.get() is None:
             self.tell()
@@ -1960,7 +1960,7 @@ def parser() -> argparse.ArgumentParser:
     shared.add_argument("--model", default=MODEL, help="the model to ask (default: %(default)s)")
     shared.add_argument("--out", default=str(folder()), metavar="FOLDER", help="where the results go (default: %(default)s)")
     shared.set_defaults(click=6.0, second_port=None)
-    top = argparse.ArgumentParser(prog="qwen-proxy live-check", description="Checks of a running qwen-proxy with real Qwen accounts. docs/LIVE_TEST.md explains them.")
+    top = argparse.ArgumentParser(prog="neura live-check", description="Checks of a running Neura server with real Qwen accounts. docs/LIVE_TEST.md explains them.")
     commands = top.add_subparsers(dest="command", required=True, metavar="CHECK")
     for name, (title, _, _) in CHECKS.items():
         one = commands.add_parser(name, help=title, parents=[shared])

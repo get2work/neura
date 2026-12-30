@@ -24,6 +24,7 @@ from qwen_proxy import ending, restarting, settings, settings_store, tray, tray_
 from qwen_proxy.server import control_api, eventlog
 from qwen_proxy.settings import Settings, get_settings, load_settings
 from test_dashboard_api import BASE, serve as served, token_of
+from test_g_migrate import older_dotenv
 from test_tray_menu import RUNNING, Icon, Item, Menu
 
 CONTROL = "/ui/api/control"
@@ -1052,3 +1053,54 @@ def test_a_restart_is_asked_for_exactly_when_a_change_needs_one():
         assert [row["key"] for row in http.get(CONTROL).json()["waiting"]] == ["QWEN_PROXY_ALLOW_API_RESET"]
         saved = http.post("/ui/api/settings", headers=token_of(http), json={"key": "QWEN_PROXY_NTFY_TARGET", "value": "jump"}).json()
         assert saved["applied"] and get_settings().ntfy_target == "jump"
+
+
+@pytest.mark.parametrize("key", ["QWEN_PORT", "NEURA_PORT"])
+def test_restart_restores_first_line_bom_on_older_dotenv(monkeypatch, key):
+    older_dotenv(monkeypatch)
+    path = config()
+    before = f"{key}='8111'  # mine\r\nNEURA_DEBUG=0\n".encode("utf-8-sig")
+    path.write_bytes(before)
+    worked = restarting.saved()
+    settings_store.set_value("QWEN_PORT", "8112")
+    tried = path.read_bytes()
+    assert load_settings().port == 8112
+    failed = restarting.failure("port", port=8112)
+    waiting = restarting.changed(worked.values, restarting.saved().values, failed)
+    assert waiting == {"QWEN_PORT": ("8111", "8112")}
+    undone = restarting.put_back(waiting, failed, worked)
+    assert path.read_bytes() == before and load_settings().port == 8111
+    assert restarting.notes()[0]["back"] == "8111"
+    extra = b"NEURA_PROJECT=mine\n"
+    path.write_bytes(before + extra)
+    restarting.hand_back(undone)
+    assert path.read_bytes() == tried + extra and load_settings().port == 8112
+
+
+def test_restart_restores_the_alias_line_and_keeps_later_changes(monkeypatch):
+    path = config(QWEN_PORT=1, NEURA_PROJECT="mine")
+    monkeypatch.setenv("NEURA_PROJECT", "other")
+    original = b"export NEURA_PORT='8100'  # mine\r\n"
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n") + original)
+    worked = restarting.saved()
+    assert worked.values["QWEN_PORT"] == "8100" and "QWEN_PROJECT" not in worked.values
+    settings_store.set_value("QWEN_PORT", "8101")
+    failed = restarting.failure("port", port=8101)
+    waiting = restarting.changed(worked.values, restarting.saved().values, failed)
+    assert waiting == {"QWEN_PORT": ("8100", "8101")}
+    undone = restarting.put_back(waiting, failed, worked)
+    assert original in path.read_bytes() and load_settings().port == 8100
+    path.write_bytes(path.read_bytes() + b"NEURA_PORT=8102\n")
+    restarting.hand_back(undone)
+    assert load_settings().port == 8102 and not restarting.notes()
+
+
+def test_neura_secret_put_back_and_hand_back_never_show_the_value():
+    path = config(NEURA_LOGIN_PASSWORD="fictional")
+    before = path.read_bytes()
+    key = "QWEN_PROXY_LOGIN_PASSWORD"
+    undone = restarting.put_back({key: (None, "fictional")}, restarting.failure("setting", key=key))
+    assert load_settings().login_password is None
+    assert restarting.notes()[0]["refused"] == "set" and "fictional" not in restarting._notes_path().read_text()
+    restarting.hand_back(undone)
+    assert path.read_bytes() == before and not restarting.notes()

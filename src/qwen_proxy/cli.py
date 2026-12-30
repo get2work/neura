@@ -1,9 +1,9 @@
-"""The qwen-proxy command: serve (default), config, mcp, warmup, accounts, chats, doctor, usage, update, live-check,
+"""The Neura command: serve (default), config, migrate, mcp, warmup, accounts, chats, doctor, usage, update, live-check,
 code, tray, notify-test.
 
 Public API: main, pick_port, settings_from_args.
 
-``qwen-proxy`` with no subcommand (or only flags) runs the headless server.
+``neura`` and ``qwen-proxy`` with no subcommand (or only flags) run the headless server.
 Per-run flags become the highest settings layer for this process only.
 """
 
@@ -27,7 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, ending
+from . import __version__, ending, identity
 from .errors import BindError, ConfigError
 from .settings import (
     SPECS_BY_KEY,
@@ -35,6 +35,7 @@ from .settings import (
     check_value,
     config_file_path,
     load_settings,
+    registry_key,
     set_settings,
 )
 from .terminal import banner as _banner
@@ -48,8 +49,8 @@ if TYPE_CHECKING:
 SERVER_APP = "qwen_proxy.server.app:app"
 STOP_REPLIES_SECONDS = 2  # under the tray: replies still running at a stop get this long (tray_process._STOP_TIMEOUT)
 PORT_SEARCH = 100
-_COMMANDS = ("serve", "config", "mcp", "warmup", "accounts", "chats", "doctor", "usage", "update", "live-check", "code", "tray",
-             "notify-test")
+_COMMANDS = ("serve", "config", "migrate", "mcp", "warmup", "accounts", "chats", "doctor", "usage", "update", "live-check",
+             "code", "tray", "notify-test")
 _LOG_LEVELS = ("critical", "error", "warning", "info", "debug", "trace")
 
 
@@ -69,23 +70,38 @@ def _isatty() -> bool:
 # Parser
 
 
+def _product() -> str:
+    return "Neura" if identity.is_neura() else "qwen-proxy"
+
+
+def _program() -> str:
+    return _product().lower()
+
+
+def _env_name(key: str) -> str:
+    return identity.env_name(key) if identity.is_neura() else key
+
+
 def _add_browser_flag(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--browser", metavar="PATH", dest="browser_path",
-                        help="browser to launch: chrome, edge, brave, chromium or an executable path (QWEN_PROXY_BROWSER_PATH)")
+                        help="browser to launch: chrome, edge, brave, chromium or an executable path "
+                             f"({_env_name('QWEN_PROXY_BROWSER_PATH')})")
 
 
 def _add_run_flags(parser: argparse.ArgumentParser) -> None:
     _add_browser_flag(parser)
-    parser.add_argument("--host", help="address to bind (QWEN_HOST)")
-    parser.add_argument("--port", type=int, help="port; used as is, no fallback (QWEN_PORT)")
+    parser.add_argument("--host", help=f"address to bind ({_env_name('QWEN_HOST')})")
+    parser.add_argument("--port", type=int, help=f"port; used as is, no fallback ({_env_name('QWEN_PORT')})")
     parser.add_argument("--wireguard", metavar="IP/PREFIX",
-                        help="also listen on this WireGuard IPv4 address and trust its subnet (QWEN_PROXY_WIREGUARD)")
+                        help="also listen on this WireGuard IPv4 address and trust its subnet "
+                             f"({_env_name('QWEN_PROXY_WIREGUARD')})")
     parser.add_argument("--log-level", choices=_LOG_LEVELS,
-                        help="enable uvicorn and app logs in the terminal (quiet by default; QWEN_DEBUG=1 enables debug)")
+                        help="enable uvicorn and app logs in the terminal "
+                             f"(quiet by default; {_env_name('QWEN_DEBUG')}=1 enables debug)")
     parser.add_argument("--no-captcha-sound", action="store_true", help="no beep while a captcha waits")
     parser.add_argument("--no-captcha-focus", action="store_true", help="do not bring the browser to the front for a captcha")
-    parser.add_argument("--project", help="default Qwen project name for this run (clears QWEN_PROJECT_ID)")
-    parser.add_argument("--project-id", help="pinned project id for this run (clears QWEN_PROJECT)")
+    parser.add_argument("--project", help=f"default Qwen project name for this run (clears {_env_name('QWEN_PROJECT_ID')})")
+    parser.add_argument("--project-id", help=f"pinned project id for this run (clears {_env_name('QWEN_PROJECT')})")
     parser.add_argument("--project-from-prompt", action=argparse.BooleanOptionalAction, default=None,
                         help="read 'project directory:' from the system prompt")
     parser.add_argument("--project-header", action=argparse.BooleanOptionalAction, default=None,
@@ -93,20 +109,21 @@ def _add_run_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--projects-allowed", metavar="A,B", help="project names that requests may create")
     parser.add_argument("--project-map", metavar="'DIR=NAME;...'", help="directory to project name")
     parser.add_argument("--fallback-models", metavar="'A,B'",
-                        help="backup models for this run: 'a,b', or 'model=a,b;*=c' (QWEN_PROXY_FALLBACK_MODELS)")
-    parser.add_argument("--no-ui", action="store_true", help="no web dashboard at /ui (QWEN_PROXY_UI=0)")
+                        help=f"backup models for this run: 'a,b', or 'model=a,b;*=c' ({_env_name('QWEN_PROXY_FALLBACK_MODELS')})")
+    parser.add_argument("--no-ui", action="store_true", help=f"no web dashboard at /ui ({_env_name('QWEN_PROXY_UI')}=0)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="qwen-proxy", description="Headless, OpenAI-compatible local proxy to chat.qwen.ai.")
-    parser.add_argument("--version", action="version", version=f"qwen-proxy {__version__}")
+    parser = argparse.ArgumentParser(prog=_program(),
+                                     description="Neura — All your AI. One place. AI Inference & Model Management.")
+    parser.add_argument("--version", action="version", version=f"{_product()} {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="{" + ",".join(_COMMANDS) + "}")
 
     _add_run_flags(sub.add_parser("serve", help="run the server (the default)"))
     warmup_help = "open the browser at chat.qwen.ai to log in or finish a captcha"
     _add_browser_flag(sub.add_parser("warmup", help=warmup_help, description=warmup_help[0].upper() + warmup_help[1:] + "."))
 
-    config = sub.add_parser("config", help="show or edit ~/.qwen-proxy/config.env")
+    config = sub.add_parser("config", help="show or edit settings (config path shows the active file)")
     csub = config.add_subparsers(dest="action", metavar="{set,unset,list,path,import-portal}", required=True)
     cset = csub.add_parser("set", help="store KEY=VALUE")
     cset.add_argument("key")
@@ -119,6 +136,11 @@ def _build_parser() -> argparse.ArgumentParser:
     cimp = csub.add_parser("import-portal", help="copy settings and MCP servers from ~/.qwen-portal")
     cimp.add_argument("--dry-run", action="store_true")
     cimp.add_argument("--overwrite", action="store_true", help="replace keys already set here")
+
+    migrate = sub.add_parser("migrate", help="adopt existing qwen-proxy data in place for Neura")
+    mode = migrate.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="show what would change without writing anything")
+    mode.add_argument("--undo", action="store_true", help="undo the migration")
 
     mcp = sub.add_parser("mcp", help="manage MCP servers (mcp.json)")
     mcp.add_argument("--mcp-config", type=Path, metavar="PATH")
@@ -204,7 +226,7 @@ def _build_parser() -> argparse.ArgumentParser:
     grest.add_argument("name")
     grest.add_argument("--off", action="store_true", help="no longer: these go to the default account")
 
-    chats = sub.add_parser("chats", help="list or delete the Qwen chats qwen-proxy created (chats.json)")
+    chats = sub.add_parser("chats", help="list or delete the Qwen chats Neura created (chats.json)")
     chsub = chats.add_subparsers(dest="action", metavar="{list,prune,retitle,forget,path}", required=True)
     chlist = chsub.add_parser("list", help="recorded chats of the current login, least recently used first")
     chlist.add_argument("--older-than", metavar="AGE", help="only chats unused for AGE: 7d, 12h, 30m")
@@ -226,21 +248,21 @@ def _build_parser() -> argparse.ArgumentParser:
     chforget.add_argument("ids", nargs="+", metavar="ID", help="chat id, or a unique start of one")
     chsub.add_parser("path", help="print the chats.json path")
 
-    doctor_help = "check the login and the Qwen account settings qwen-proxy recommends (changes nothing)"
+    doctor_help = "check the login and the Qwen account settings Neura recommends (changes nothing)"
     _add_browser_flag(sub.add_parser("doctor", help=doctor_help, description=doctor_help[0].upper() + doctor_help[1:] + "."))
 
     usage = sub.add_parser("usage", help="Qwen's usage and limits: plan, weekly Agent limit, credits, reset cards")
     usage.add_argument("--json", action="store_true", help="print the /v1/usage object")
     _add_browser_flag(usage)
     usub = usage.add_subparsers(dest="action", metavar="{history,reset}")
-    uhistory = usub.add_parser("history", help="what qwen-proxy itself sent to Qwen and the limits it met, per account and "
+    uhistory = usub.add_parser("history", help="what Neura sent to Qwen and the limits it met, per account and "
                                                "model (from sends.db; asks Qwen nothing)")
     uhistory.add_argument("--days", type=int, default=30, metavar="N", help="count the last N days (default 30)")
     uhistory.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print it as JSON")
     ureset = usub.add_parser("reset", help="use a reset card: restores the weekly Agent limit only (asks first)")
     ureset.add_argument("grant_id", nargs="?", metavar="GRANT_ID", help="the card to use (default: the only one)")
     ureset.add_argument("--yes", "-y", action="store_true", help="use it without asking")
-    update = sub.add_parser("update", help="is a newer qwen-proxy on GitHub? prints the command that updates it (installs nothing)")
+    update = sub.add_parser("update", help="check GitHub for a newer Neura and print the update command (installs nothing)")
     update.add_argument("--check", action="store_true", help="ask GitHub now")
     sub.add_parser("live-check", add_help=False,  # live_check has the parser
                    help="lead you through trying two real Qwen accounts (docs/LIVE_TEST.md)")
@@ -473,6 +495,13 @@ def _reserve_sockets(stack: ExitStack, settings: Settings, tunnel: str | None) -
 
 
 def _serve(args: argparse.Namespace, *, server_type: type[uvicorn.Server] | None = None) -> int:
+    from . import data_migration
+
+    with data_migration.service_guard():
+        return _serve_guarded(args, server_type=server_type)
+
+
+def _serve_guarded(args: argparse.Namespace, *, server_type: type[uvicorn.Server] | None) -> int:
     settings = settings_from_args(args)
     from .migrate import portal_hint
 
@@ -554,11 +583,12 @@ def _config(args: argparse.Namespace) -> int:
     if args.action == "set":
         note = settings_store.set_value(args.key, args.value, force=args.force)
         key = args.key.strip().upper()
-        stored = settings_store.stored_values().get(key, "")
-        print(f"set {key}={settings_store.mask(key, stored)} in {path}")
+        canonical = registry_key(key)
+        stored = settings_store.stored_values().get(canonical, "")
+        print(f"set {key}={settings_store.mask(canonical, stored)} in {path}")
         if note:
             print(note)
-        print("takes effect the next time qwen-proxy starts")
+        print(f"takes effect the next time {_product()} starts")
         return 0
     if args.action == "unset":
         key = args.key.strip().upper()
@@ -566,10 +596,10 @@ def _config(args: argparse.Namespace) -> int:
             print(f"{key} is not set in {path}")
             return 0
         print(f"removed {key} from {path}")
-        note = settings_store._override_note(key, path)
+        note = settings_store._override_note(registry_key(key), path)
         if note:
             print(note)
-        print("takes effect the next time qwen-proxy starts")
+        print(f"takes effect the next time {_product()} starts")
         return 0
     return _import_portal(args)
 
@@ -820,7 +850,7 @@ def _accounts_group(args: argparse.Namespace) -> int:
     if args.group_action == "list":
         known = accounts.load()
         if not known.groups:
-            print("no groups; `qwen-proxy accounts group add NAME`")
+            print(f"no groups; `{_program()} accounts group add NAME`")
         for group in known.groups:
             print(_group_line(known, group))
         return 0
@@ -839,7 +869,7 @@ def _accounts_group(args: argparse.Namespace) -> int:
         print(f"note: {note}")
     if args.group_action == "use" and changed[0] in rotation.moving_groups(after):
         print("note: a turn that meets a limit now goes to the group's next account, and using several accounts to get past limits may "
-              "break Qwen's terms; `qwen-proxy config set QWEN_PROXY_ROTATE 0` and a restart switch that off")
+              f"break Qwen's terms; `{_program()} config set QWEN_PROXY_ROTATE 0` and a restart switch that off")
     return 0
 
 
@@ -883,9 +913,9 @@ def _accounts_list(known: Accounts) -> int:
     from . import accounts
     from .code.auth import CodeAuth
 
-    print("default  the login qwen-proxy always had (`qwen-proxy doctor`, `qwen-proxy code status`)")
+    print(f"default  the login {_product()} always had (`{_program()} doctor`, `{_program()} code status`)")
     if not known:
-        print(f"no accounts added ({accounts.accounts_path()}); `qwen-proxy accounts add browser LABEL`")
+        print(f"no accounts added ({accounts.accounts_path()}); `{_program()} accounts add browser LABEL`")
     for account in known:
         state = "on" if account.enabled else "off"
         if account.kind == accounts.BROWSER:
@@ -913,7 +943,7 @@ def _accounts_add_browser(args: argparse.Namespace) -> int:
     print(f"added browser account {account.label} ({account.id}), port {account.port}, profile {account.path}")
     print("note: using several accounts may be against Qwen's terms, and Qwen could restrict them")
     if args.no_open:
-        print(f"sign in with: qwen-proxy accounts login {account.id}")
+        print(f"sign in with: {_program()} accounts login {account.id}")
         return 0
     return _accounts_open(account)
 
@@ -924,7 +954,7 @@ def _accounts_add_code(args: argparse.Namespace) -> int:
     *_, account = account_changes.add_code(args.label, credentials=args.credentials, link=args.link)
     print(f"added Qwen Code account {account.label} ({account.id}), credentials {account.path}")
     print("note: using several accounts may be against Qwen's terms, and Qwen could restrict them")
-    print(f"log in with: qwen-proxy accounts login {account.id}")
+    print(f"log in with: {_program()} accounts login {account.id}")
     return 0
 
 
@@ -934,7 +964,7 @@ def _accounts_open(account: BrowserAccount) -> int:
 
     code = asyncio.run(warmup(get_settings(), account))
     if code:
-        _err(f"the account is added; try again with: qwen-proxy accounts login {account.id}")
+        _err(f"the account is added; try again with: {_program()} accounts login {account.id}")
         return code
     return _accounts_wait(account) if _isatty() else 0
 
@@ -945,7 +975,7 @@ def _accounts_wait(account: BrowserAccount) -> int:
     from .errors import AccountError
     from .warmup import LOGIN_WAIT, wait_for_login
 
-    again = f"The account is kept; `qwen-proxy accounts login {account.id}` checks its sign-in again"
+    again = f"The account is kept; `{_program()} accounts login {account.id}` checks its sign-in again"
     print(f"Waiting for the sign-in, at most {LOGIN_WAIT / 60:g} minutes. Ctrl+C stops the waiting and keeps the account.", flush=True)
     try:
         login = asyncio.run(wait_for_login(account))
@@ -970,7 +1000,7 @@ def _accounts_wait(account: BrowserAccount) -> int:
 def _code_auth(account: CodeAccount):
     from .code.auth import CodeAuth
 
-    return CodeAuth(path=account.path, hint=f"run `qwen-proxy accounts login {account.id}`")
+    return CodeAuth(path=account.path, hint=f"run `{_program()} accounts login {account.id}`")
 
 
 def _accounts_login(args: argparse.Namespace, account: Account, known: Accounts) -> int:
@@ -1036,7 +1066,7 @@ def _accounts_remove(args: argparse.Namespace) -> int:
     browser = account.kind == accounts.BROWSER
     forgotten = account_changes.forget_login(account)
     unlinked = [c for c in left.code if any(old.id == c.id and old.browser == account.id for old in known.code)]
-    print(f"removed {account.label} ({account.id}) from {accounts.accounts_path()}; a running qwen-proxy takes no more "
+    print(f"removed {account.label} ({account.id}) from {accounts.accounts_path()}; a running {_product()} takes no more "
           "requests for it")
     for code in unlinked:
         print(f"Qwen Code account {code.label} is no longer linked to a browser account")
@@ -1064,7 +1094,7 @@ def _accounts_remove(args: argparse.Namespace) -> int:
             dropped = CHATS.remove(chats) if chats else 0
         except OSError as exc:
             _err(f"the account is removed, but its {len(chats)} chat(s) are still in {CHATS.path}, which cannot be written "
-                 f"({type(exc).__name__}): `qwen-proxy chats forget ID...`")
+                 f"({type(exc).__name__}): `{_program()} chats forget ID...`")
             return 1
         print(f"dropped {dropped} chat(s) from {CHATS.path}; they are still on chat.qwen.ai")
     elif chats:
@@ -1161,7 +1191,7 @@ def _chats_prune(args: argparse.Namespace, settings: Settings, key: str | None, 
     skipped = [r.id for r in chats if not is_chat_uuid(r.id)]
     for chat_id in skipped:
         _err(f"skipped {chat_id!r}: not a Qwen chat id (a UUID), nothing was sent for it "
-             "(`qwen-proxy chats forget ID` drops a chat from the record)")
+             f"(`{_program()} chats forget ID` drops a chat from the record)")
     chats = [r for r in chats if is_chat_uuid(r.id)]
     for chat in chats:
         if not chat.owner:
@@ -1342,7 +1372,7 @@ async def _doctor_report(settings: Settings) -> int:
     if settings.update_check:
         status = await UPDATES.check(settings)
         say(True if status["behind"] == 0 else None,
-            UPDATES.summary() + ("; `qwen-proxy update` says how to update" if status["behind"] else ""))
+            UPDATES.summary() + (f"; `{_program()} update` says how to update" if status["behind"] else ""))
     else:
         say(None, "update check: off (QWEN_PROXY_UPDATE_CHECK=off)")
     _, key = _login_of(settings)
@@ -1362,7 +1392,7 @@ async def _doctor_report(settings: Settings) -> int:
             say(True, "browser-less mode (QWEN_BROWSER=0)")
         login = "QWEN_API_KEY" if key else "the browser's login"
         say(logged_in, f"logged in ({login})" if logged_in else
-            f"not logged in ({login}): log in at chat.qwen.ai (`qwen-proxy warmup`) or set a fresh QWEN_API_KEY")
+            f"not logged in ({login}): log in at chat.qwen.ai (`{_program()} warmup`) or set a fresh QWEN_API_KEY")
         if not logged_in:
             return 1
         account = AccountState()
@@ -1401,7 +1431,7 @@ def _num(value: float | None) -> str:
 
 
 def usage_lines(summary: dict) -> list[str]:
-    """``qwen-proxy usage``: the /v1/usage object for people."""
+    """``neura usage``: the /v1/usage object for people."""
     lines = []
     plan = summary.get("plan")
     if plan:
@@ -1423,7 +1453,7 @@ def usage_lines(summary: dict) -> list[str]:
             f"\n              {c['id']}  {c['period'] or '?'}, expires {c['expires'] or '?'}" for c in cards))
     chat = summary.get("chat") or {}
     lines.append("chat limit    " + (f"reached, back at {chat.get('recovers_at') or 'an unknown time'}"
-                                    if chat.get("exhausted") else "not reached (as far as qwen-proxy has seen)"))
+                                    if chat.get("exhausted") else f"not reached (as far as {_product()} has seen)"))
     for part, message in (summary.get("errors") or {}).items():
         lines.append(f"not read      {part}: {message}")
     if summary.get("updated_at"):
@@ -1474,8 +1504,8 @@ def _share(estimate: dict) -> str:
 
 
 def history_lines(report: dict) -> list[str]:
-    """``qwen-proxy usage history``: ``SendLog.report`` for people."""
-    lines = [f"What qwen-proxy sent to Qwen in the last {_many(report['days'], 'day')}. Use of Qwen outside it is not counted."]
+    """``neura usage history``: ``SendLog.report`` for people."""
+    lines = [f"What {_product()} sent to Qwen in the last {_many(report['days'], 'day')}. Use of Qwen outside it is not counted."]
     if not report["recording"]:
         lines.append("Recording is off (QWEN_PROXY_SEND_LOG=0).")
     if not report["accounts"]:
@@ -1564,7 +1594,7 @@ async def _usage_reset(args: argparse.Namespace, state, transport, token: str | 
     elif len(cards) == 1:
         card = cards[0]
     else:
-        _err("the account has several reset cards: name one, `qwen-proxy usage reset GRANT_ID`")
+        _err(f"the account has several reset cards: name one, `{_program()} usage reset GRANT_ID`")
         return 2
     if not args.yes:
         if not _isatty():
@@ -1587,7 +1617,7 @@ async def _usage_reset(args: argparse.Namespace, state, transport, token: str | 
 def _update(args: argparse.Namespace) -> int:
     from importlib.util import find_spec
 
-    from .updates import UPDATES, parse_repo, python_here, update_command
+    from .updates import UPDATES, python_here
 
     settings = settings_from_args(args)
     set_settings(settings)
@@ -1597,19 +1627,24 @@ def _update(args: argparse.Namespace) -> int:
     else:
         status = asyncio.run(UPDATES.check(settings, force=args.check))
     mine = status["installed"]
-    print(f"installed  qwen-proxy {mine['version']}" + (f", commit {mine['short']}" if mine["short"] else "")
+    print(f"installed  {_product()} {mine['version']}" + (f", commit {mine['short']}" if mine["short"] else "")
           + f" ({mine['kind']})")
     latest = status["latest"]
     if latest:
         print(f"latest     {latest['short']}  {latest.get('date') or ''}  {latest.get('message') or ''}".rstrip())
     if settings.update_check:
         print(f"status     {UPDATES.summary()}")
-    # Not status["command"], which /health and the dashboard show: it has no path in it, and its "python" can be another one.
-    lines = [update_command(parse_repo(status["repo"]), python_here())]
+    command = status["command"]
+    if not command.startswith("python "):
+        print(f"\nNothing was installed. {command.removeprefix('# ')}")
+        return 0
+    # Only the terminal may show the full path of this Python.
+    lines = [python_here() + command.removeprefix("python")]
     if find_spec("pip") is None:  # as in an environment made by uv
         lines.insert(0, f"{python_here()} -m ensurepip")
-    print(f"\nNothing was installed. To update, stop qwen-proxy, copy and run {'this line' if len(lines) == 1 else 'these lines, one by one'}"
-          f"{' in PowerShell' if sys.platform == 'win32' else ''}, then start qwen-proxy again:\n")
+    print(f"\nNothing was installed. To update, stop {_product()}, copy and run "
+          f"{'this line' if len(lines) == 1 else 'these lines, one by one'}"
+          f"{' in PowerShell' if sys.platform == 'win32' else ''}, then start {_product()} again:\n")
     print("\n".join(lines))
     return 0
 
@@ -1642,7 +1677,7 @@ async def _code_run(args: argparse.Namespace, auth=None, *, port: int | None = N
         if args.action == "status":
             status = auth.status()
             if not status["logged_in"]:
-                print("not logged in to Qwen Code (qwen-proxy code login)")
+                print(f"not logged in to Qwen Code ({_program()} code login)")
                 return 1
             left = status["expires_in"]
             print(f"logged in to Qwen Code, plan {status['plan'] or 'unknown'}")
@@ -1736,7 +1771,7 @@ def _split_command(argv: list[str]) -> tuple[list[str], list[str] | None]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the qwen-proxy command line; returns the exit code."""
+    """Run the Neura command line; returns the exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help", "--version")):
         argv = ["serve", *argv]
@@ -1755,6 +1790,10 @@ def main(argv: list[str] | None = None) -> int:
             return _warmup(args)
         if args.command == "config":
             return _config(args)
+        if args.command == "migrate":
+            from . import data_migration
+
+            return data_migration.run(dry_run=args.dry_run, undo=args.undo)
         if args.command == "mcp":
             return _mcp(args, command)
         if args.command == "accounts":
@@ -1778,7 +1817,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     except UsageError as exc:
-        _err(f"qwen-proxy: {exc}")
+        _err(f"{parser.prog}: {exc}")
         return 2
     except ConfigError as exc:
         _err(f"error: {exc}")

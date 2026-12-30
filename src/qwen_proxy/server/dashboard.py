@@ -55,6 +55,7 @@ from ..settings import (
     get_settings,
     parse_value,
 )
+from ..terminal import product, program
 from ..wireguard import trusted
 from . import eventlog, setup_api
 from .accounts_api import add_routes as add_account_routes
@@ -92,13 +93,11 @@ LOCKED = frozenset({
     "QWEN_CHROME", "QWEN_BROWSER_PROFILE", "QWEN_PROXY_MCP_CONFIG", "QWEN_PROXY_URL",
     "QWEN_PROXY_DUMP_SSE", "QWEN_PROXY_ALLOW_API_RESET", "QWEN_PROXY_UPDATE_REPO",
 })
-LOCKED_NOTE = "change this with `qwen-proxy config set`"
-_EXPERTS_NOTE = "Only for experts, not changeable here. `qwen-proxy config set` changes them."
 UNUSED = frozenset({"QWEN_PROXY_URL"})  # still accepted in config.env; nothing reads it, so the page has no row for it
 _LEVELS = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "WARNING": logging.WARNING, "ERROR": logging.ERROR}
 # (name, what the group is for, its settings in display order)
 _GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("Login", "How qwen-proxy logs in to chat.qwen.ai, and how it logs back in after a logout.",
+    ("Login", "How {product} logs in to chat.qwen.ai, and how it logs back in after a logout.",
      ("QWEN_API_KEY", "QWEN_TOKEN", "QWEN_PROXY_AUTO_LOGIN", "QWEN_PROXY_LOGIN_EMAIL", "QWEN_PROXY_LOGIN_PASSWORD")),
     ("Qwen Code", "A second route to Qwen through your Qwen Code subscription, which draws on the weekly Agent limit.",
      ("QWEN_CODE_MODE", "QWEN_CODE_RESERVE", "QWEN_CODE_MODELS", "QWEN_CODE_CACHE", "QWEN_CODE_DEDUPE",
@@ -130,14 +129,14 @@ _GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("Projects", "Which Qwen project chats go into, and whether clients may choose one per request.",
      ("QWEN_PROJECT", "QWEN_PROJECT_ID", "QWEN_PROJECT_HEADER", "QWEN_PROJECT_FROM_PROMPT", "QWEN_PROJECT_MAP",
       "QWEN_PROJECTS_ALLOWED", "QWEN_PROXY_LIST_PROJECT_MODELS")),
-    ("Browser", "The browser qwen-proxy drives to reach chat.qwen.ai.",
+    ("Browser", "The browser {product} drives to reach chat.qwen.ai.",
      ("QWEN_BROWSER", "QWEN_BROWSER_HEADLESS", "QWEN_PROXY_BROWSER_PATH", "QWEN_CHROME", "QWEN_BROWSER_PROFILE")),
     ("Server", "Where the server listens, who may reach it, and its logging.",
      ("QWEN_PORT", "QWEN_HOST", "QWEN_PUBLIC_URL", "QWEN_PROXY_ALLOWED_HOSTS", "QWEN_PROXY_ALLOWED_ORIGINS",
       "QWEN_PROXY_WIREGUARD", "QWEN_PROXY_UI", "QWEN_DEBUG", "QWEN_PROXY_DUMP_SSE")),
     ("MCP", "The built-in HTTP endpoint at /mcp, the MCP servers file and legacy stdio settings.",
      ("QWEN_PROXY_MCP_CONFIG", "QWEN_PROXY_MCP_MODEL", "QWEN_PROXY_MCP_TIMEOUT", "QWEN_PROXY_MCP_LOG_LEVEL")),
-    ("Updates and usage", "Whether qwen-proxy looks for a newer version on GitHub, keeps a record of its use of Qwen, and "
+    ("Updates and usage", "Whether {product} looks for a newer version on GitHub, keeps a record of its use of Qwen, and "
                           "whether the API may spend a reset card.",
      ("QWEN_PROXY_SEND_LOG", "QWEN_PROXY_UPDATE_CHECK", "QWEN_PROXY_UPDATE_REPO", "QWEN_PROXY_ALLOW_API_RESET")),
 )
@@ -378,7 +377,7 @@ def _doctor(settings: Settings) -> list[dict[str, Any]]:
         "id": "login", "label": "Logged in", "state": state,
         "detail": {True: f"logged in ({login})", False: f"not logged in ({login})",
                    None: "not checked yet"}[ACCOUNT.logged_in],
-        "fix": "log in at chat.qwen.ai (`qwen-proxy warmup`) or set a fresh QWEN_API_KEY"
+        "fix": f"log in at chat.qwen.ai (`{program()} warmup`) or set a fresh QWEN_API_KEY"
         if ACCOUNT.logged_in is False else None,
     })
     rows.extend(f.as_dict() for f in findings(ACCOUNT))
@@ -879,9 +878,10 @@ def install_dashboard(
         rest = tuple(s.key for s in SETTINGS if s.key not in grouped | UNUSED)
         if rest:
             groups.append(("Other", "Settings not sorted into a group yet.", rest))
+        title = product()
         return {
-            "path": str(path), "locked_note": _EXPERTS_NOTE,
-            "groups": [{"name": name, "description": about,
+            "path": str(path), "locked_note": f"Only for experts, not changeable here. `{program()} config set` changes them.",
+            "groups": [{"name": name, "description": about.format(product=title),
                         "settings": [_setting_row(SPECS_BY_KEY[k], settings, stored, setup_api.locked_why(k, LOCKED, request))
                                      for k in keys]}
                        for name, about, keys in groups],
@@ -1030,7 +1030,7 @@ def install_dashboard(
         key = key.strip().upper()
         if key in LOCKED:
             log.warning("dashboard: refused to change %s (locked)", key)
-            raise SettingLocked(f"{key} cannot be changed from the dashboard: {LOCKED_NOTE}")
+            raise SettingLocked(f"{key} cannot be changed from the dashboard: change this with `{program()} config set`")
         value = body.get("value")
         if value is not None and not isinstance(value, str):
             raise InvalidRequest("value must be a string, or null to unset it")
@@ -1055,7 +1055,7 @@ def install_dashboard(
         if source in ("flag", "env", ".env"):
             note = note or f"{key} comes from {'the command line' if source == 'flag' else source}, which wins over {path}"
         elif restart:
-            note = note or "takes effect the next time qwen-proxy starts"
+            note = note or f"takes effect the next time {product()} starts"
         log.info("dashboard: %s %s in %s%s", "unset" if value is None else "set", key, path,
                  "" if applied else " (not applied to the running server)")
         if applied:
@@ -1095,7 +1095,7 @@ def install_dashboard(
         mine = {r.id for r in select(await CHATS.records_apart(), account=account)}
         foreign = [i for i in ids if i not in mine or not is_chat_uuid(i)]
         if foreign:
-            raise InvalidRequest(f"{len(foreign)} id(s) are not chats qwen-proxy created for this login "
+            raise InvalidRequest(f"{len(foreign)} id(s) are not chats {product()} created for this login "
                                  f"(first: {foreign[0]!r}); nothing was deleted")
         if body.get("confirm") != f"DELETE {len(ids)}":
             raise InvalidRequest(f"confirm must be exactly 'DELETE {len(ids)}'")

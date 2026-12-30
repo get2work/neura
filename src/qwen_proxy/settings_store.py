@@ -9,19 +9,21 @@ in place: other lines and comments are kept, and the write is atomic.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 
 from .errors import ConfigError
 from .settings import (
     KEY_PATTERN,
     SETTINGS,
     SPECS_BY_KEY,
+    _read_env_file,
     check_value,
     config_file_path,
     find_dotenv_file,
@@ -29,12 +31,13 @@ from .settings import (
     layer_has_value,
     parse_value,
     read_layers,
+    registry_key,
+    registry_values,
 )
 
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
-_ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _HEADER = (
-    "# qwen-proxy settings, written by `qwen-proxy config set KEY VALUE`.\n"
+    "# Neura settings, written by `neura config set KEY VALUE`.\n"
     "# Precedence: command-line flags > environment > .env > this file > defaults.\n"
 )
 
@@ -60,14 +63,17 @@ def quote_value(value: str) -> str:
 
 def is_secret(key: str) -> bool:
     """Whether KEY's value must be masked when shown."""
+    key = registry_key(key.upper())
     spec = SPECS_BY_KEY.get(key)
-    return bool(spec and spec.is_secret) or bool(_SECRET_NAME.search(key.upper()))
+    return (bool(spec and spec.is_secret) or bool(_SECRET_NAME.search(key))
+            or key.startswith(("NEURA_LOCAL_DEVICE_", "QWEN_PROXY_LOCAL_DEVICE_")))
 
 
 def mask(key: str, value: str) -> str:
     """``value`` as shown to the user: secrets become ``***`` (+ last 4 chars when longer than 12; never of a
     password or ntfy topic)."""
-    if value and key.upper() == "QWEN_PROXY_NTFY_URL":
+    key = registry_key(key.upper())
+    if value and (key == "QWEN_PROXY_NTFY_URL" or key.startswith(("NEURA_LOCAL_DEVICE_", "QWEN_PROXY_LOCAL_DEVICE_"))):
         return "***"
     # Hand-edited settings can contain credentials that config set would refuse.
     if value and key.startswith(("QWEN_PROXY_MLX_", "QWEN_PROXY_NTFY_")) and key in SPECS_BY_KEY:
@@ -85,12 +91,13 @@ def _normalize_key(key: str) -> str:
     key = key.strip().upper()
     if not KEY_PATTERN.fullmatch(key):
         raise ConfigError(f"invalid key {key!r}: use letters, digits and _ (not starting with a digit)")
-    return key
+    return registry_key(key)
 
 
 def _stored_form(key: str, value: str, *, force: bool) -> str:
     if "\n" in value or "\r" in value:
         raise ConfigError(f"{key}: value must be one line")
+    key = registry_key(key.upper())
     spec = SPECS_BY_KEY.get(key)
     if spec is None:
         if not force:
@@ -100,12 +107,6 @@ def _stored_form(key: str, value: str, *, force: bool) -> str:
     check_value(spec, parsed)
     # Paths keep what the user typed (``~`` and separators), so the file stays portable.
     return value.strip() if spec.kind == "path" else format_value(spec, parsed)
-
-
-def _read_lines(path: Path) -> list[str]:
-    if not path.is_file():
-        return []
-    return path.read_text(encoding="utf-8").splitlines()
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -120,39 +121,60 @@ def _write_atomic(path: Path, text: str) -> None:
         raise
 
 
+def _with_lines(text: str, lines: Mapping[str, str | None]) -> tuple[str, set[str]]:
+    """Edit only the named settings, including any shadowed spelling of each one."""
+    # Parse whole assignments: a quoted key is valid, and a line inside a multiline value isn't a key.
+    present: set[str] = set()
+    out = ["\ufeff"] if text.startswith("\ufeff") else []
+    for row in parse_stream(io.StringIO(text.removeprefix("\ufeff"))):
+        key = registry_key(row.key) if row.key is not None else None
+        raw = row.original.string
+        if key is None or key not in lines:
+            out.append(raw)
+            continue
+        # dotenv attaches preceding blank lines to the assignment.
+        prefix = raw[:len(raw) - len(raw.lstrip())]
+        out.append(prefix[:prefix.rfind("\n") + 1])
+        if key not in present and (line := lines[key]) is not None:
+            out.append(line + ("\r\n" if raw.endswith("\r\n") else "\n"))
+        present.add(key)
+    result = "".join(out)
+    added = [line for key, line in lines.items() if key not in present and line is not None]
+    if added:
+        if result not in ("", "\ufeff") and not result.endswith("\n"):
+            result += "\n"
+        result += "\n".join(added) + "\n"
+    return result, present
+
+
 def _rewrite(path: Path, updates: Mapping[str, str | None]) -> set[str]:
     """Set (str) or remove (None) keys in ``path``; returns the keys that were present before."""
-    lines = _read_lines(path)
-    created = not path.is_file()
-    present: set[str] = set()
-    out: list[str] = []
-    for line in lines:
-        match = _ASSIGNMENT.match(line)
-        key = match.group(1) if match else None
-        if key is None or key not in updates:
-            out.append(line)
-            continue
-        if key in present:
-            continue  # a duplicate assignment would shadow the one we write
-        present.add(key)
-        value = updates[key]
-        if value is not None:
-            out.append(f"{key}={quote_value(value)}")
-    for key, value in updates.items():
-        if key not in present and value is not None:
-            out.append(f"{key}={quote_value(value)}")
-    text = "\n".join(out) + "\n" if out else ""
-    _write_atomic(path, (_HEADER if created else "") + text)
+    lines = {}
+    for name, value in updates.items():
+        key = registry_key(name)
+        if key in lines:
+            raise ConfigError(f"duplicate setting {key}")
+        if value and is_secret(key) and re.fullmatch(r"\*\*\*(?:.{4})?", value):
+            previous = stored_values(path).get(key)
+            if previous and previous != value and mask(key, previous) == value:
+                raise ConfigError(f"{key}: re-enter the secret, not its masked value")
+        lines[key] = None if value is None else f"{key}={quote_value(value)}"
+    before = path.read_bytes().decode("utf-8") if path.is_file() else _HEADER
+    after, present = _with_lines(before, lines)
+    if after != before:
+        _write_atomic(path, after)
     return present
 
 
 def _override_note(key: str, path: Path) -> str | None:
     """A note when a source above the config file (env, .env) also sets KEY."""
-    if layer_has_value(key, os.environ.get(key)):
+    key = registry_key(key)
+    if layer_has_value(key, registry_values(os.environ).get(key)):
         return f"note: {key} is also set in the environment, which wins over {path}"
     dotenv_path = find_dotenv_file()
     if dotenv_path is not None and dotenv_path.resolve() != path.resolve():
-        if layer_has_value(key, dotenv_values(dotenv_path).get(key)):
+        dotenv = _read_env_file(dotenv_path, interpolate=True)
+        if layer_has_value(key, registry_values(dotenv).get(key)):
             return f"note: {key} is also set in {dotenv_path}, which wins over {path}"
     return None
 
@@ -176,6 +198,8 @@ def set_values(updates: Mapping[str, str | None], *, path: Path | None = None) -
     stored: dict[str, str | None] = {}
     for key, value in updates.items():
         key = _normalize_key(key)
+        if key in stored:
+            raise ConfigError(f"duplicate setting {key}")
         stored[key] = None if value is None else _stored_form(key, value, force=False)
     if not stored or (not target.is_file() and all(v is None for v in stored.values())):
         return []
@@ -193,11 +217,9 @@ def unset_value(key: str, *, path: Path | None = None) -> bool:
 
 
 def stored_values(path: Path | None = None) -> dict[str, str]:
-    """Every key stored in the config file (known or not), uninterpolated."""
+    """Uninterpolated config, using registry keys for known settings and keeping unknowns."""
     target = path if path is not None else config_file_path()
-    if not target.is_file():
-        return {}
-    return {k: v for k, v in dotenv_values(target, interpolate=False).items() if v is not None}
+    return registry_values(_read_env_file(target, interpolate=False))
 
 
 def list_lines(*, all_keys: bool = False) -> list[str]:

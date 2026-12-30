@@ -19,6 +19,7 @@ from ..account_runtime import RUNTIMES, CodeRuntime, WebAccount
 from ..accounts import BROWSER, Account, Accounts
 from ..errors import AccountConflict, QwenError
 from ..signin import SIGNINS
+from ..terminal import product, program
 from . import eventlog
 from .shared import STARTS
 
@@ -34,10 +35,10 @@ async def remove(account_id: str, *, delete: bool, forget_chats: bool) -> tuple[
     known = await asyncio.to_thread(accounts.load)
     account = next((a for a in known if a.id == account_id), None)
     if account is None:
-        raise account_changes.Missing(f"no account {account_id!r} (qwen-proxy accounts list)")
+        raise account_changes.Missing(f"no account {account_id!r} ({program()} accounts list)")
     if delete and await asyncio.to_thread(account_changes.keep_reason, account):
         what = "Chrome profile is a folder" if account.kind == BROWSER else "login is in a file"
-        raise AccountConflict(f"nothing was removed: its {what} that qwen-proxy did not make, so it is not deleted. Remove the account "
+        raise AccountConflict(f"nothing was removed: its {what} that {product()} did not make, so it is not deleted. Remove the account "
                               "without deleting that, and delete it yourself")
     if account.kind == BROWSER:
         return await _browser(account, delete, forget_chats)
@@ -123,7 +124,7 @@ async def _browser(account: Any, delete: bool, forget_chats: bool) -> tuple[Acco
             except OSError as exc:  # it stays to be written: with the next change of the list, and at the shutdown
                 log.warning("the list of chats could not be written (%s)", type(exc).__name__)
                 said.append("the file of that list could not be written yet, so they can be back after a restart; it is tried again with "
-                            "the next chat and when qwen-proxy stops")
+                            f"the next chat and when {product()} stops")
         else:
             said.append(f"{count} {'stays' if one else 'stay'} in the list here, and on chat.qwen.ai")
     return *changed, said + await _gone(account, changed)

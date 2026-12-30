@@ -1,4 +1,4 @@
-"""live_check.py as a real second process (as ``qwen-proxy live-check``) against create_app on a free local port: the real
+"""live_check.py as a real second process (as ``neura live-check``) against create_app on a free local port: the real
 client, chat record, request list and moves, with one fake Qwen per account that remembers its chats. ``Person`` does what the check
 prints, word for word: it changes settings over the dashboard's own API, as the page does, and looks into the fake account whose
 Chrome it is sent to. Every run also proves that the text to send holds only sentences of the source with harmless values.
@@ -211,7 +211,7 @@ _VALUE = rf"(?:{_WORD}|-?\d{{1,3}}(?:,\d{{3}}){{0,2}}(?:\.\d)?|20\d\d-\d\d-\d\d 
 _LINE = re.compile("|".join(sorted({"".join(
     f"{_VALUE}(?:, {_VALUE})*" if n % 2 else re.escape(part) for n, part in enumerate(re.split(r"\{(\w+)\}", text)))
     for text in sentences()})))
-_REST = re.compile(r"qwen-proxy live check, 20\d\d-\d\d-\d\d \d\d:\d\d, (Windows|Mac|another system), Python 3\.\d+, version ([0-9a-f]{7}|not known)(, these checks are from ([0-9a-f]{7}|not known))?|"
+_REST = re.compile(r"Neura live check, 20\d\d-\d\d-\d\d \d\d:\d\d, (Windows|Mac|another system), Python 3\.\d+, version ([0-9a-f]{7}|not known)(, these checks are from ([0-9a-f]{7}|not known))?|"
                    r"(?P<check>[a-z-]+): (?P<result>PASSED|FAILED|NOT PROVEN|NOT RUN|STOPPED) \((?P<sent>\d+) messages?\)|"
                    r"\(\+ good, - bad, \? not proven, i information\)")
 
@@ -409,7 +409,7 @@ class Person:
             await self.set(key, how)
         if found := re.search(r"make a project named  (\S+)  with this instruction:\n +(.+)", printed):
             self.world.one.project(found[1], instruction=found[2])
-        if "Start qwen-proxy again" in printed:
+        if "Start Neura again" in printed:
             await self.world.restart()
         return web.json_response("y" if "y/" in question else "")
 
@@ -799,7 +799,7 @@ async def test_after_a_restart_the_old_chat_and_a_new_one_are_told_apart(world):
 
 
 async def test_a_restart_that_went_wrong(world):
-    done = await with_person(world, "restart", **{"Start qwen-proxy again": ""})
+    done = await with_person(world, "restart", **{"Start Neura again": ""})
     assert done.checks["restart"].result == "NOT PROVEN" and "was not restarted" in done.to_send and world.restarts == 0
     opens, world.two.opens = world.two.opens, None                         # an answer, but no Chrome opened for it
     done = await with_person(world, "restart")
@@ -1160,6 +1160,10 @@ def echo(request, body):
 
 
 async def test_qwen_code_moves_between_two_logins(world, codes):  # noqa: F811
+    # codes adds a non-default first web account. Even a Code turn reads its login on first use.
+    first = RUNTIMES.choose(ID_A).web
+    first._client = QwenClient(world.one, account=first)
+    first.unread = True
     proven(world)
     world.use(code_mode="explicit")
     before = values()
@@ -1288,7 +1292,7 @@ async def test_the_windows_on_windows(tmp_path):
         done = await kit(chromes, "chrome", "--first-port", str(chromes.ports[0]), "--covered", "0.1", "--click", "0.05", say="yeyes")
         said = done.to_send
         assert "in one and the same Chrome" in said and "your own Chrome runs beside" in said        # this test listens on both ports
-        assert "the window of account 2 came to the front" in said and "did not let qwen-proxy bring" in said   # it has no window
+        assert "the window of account 2 came to the front" in said and "did not let Neura bring" in said   # it has no window
         assert "took at most 1,0" in said and "where links open was skipped" in said, done.text
 
 
@@ -1362,14 +1366,14 @@ async def babbling():
 async def test_no_proxy_and_nonsense(tmp_path):
     world = SimpleNamespace(out=tmp_path / "out", url=f"http://127.0.0.1:{free_port()}")
     done = await kit(world, "all", say="yyy")
-    assert done.code == 2 and "nothing answers at" in done.text and "Start qwen-proxy first" in done.text
+    assert done.code == 2 and "nothing answers at" in done.text and "Start Neura first" in done.text
     for body in (b"<html>hello</html>", b"[1, 2]", b'{"status": "ok"}', b""):
         async with answering(lambda path, body=body: (200, body)) as url:
             done = await kit(world, "all", say="yyy", url=url)
-            assert done.code == 2 and "it is not qwen-proxy" in done.text
+            assert done.code == 2 and "it is not Neura" in done.text
     async with babbling() as url:
         done = await kit(world, "accounts", url=url)
-        assert done.code == 2 and "it is not qwen-proxy" in done.text
+        assert done.code == 2 and "it is not Neura" in done.text
     assert "is not an address" in (await kit(world, "accounts", url="http://127.0.0.1:port")).text
 
 
@@ -1386,7 +1390,7 @@ async def test_a_proxy_that_talks_nonsense_afterwards(tmp_path, chat):
 
 
 def test_the_guide_names_every_check_and_nothing_else():
-    named = set(re.findall(r"^ *qwen-proxy live-check ([a-z-]+)$", GUIDE, re.MULTILINE))
+    named = set(re.findall(r"^ *neura live-check ([a-z-]+)$", GUIDE, re.MULTILINE))
     assert named == {*CHECKS, "all"} - {"accounts", "side-by-side", "followup"}
     assert all(f"`{name}`" in GUIDE for name in CHECKS) and "live_check" not in GUIDE and "python3 -m" not in GUIDE
     for file in ("README.md", "docs/ACCOUNTS.md"):
@@ -1395,7 +1399,7 @@ def test_the_guide_names_every_check_and_nothing_else():
 
 def test_the_command_hands_everything_over(monkeypatch, capsys):
     assert cli.main(["live-check", "--help"]) == 0
-    assert "usage: qwen-proxy live-check" in capsys.readouterr().out
+    assert "usage: neura live-check" in capsys.readouterr().out
     assert cli.main(["live-check"]) == 2 and cli.main(["live-check", "chrome", "--after-quit"]) == 2
     got = []
     monkeypatch.setattr(live_check, "main", lambda argv: got.append(argv) or 3)

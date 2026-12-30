@@ -28,6 +28,7 @@ from ..accounts import BROWSER, CODE, DEFAULT, Accounts, Group
 from ..contracts import ChatBackend
 from ..errors import AccountConflict, AccountForbidden, ConfigError, InvalidRequest, QwenError
 from ..signin import SIGNINS
+from ..terminal import product, program
 from . import eventlog, removing
 
 __all__ = ["add_routes"]
@@ -60,7 +61,7 @@ def _plain(exc: ConfigError, asked: Iterable[str] = ()) -> str:
     rest = text
     for word in asked:
         rest = rest.replace(repr(word), "").replace(repr(word[:40]), "")
-    return "accounts.json has a problem; `qwen-proxy accounts list` says which" if "@" in rest or _PATH.search(rest) else text
+    return f"accounts.json has a problem; `{program()} accounts list` says which" if "@" in rest or _PATH.search(rest) else text
 
 
 # ---------------------------------------------------------------------------
@@ -325,7 +326,7 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
             known = await asyncio.to_thread(accounts.load)
             account = next((a for a in known if a.id == account_id), None)
             if account is None:
-                raise account_changes.Missing(f"no account {account_id!r} (qwen-proxy accounts list)")
+                raise account_changes.Missing(f"no account {account_id!r} ({program()} accounts list)")
         return known, account
 
     async def sign_in(known: Accounts, account: Any) -> None:
@@ -438,7 +439,7 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         def chrome_stays() -> list[str]:
             web = RUNTIMES._web.get(account_id)
             open_ = web is not None and web.started and fields.get("enabled") is False
-            return ["it gets no new requests from now on; its Chrome stays open until qwen-proxy stops"] if open_ else []
+            return [f"it gets no new requests from now on; its Chrome stays open until {product()} stops"] if open_ else []
 
         return await changed(edited, f"account {account_id} changed ({', '.join(sorted([*fields, *(['group'] if take_over is not None else [])]))})",
                              (account_id, str(fields.get("label"))), chrome_stays)
@@ -450,7 +451,7 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         try:
             found = await asyncio.to_thread(_estimates)
         except ConfigError:
-            raise QwenError("the record of sends cannot be read; `qwen-proxy usage history` says why") from None
+            raise QwenError(f"the record of sends cannot be read; `{program()} usage history` says why") from None
         rows = found["rows"]
         if not _trusted_caller(request, reads=True):
             rows = [row for row in rows if row["account"] == DEFAULT]

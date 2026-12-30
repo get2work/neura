@@ -1,8 +1,10 @@
+import io
 import json
 from pathlib import Path
 
 import pytest
 from dotenv import dotenv_values
+from dotenv.parser import Reader
 
 from qwen_proxy import cli, migrate
 from qwen_proxy import settings as s
@@ -70,6 +72,39 @@ def test_existing_keys_are_skipped_unless_overwrite(portal, target, mcp_file):
     assert dotenv_values(target)["QWEN_PORT"] == "2"
 
 
+@pytest.mark.parametrize("stored", ["QWEN_PORT", "NEURA_PORT"])
+def test_cli_alias_cannot_replace_existing_setting_without_overwrite(portal, target, capsys, stored):
+    target.parent.mkdir(parents=True)
+    before = f"# keep this\n{stored}=8100\n".encode()
+    target.write_bytes(before)
+    write_portal_config(portal, "NEURA_PORT=8200\n")
+    for extra in (["--dry-run"], []):
+        assert cli.main(["config", "import-portal", *extra]) == 0
+        assert target.read_bytes() == before
+    assert capsys.readouterr().out.count("skipped QWEN_PORT (already set)") == 2
+    assert cli.main(["config", "import-portal", "--overwrite"]) == 0
+    assert "copied QWEN_PORT (was NEURA_PORT)" in capsys.readouterr().out
+    assert dotenv_values(target) == {"QWEN_PORT": "8200"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_portal_alias_duplicates_match_settings_precedence(portal, target, reverse):
+    lines = ["QWEN_PORTAL_MCP_MODEL=old", "NEURA_MCP_MODEL=new", "QWEN_PORT=8100", "NEURA_PORT=",
+             "NEURA_PORTAL_URL=custom", "QWEN_PORTAL_URL=legacy"]
+    write_portal_config(portal, "\n".join(reversed(lines) if reverse else lines))
+    before = (portal / "config.env").read_bytes()
+    preview = migrate.import_portal(dry_run=True)
+    assert not target.exists()
+    report = migrate.import_portal()
+    assert report == preview
+    assert len(report.copied) == 4 and len(report.skipped) == 2
+    assert "QWEN_PROXY_MCP_MODEL (was NEURA_MCP_MODEL)" in report.copied
+    assert dotenv_values(target) == {
+        "QWEN_PROXY_MCP_MODEL": "new", "QWEN_PORT": "8100", "NEURA_PORTAL_URL": "custom", "QWEN_PROXY_URL": "legacy",
+    }
+    assert (portal / "config.env").read_bytes() == before
+
+
 def test_dry_run_writes_nothing(portal, target, mcp_file):
     write_portal_config(portal, "QWEN_PORT=2\n")
     (portal / "mcp.json").write_text(json.dumps({"mcpServers": {"fs": {"command": "npx"}}}), encoding="utf-8")
@@ -117,6 +152,29 @@ def test_portal_hint(portal, target, mcp_file):
     assert migrate.portal_hint() is not None  # a log file alone is not a configuration
     migrate.import_portal()
     assert migrate.portal_hint() is None
+
+
+def older_dotenv(monkeypatch):
+    # Before python-dotenv 1.2.3 the parser kept the leading BOM as part of the key.
+    init = Reader.__init__
+
+    def keep_bom(self, stream):
+        raw = stream.read()
+        init(self, io.StringIO(raw))
+        self.string = raw
+
+    monkeypatch.setattr(Reader, "__init__", keep_bom)
+
+
+def test_cli_import_portal_bom_on_older_dotenv(portal, target, capsys, monkeypatch):
+    older_dotenv(monkeypatch)
+    source = portal / "config.env"
+    before = "QWEN_PORTAL_UI=0\r\n".encode("utf-8-sig")
+    source.write_bytes(before)
+    assert cli.main(["config", "import-portal"]) == 0
+    assert s.read_layers().winner("QWEN_PROXY_UI") == ("0", "config")
+    assert "copied QWEN_PROXY_UI (was QWEN_PORTAL_UI)" in capsys.readouterr().out
+    assert source.read_bytes() == before and not s.load_settings().ui
 
 
 def test_cli_import_portal(portal, target, mcp_file, capsys):

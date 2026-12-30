@@ -20,6 +20,7 @@ from typing import Any
 from ..contracts import DEFAULT_MODEL
 from ..errors import ConfigError
 from ..models import parse_model_id
+from ..terminal import product, program
 from .agent import (CATALOG_TIMEOUT, Agent, HttpStatusError, _answer, api_base, catalog_ids,
                     local_failure, local_model_error, model_error, request_json)
 from .config import config_path, load_servers, log_path_for
@@ -89,28 +90,29 @@ def explain(exc: BaseException, *, root: str, timeout: float) -> str:
     """A message the calling agent can act on."""
     if isinstance(exc, ToolError):
         return str(exc)
+    name = product()
     if isinstance(exc, HttpStatusError):
         message = exc.message or ""
         if exc.code == "qwen_blocked":
-            return ("Qwen is blocking requests from qwen-proxy's browser for now (a hard block on its captcha). "
-                    "Retry this call later; qwen-proxy answers at once until the block ends.")
+            return (f"Qwen is blocking requests from {name}'s browser for now (a hard block on its captcha). "
+                    f"Retry this call later; {name} answers at once until the block ends.")
         if exc.status == 503 or exc.code == "captcha_required" or "captcha" in message.lower():
-            return ("Qwen is showing a captcha. A human must solve it in the Chrome window qwen-proxy uses "
-                    "(or run `qwen-proxy warmup`), then retry this call.")
+            return (f"Qwen is showing a captcha. A human must solve it in the Chrome window {name} uses "
+                    f"(or run `{program()} warmup`), then retry this call.")
         if exc.status == 401:
-            return ("Qwen refused the login (401). Log in to chat.qwen.ai in qwen-proxy's Chrome window, "
-                    "or set a fresh QWEN_API_KEY and restart qwen-proxy.")
+            return (f"Qwen refused the login (401). Log in to chat.qwen.ai in {name}'s Chrome window, "
+                    f"or set a fresh QWEN_API_KEY and restart {name}.")
         if exc.status == 429:
             return "Qwen is rate limiting requests (429). Wait a minute, then retry."
         if exc.status == 504:
-            return ("Qwen did not answer in time (504). Retry; if it keeps happening, check qwen-proxy's "
+            return (f"Qwen did not answer in time (504). Retry; if it keeps happening, check {name}'s "
                     "Chrome window for a captcha.")
-        return f"qwen-proxy answered HTTP {exc.status}: {message or 'no details'}"
+        return f"{name} answered HTTP {exc.status}: {message or 'no details'}"
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
-        return (f"qwen-proxy did not answer within {timeout:g} s. If a captcha is showing in its Chrome "
+        return (f"{name} did not answer within {timeout:g} s. If a captcha is showing in its Chrome "
                 "window, solve it; otherwise retry or raise QWEN_PROXY_MCP_TIMEOUT.")
     if _is_unreachable(exc):
-        return f"qwen-proxy is not running at {root}; start it with `qwen-proxy`."
+        return f"{name} is not running at {root}; start it with `{program()}`."
     return f"{type(exc).__name__}: {exc}"
 
 
@@ -229,7 +231,7 @@ class QwenTools:
         if default and default not in bases and default.startswith("local/"):
             text += f"\n\nThe default local model {default} is not active. Check the local model settings."
         elif default and default not in bases:
-            text += (f"\n\nThe default model {default} is not in the list: qwen-proxy is probably not logged in "
+            text += (f"\n\nThe default model {default} is not in the list: {product()} is probably not logged in "
                      "to Qwen (guests get fewer models).")
         return text + "\n\nUse ask_qwen's thinking=true and search=true flags instead of -thinking/-search model ids."
 
@@ -249,7 +251,7 @@ class QwenTools:
         path = config_path(self.mcp_config)
         if not path.exists():
             raise ToolError(f"no MCP servers are configured ({path} does not exist). "
-                            "Add one with `qwen-proxy mcp add NAME -- COMMAND ARGS`.")
+                            f"Add one with `{program()} mcp add NAME -- COMMAND ARGS`.")
         errors: list[str] = []
         try:
             entries = load_servers(path, errors=errors)
@@ -378,7 +380,9 @@ def build_server(tools: QwenTools) -> Any:
     from .. import __version__
 
     def specs() -> list[Any]:
-        return [types.Tool.model_validate(spec) for spec in TOOL_SPECS]
+        name = product()
+        return [types.Tool.model_validate({**spec, "description": spec["description"].replace("qwen-proxy", name)})
+                for spec in TOOL_SPECS]
 
     if "on_call_tool" in inspect.signature(Server.__init__).parameters:
         async def on_list(ctx: Any, params: Any) -> Any:

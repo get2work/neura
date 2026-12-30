@@ -3,7 +3,7 @@
 import re
 from urllib.parse import quote, urlsplit
 
-from . import __version__
+from . import __version__, identity
 from .contracts import DEFAULT_MODEL
 from .mcp.http import endpoint_url
 from .server.guard import loopback_host
@@ -11,10 +11,18 @@ from .settings import Settings, display_url
 from .tunnel import TUNNEL
 
 
+def product() -> str:
+    return "Neura" if identity.is_neura() else "qwen-proxy"
+
+
+def program() -> str:
+    return product().lower()
+
+
 def banner(settings: Settings) -> str:
     transport = "Chrome (DevTools)" if settings.browser else "HTTP (no browser)"
     lines = [
-        f"  qwen-proxy {__version__}  |  {transport} transport",
+        f"  {product()} {__version__}  |  {transport} transport",
         "  " + "-" * 56,
         f"  Default model   {DEFAULT_MODEL}",
     ]

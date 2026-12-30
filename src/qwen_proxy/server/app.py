@@ -90,6 +90,7 @@ from ..providers.registry import Registry, check_local, selector
 from ..rotation import Ask, Member, moving_groups
 from ..settings import check_settings, display_url, get_settings
 from ..signin import SIGNINS
+from ..terminal import product, program
 from . import code_moving, eventlog, moving, shared
 from .dashboard import install_dashboard
 from .errors import install_handlers, sse_error_frame
@@ -316,7 +317,7 @@ def _named_group(request: Request, known: accounts.Accounts) -> accounts.Group:
         raise InvalidRequest("X-Qwen-Group may be sent once")
     group = known.group(asked[0])
     if group is None:
-        raise UnknownGroup(f"no account group {asked[0].strip()[:60]!r}; `qwen-proxy accounts group list` shows them")
+        raise UnknownGroup(f"no account group {asked[0].strip()[:60]!r}; `{program()} accounts group list` shows them")
     return group
 
 
@@ -1296,8 +1297,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         if settings.ui:
             log.info("dashboard: %s/ui", display_url(settings))
         if groups := moving_groups():
-            log.info("a turn that meets a limit goes to the next account of its group (%s); `qwen-proxy config set QWEN_PROXY_ROTATE 0` "
-                     "and a restart switch that off", ", ".join(group.name for group in groups))
+            log.info("a turn that meets a limit goes to the next account of its group (%s); `%s config set QWEN_PROXY_ROTATE 0` "
+                     "and a restart switch that off", ", ".join(group.name for group in groups), program())
         # In the background, so the server answers at once; a request meanwhile waits for the same browser.
         browser_done = asyncio.Event()
         starting = asyncio.ensure_future(_background(browser_done)) if backend_factory is None else None
@@ -1380,7 +1381,9 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         CHATS.flush_here()
         ending.process_ends(END_SECONDS)
 
-    app = FastAPI(title="qwen-proxy", lifespan=lifespan)
+    title = product()
+    description = "All your AI. One place. AI Inference & Model Management." if title == "Neura" else ""
+    app = FastAPI(title=title, description=description, lifespan=lifespan)
     app.state.backend = None
     install_handlers(app)
     app.add_middleware(eventlog.RequestRecorder)
@@ -1502,8 +1505,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         qwen_only(request, body)
         if not get_settings().allow_api_reset:
             log.warning("refused POST /v1/usage/reset: QWEN_PROXY_ALLOW_API_RESET is off")
-            raise ResetDisabled("using reset cards through the API is off; turn it on with `qwen-proxy config set "
-                                "QWEN_PROXY_ALLOW_API_RESET 1` (or use `qwen-proxy usage reset` or the dashboard). "
+            raise ResetDisabled(f"using reset cards through the API is off; turn it on with `{program()} config set "
+                                f"QWEN_PROXY_ALLOW_API_RESET 1` (or use `{program()} usage reset` or the dashboard). "
                                 + AGENT_ONLY)
         grant_id = _req_str(body, "grant_id")
         if body.get("confirm") is not True:
@@ -1566,7 +1569,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
         if MLX_HEADER in request.headers:
-            raise InvalidRequest("MLX requests must go to a local MLX-VLM server, not qwen-proxy")
+            raise InvalidRequest(f"MLX requests must go to a local MLX-VLM server, not {product()}")
         return await providers.respond(request, await _json_body(request))
 
     async def qwen_chat(request: Request, body: dict[str, Any]) -> Response:
