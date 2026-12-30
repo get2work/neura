@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
+import aiohttp
 import pytest
 
 from qwen_proxy import settings, tray_process, tray_update, updates
@@ -184,6 +186,40 @@ def test_confirm_once_in_current_venv_same_version(mac, monkeypatch, state):
     assert {"--require-virtualenv", "install", "--force-reinstall", "--no-deps", "--no-input"} <= set(pip)
     assert pip[-1] == "qwen-proxy @ git+" + URL + ".git@" + NEW
     mac.events.clear()
+    denied(mac)
+
+
+@pytest.mark.parametrize("failure", ["main", "compare"])
+def test_tray_checks_with_verified_mac_roots_and_keeps_only_certificate_advice(mac, monkeypatch, failure):
+    assert tray_update.candidate() == NEW
+    monkeypatch.setattr(updates, "sys", mac.runtime)
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations = Mock()
+    monkeypatch.setattr(ssl, "create_default_context", Mock(return_value=context))
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    main = MagicMock()
+    reply = main.__aenter__.return_value
+    reply.status = 200
+    reply.json = AsyncMock(return_value={"sha": NEW})
+    key = SimpleNamespace(host="api.github.com", port=443, is_ssl=True, ssl=True)
+    error = aiohttp.ClientConnectorCertificateError(key, ssl.SSLCertVerificationError(1, SECRET))
+    session.get.side_effect = [error] if failure == "main" else [main, error]
+    client = Mock(return_value=session)
+    monkeypatch.setattr(aiohttp, "ClientSession", client)
+    mac.checker._fetch = updates._github_get
+    assert tray_update.candidate() is None
+    assert mac.checker._fetch is updates._github_get
+    assert mac.checker.error == updates.CERTIFICATE_ERROR and SECRET not in mac.checker.error
+    assert session.get.call_count == (1 if failure == "main" else 2)
+    for call in session.get.call_args_list:
+        assert call.kwargs["ssl"] is context
+        assert call.kwargs["allow_redirects"] is False and call.kwargs["timeout"].total == updates.TIMEOUT
+    assert not client.call_args.kwargs["trust_env"]
+    context.load_verify_locations.assert_called_with(cafile="/etc/ssl/cert.pem")
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
     denied(mac)
 
 

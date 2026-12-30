@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
 
-from qwen_proxy import restarting, settings, tray, tray_install, tray_process, tray_update, tray_worker
+from qwen_proxy import restarting, settings, tray, tray_install, tray_process, tray_update, tray_worker, updates
 from qwen_proxy.server import eventlog
 from test_dashboard_api import serve as dashboard, token_of
 from test_restarting import CONTROL, serve
@@ -202,6 +202,22 @@ def test_desired_login_is_rechecked_and_used_once(page, monkeypatch):
     assert page.post("login", **change).status_code == 409
     monkeypatch.setattr(tray_install, "login_enabled", Mock(side_effect=OSError(SECRET)))
     assert page.request().json()["login"]["enabled"] is None
+
+
+def test_check_shows_only_the_fixed_certificate_advice(page, monkeypatch):
+    page.offer()
+    advice = updates.CERTIFICATE_ERROR
+    errors = iter([advice, advice + SECRET])
+
+    def candidate():
+        page.mac.checker.error = next(errors)
+
+    monkeypatch.setattr(tray_update, "candidate", candidate)
+    for message in (advice, "Could not check for updates. Try again later."):
+        update = page.post("check").raise_for_status().json()["update"]
+        assert update == {"message": message, "offer": None}
+        assert page.tray.view.notice == message
+        assert page.request().json()["update"] == update
 
 
 def test_confirm_the_exact_fresh_offer_then_relaunch(page):

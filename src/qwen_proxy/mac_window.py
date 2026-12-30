@@ -19,6 +19,11 @@ def _target_class():
         def pressed_(self, sender):
             self.callback(str(sender.identifier()))
 
+        @objc.namedSelector(b"windowShouldClose:", b"Z@:@")
+        def windowShouldClose_(self, sender):
+            self.ask_close()
+            return False
+
         # Finder can reopen the running app instead of launching a second process.
         @objc.namedSelector(b"applicationShouldHandleReopen:hasVisibleWindows:", b"Z@:@Z")
         def applicationShouldHandleReopen_hasVisibleWindows_(self, app, visible):
@@ -36,6 +41,7 @@ class MacWindow:
         self.controller = controller
         self.target = _target_class().alloc().init()
         self.target.callback = self._pressed
+        self.target.ask_close = self._ask_close
         self.target.reopen = controller.reopen
         kit.NSApplication.sharedApplication().setDelegate_(self.target)  # not retained; pystray sets none
         self.buttons = {}
@@ -46,6 +52,7 @@ class MacWindow:
         self.window = kit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             ((0, 0), (_WIDTH + 2 * _INSET, 1)), style, kit.NSBackingStoreBuffered, False)
         self.window.setReleasedWhenClosed_(False)
+        self.window.setDelegate_(self.target)
         self.window.setTitle_("Neura")
 
         self.dot = self._text("●")
@@ -174,6 +181,10 @@ class MacWindow:
 
     def refresh(self):
         app = self.controller
+        # A menu quit or dashboard install can start while a sheet is up.
+        if self.sheet is not None and not app.enabled("quit"):
+            alert, self.sheet = self.sheet, None
+            self.window.endSheet_returnCode_(alert.window(), self.kit.NSModalResponseCancel)
         view = app.view
         colors = self.kit.NSColor
         color = {"running": colors.systemGreenColor, "external": colors.systemBlueColor,
@@ -243,14 +254,48 @@ class MacWindow:
                 ok = board.setString_forType_(url, self.kit.NSPasteboardTypeString)
                 self.feedback.setStringValue_("Copied " + key if ok else "Copy failed")
         elif action == "install":
-            if not self.sheet and self.controller.enabled("install"):
+            if self.sheet is None and self.controller.ready.is_set() and self.controller.enabled("install"):
                 self._confirm()
         else:
             self.controller.submit(action)
 
+    def _present(self, alert, answer):
+        self.sheet = alert
+
+        def completed(response):
+            if self.sheet is not alert:
+                return
+            self.sheet = None
+            if self.controller.ready.is_set():
+                answer(response)
+
+        alert.beginSheetModalForWindow_completionHandler_(self.window, completed)
+
+    def _ask_close(self):
+        app = self.controller
+        if self.sheet is not None or not app.ready.is_set() or not app.enabled("quit"):
+            return
+        alert = self.kit.NSAlert.alloc().init()
+        alert.setMessageText_("Quit Neura or keep it running?")
+        alert.setInformativeText_(
+            "Keep Running hides this window. Choose Show Window from the Neura menu bar icon to reopen it.\n\n"
+            "Quitting stops only the proxy Neura started and may interrupt active requests.")
+        keep = alert.addButtonWithTitle_("Keep Running")
+        alert.addButtonWithTitle_("Quit")
+        keep.setKeyEquivalent_("\x1b")
+        alert.window().setDefaultButtonCell_(keep.cell())
+
+        def answer(response):
+            if response == self.kit.NSAlertFirstButtonReturn:
+                self.window.orderOut_(None)
+            elif response == self.kit.NSAlertSecondButtonReturn:
+                app.submit("quit")
+
+        self._present(alert, answer)
+
     def _confirm(self):
         view = self.controller.view
-        alert = self.sheet = self.kit.NSAlert.alloc().init()
+        alert = self.kit.NSAlert.alloc().init()
         alert.setMessageText_(f"Install Neura {view.target[:7]}?")
         alert.setInformativeText_(
             f"Revision: {view.target}\n\nInstalling stops the proxy and interrupts active requests. "
@@ -258,9 +303,8 @@ class MacWindow:
         alert.addButtonWithTitle_("Cancel")
         alert.addButtonWithTitle_("Install Update")
 
-        def completed(response):
-            self.sheet = None
+        def answer(response):
             if response == self.kit.NSAlertSecondButtonReturn:
                 self.controller.submit("install", confirmed=view)
 
-        alert.beginSheetModalForWindow_completionHandler_(self.window, completed)
+        self._present(alert, answer)

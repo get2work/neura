@@ -387,11 +387,14 @@ def _doctor(settings: Settings) -> list[dict[str, Any]]:
 
 def _update_row(settings: Settings) -> dict[str, Any]:
     """The update check as a doctor row, from its last result (nothing is sent to GitHub here)."""
-    from ..updates import UPDATES
+    from ..updates import CERTIFICATE_ERROR, UPDATES
 
     status = UPDATES.status(settings)
     if not status["enabled"]:
         state, detail = "unknown", "update check off (QWEN_PROXY_UPDATE_CHECK=off)"
+    elif status["error"]:
+        state = "unknown"
+        detail = UPDATES.summary() if status["error"] == CERTIFICATE_ERROR else "update check: failed"
     elif status["behind"]:
         state, detail = "warn", UPDATES.summary()
     elif status["behind"] == 0:
@@ -399,7 +402,7 @@ def _update_row(settings: Settings) -> dict[str, Any]:
     else:
         state, detail = "unknown", UPDATES.summary()
     return {"id": "update", "label": "Update", "state": state, "detail": detail,
-            "fix": status["command"] if status["behind"] else None}
+            "fix": status["command"] if status["behind"] and not status["error"] else None}
 
 
 def _server_row(entry: ServerEntry) -> dict[str, Any]:

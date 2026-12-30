@@ -242,7 +242,7 @@ This creates a launcher for your user account. Open it normally:
 - **macOS:** In Finder, open `~/Applications/Neura.app`. Click the menu bar icon for the menu.
 - **Windows:** Open **Neura** from the Start menu. Right-click the icon by the clock for the menu. The launcher uses the virtual environment's `pythonw.exe`. The window needs `tkinter` (select **Tcl/Tk and IDLE** in the Python.org installer).
 
-The launcher starts the server without a terminal. The [control window](docs/desktop.md) shows server status and connection links. Closing it only hides the window. Choose **Show Window** from the menu to bring it back. Windows versions without **Show Window** are tray-only. Use the [manual upgrade steps](docs/desktop.md#update-an-existing-installation-once) to move to a version with the window.
+The launcher starts the server without a terminal. The [control window](docs/desktop.md) shows server status and connection links. On macOS, click the red × and choose **Quit** or **Keep Running**. Quitting stops only the server the app started and may interrupt active requests. **Keep Running** just hides the window, as closing it does on Windows. Choose **Show Window** from the menu to bring it back. Windows versions without **Show Window** are tray-only. Use the [manual upgrade steps](docs/desktop.md#update-an-existing-installation-once) to move to a version with the window.
 
 Use **Start**, **Stop** or **Restart** in the window or menu. **Stop** leaves the controller open. The menu also has **Open Dashboard**, **Launch at Login** (off by default, just for your account) and **Quit Neura**. Only one controller runs at a time.
 

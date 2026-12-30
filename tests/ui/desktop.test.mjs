@@ -191,4 +191,22 @@ test("Neura app controls from the dashboard", async (t) => {
     assert.doesNotMatch(bar(), /SECRET/);
     assert.equal(writes.length, 6);
   });
+
+  await t.test("a failed background check shows the error instead of a cached comparison", async () => {
+    const details = overview.querySelector(".update-details");
+    const status = () => details.querySelectorAll("dt").find((dt) => dt.textContent === "Background check").nextSibling.textContent;
+    const cached = replies.update;
+    const error = "GitHub answered HTTP 503: <offline>";
+    for (const behind of [0, 3]) {
+      replies.update = { ...cached, behind, error };
+      await tick(300000);
+      assert.equal(status(), error);
+      assert.match(details.textContent, /ccccccc/);
+      assert.equal(notice.hidden, true);
+    }
+    replies.update = cached;
+    await tick(300000);
+    assert.equal(status(), "3 commits behind main");
+    assert.equal(notice.hidden, false);
+  });
 });

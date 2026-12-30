@@ -1,6 +1,7 @@
 """Is a newer qwen-proxy on GitHub? It only reports, and shows the pip command; it never updates itself.
 
-Public API: CHECK_EVERY, TIMEOUT, Installed, installed, parse_repo, update_command, python_here, UpdateState, UPDATES.
+Public API: CHECK_EVERY, TIMEOUT, CERTIFICATE_ERROR, Installed, installed, parse_repo, update_command, python_here,
+UpdateState, UPDATES.
 
 What is installed: the package version, and the commit it came from: pip's ``direct_url.json`` (``vcs_info.commit_id``)
 for a ``git+https`` install, else the git HEAD of the folder for an editable install or a source checkout. That is
@@ -15,11 +16,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shlex
+import ssl
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from importlib import metadata
@@ -30,13 +34,15 @@ from urllib.parse import unquote, urlsplit
 from . import __version__
 from .clocks import age_clock
 
-__all__ = ["CHECK_EVERY", "TIMEOUT", "Installed", "installed", "parse_repo", "update_command", "python_here",
-           "UpdateState", "UPDATES"]
+__all__ = ["CHECK_EVERY", "TIMEOUT", "CERTIFICATE_ERROR", "Installed", "installed", "parse_repo", "update_command",
+           "python_here", "UpdateState", "UPDATES"]
 
 log = logging.getLogger(__name__)
 
 CHECK_EVERY = 12 * 3600.0
 TIMEOUT = 5.0
+CERTIFICATE_ERROR = "Could not verify GitHub's certificate. Check Python's trusted certificates and try again."
+_MACOS_CA_FILE = "/etc/ssl/cert.pem"
 API = "https://api.github.com"
 DIST = "qwen-proxy"
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
@@ -208,14 +214,24 @@ def installed(*, package_dir: Path | None = None, dist: Any = None) -> Installed
 # GitHub
 
 
+def _github_ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    # Some Mac Pythons miss the system roots. Never supplement an explicit trust configuration.
+    if sys.platform == "darwin" and "SSL_CERT_FILE" not in os.environ and "SSL_CERT_DIR" not in os.environ:
+        with suppress(OSError):  # Missing or unreadable bundle: keep Python's verified defaults.
+            context.load_verify_locations(cafile=_MACOS_CA_FILE)
+    return context
+
+
 async def _github_get(url: str) -> tuple[int, Any]:
     import aiohttp
 
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"qwen-proxy/{__version__}",
                "X-GitHub-Api-Version": "2022-11-28"}
+    context = await asyncio.to_thread(_github_ssl_context)
     async with aiohttp.ClientSession() as session:
         async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=TIMEOUT),
-                               allow_redirects=True) as response:
+                               allow_redirects=True, ssl=context) as response:
             text = await response.text(errors="replace")
             try:
                 return response.status, json.loads(text)
@@ -324,7 +340,10 @@ class UpdateState:
 
     async def _get(self, url: str) -> tuple[int, Any]:
         self.requests += 1
-        return await asyncio.wait_for(self._fetch(url), TIMEOUT + 1)
+        try:
+            return await asyncio.wait_for(self._fetch(url), TIMEOUT + 1)
+        except ssl.SSLCertVerificationError:  # Includes aiohttp.ClientConnectorCertificateError.
+            raise _Quiet(CERTIFICATE_ERROR) from None
 
     def status(self, settings: Any = None) -> dict[str, Any]:
         """``/health.update``, ``GET /ui/api/update``, ``qwen-proxy update``."""
@@ -349,14 +368,14 @@ class UpdateState:
 
     def summary(self) -> str:
         """One line for people: up to date, N commits behind, or why it is not known."""
+        if self.error:
+            return f"update check: {self.error}"
         if self.behind:
             latest = self.latest or {}
             return (f"update available: {self.behind} commit{'s' if self.behind != 1 else ''} behind "
                     f"(latest {latest.get('short')} {latest.get('date') or ''}: {latest.get('message') or ''})").strip()
         if self.behind == 0:
             return "up to date with main"
-        if self.error:
-            return f"update check: {self.error}"
         if self.latest and not self._installed().commit:
             return (f"latest on main: {self.latest['short']} ({self.latest.get('date') or 'no date'}); the installed "
                     "commit is unknown")
@@ -369,7 +388,7 @@ class UpdateState:
             settings = _settings()
             if settings.update_check:
                 status = await self.check(settings, force=True)
-                if self.behind and not self.announced:
+                if self.behind and not self.error and not self.announced:
                     self.announced = True
                     log.info("qwen-proxy %s; to update: %s", self.summary(), status["command"].removeprefix("# "))
             await asyncio.sleep(CHECK_EVERY)

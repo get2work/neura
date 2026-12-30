@@ -1357,7 +1357,7 @@ async def _doctor_report(settings: Settings) -> int:
     from .apikey import KEYS
     from .client import QwenClient, make_transport
     from .errors import QwenError
-    from .updates import UPDATES
+    from .updates import CERTIFICATE_ERROR, UPDATES
 
     problems = 0
 
@@ -1371,8 +1371,11 @@ async def _doctor_report(settings: Settings) -> int:
     say(True, f"config: {path}" + ("" if path.is_file() else " (not created; defaults in use)"))
     if settings.update_check:
         status = await UPDATES.check(settings)
-        say(True if status["behind"] == 0 else None,
-            UPDATES.summary() + (f"; `{_program()} update` says how to update" if status["behind"] else ""))
+        if status["error"]:
+            say(None, UPDATES.summary() if status["error"] == CERTIFICATE_ERROR else "update check: failed")
+        else:
+            say(True if status["behind"] == 0 else None,
+                UPDATES.summary() + (f"; `{_program()} update` says how to update" if status["behind"] else ""))
     else:
         say(None, "update check: off (QWEN_PROXY_UPDATE_CHECK=off)")
     _, key = _login_of(settings)

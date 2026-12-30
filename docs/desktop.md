@@ -33,7 +33,9 @@ For the first switch from the legacy installation, follow [Migration](MIGRATION.
   - A new WireGuard address that this computer doesn't have goes back too, but only while the one before still works, so your phone doesn't lose the dashboard.
   - The app remembers the last start that worked until you quit it. Nothing is put back at its first start, and that includes the one after an update.
 - Choose **Open Dashboard** from the menu to open the local web UI in your browser.
-- **Closing the window only hides it.** Open Neura again from Finder or the Start menu, or choose **Show Window** from the icon's menu, to bring it back. Opening it again also restarts a server that failed, but not one you stopped. **Quit** in the window or **Quit Neura** in the menu exits the app and stops only the server it started.
+- **macOS:** Click the red × to choose **Quit** or **Keep Running**. **Keep Running** hides only the window. On **Windows**, closing the window still hides it without asking.
+- Choose **Show Window** from the icon's menu to bring the window back. Opening Neura again from Finder or the Start menu also restarts a server that failed, but not one you stopped.
+- **Quit** or **Quit Neura** in the menu exits the app and stops only the server it started. This may interrupt active requests on that server. Other servers keep running.
 
 **If the server doesn't start,** the window shows the full reason under the status. The menu shows a shortened version. When the problem can clear by itself, such as a busy port, the status says **Retrying** and the app tries again about every 5 seconds for up to 2 minutes. Choose **Start** to try immediately or **Stop** to cancel.
 
@@ -66,6 +68,10 @@ If the app started the proxy with a [WireGuard listener](../README.md#wireguard)
 An accepted update is not a successful installation. The dashboard may disconnect for several minutes or move to a new address. Open it again from the app and check the installed commit. On failure the app can restart the old version only if it can verify that installation and confirm it is safe to start. If the dashboard stays down, look at the app window before retrying. Never start another installer while the first may still be running.
 
 **If Install Update is unavailable:** Update checks must be enabled and point to the official `get2work/neura` repository. Your installed revision must be behind `main`, with no local commits ahead of it. Only pip installs from the official Git URL in a writable, isolated virtual environment qualify. Local checkouts, editable installs and forks don't. Stop any external proxy before installing.
+
+**macOS: GitHub certificate error.** If Python reports `unable to get local issuer certificate`, it couldn't verify GitHub's certificate. Both the app and dashboard update checks keep TLS verification enabled and use the macOS CA file when available unless you've set `SSL_CERT_FILE` or `SSL_CERT_DIR`.
+
+On older Neura builds with Python from Python.org, use Finder to open `/Applications/Python 3.x/Install Certificates.command` for the Python version Neura uses. See [Python's installation steps](https://docs.python.org/3/using/mac.html#installation-steps). Quit and reopen Neura, then check again. For other Python installations, configure trusted CA certificates for that Python or [upgrade manually](#update-an-existing-installation-once) in the same virtual environment. Don't disable TLS verification.
 
 **Windows:** The in-app installer ignores your `PATH` and looks for Git at `%ProgramFiles%\Git\cmd\git.exe` first, then `%LOCALAPPDATA%\Programs\Git\cmd\git.exe`. If Git is installed elsewhere, you can still check for updates in the app, but you must install them manually.
 

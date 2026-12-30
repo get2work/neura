@@ -137,8 +137,10 @@ async def _tray_get(url: str):
 
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"qwen-proxy/{__version__}",
                "X-GitHub-Api-Version": "2022-11-28"}
+    context = await asyncio.to_thread(updates._github_ssl_context)
     async with aiohttp.ClientSession(trust_env=False, headers=headers) as session:
-        async with session.get(url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=updates.TIMEOUT)) as reply:
+        async with session.get(url, allow_redirects=False, ssl=context,
+                               timeout=aiohttp.ClientTimeout(total=updates.TIMEOUT)) as reply:
             return reply.status, await reply.json() if reply.status == 200 else None
 
 
@@ -159,7 +161,8 @@ def candidate() -> str | None:
             state._fetch = fetch
         if state.error:
             # Preserve fixed advice, never exception text or a message supplied by the remote.
-            if state.error not in (updates._github_said(429, None), updates._github_said(404, None, compare=True)):
+            if state.error not in (updates.CERTIFICATE_ERROR, updates._github_said(429, None),
+                                   updates._github_said(404, None, compare=True)):
                 state.error = "Could not check GitHub. Try again later."
             return None
         if state.checked_mono != last:

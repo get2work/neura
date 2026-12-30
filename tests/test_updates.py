@@ -9,8 +9,13 @@ import json
 import logging
 import shutil
 import subprocess
+import ssl
 import sys
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
 
+import aiohttp
 import pytest
 
 from qwen_proxy import cli, updates
@@ -191,6 +196,66 @@ async def test_github_errors_are_reported_quietly_and_keep_the_last_answer(answe
     status = await checker.check(Settings(), force=True)
     assert said in status["error"] and status["behind"] == 3 and status["latest"]["short"] == "bbbbbbb"
     assert all(r.levelno <= logging.DEBUG for r in caplog.records)
+
+
+@pytest.mark.parametrize("platform,override,load_error", [
+    ("darwin", None, None), ("darwin", None, FileNotFoundError()), ("darwin", None, ssl.SSLError()),
+    ("darwin", "SSL_CERT_FILE", None), ("darwin", "SSL_CERT_DIR", None), ("linux", None, None),
+])
+async def test_github_uses_default_trust_plus_mac_roots_unless_overridden(monkeypatch, platform, override, load_error):
+    monkeypatch.setattr(updates, "sys", SimpleNamespace(platform=platform))
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    if override:
+        monkeypatch.setenv(override, "custom")
+    loop_thread = threading.get_ident()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations = Mock(side_effect=load_error)
+
+    def default_context():
+        assert threading.get_ident() != loop_thread
+        return context
+
+    monkeypatch.setattr(ssl, "create_default_context", default_context)
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    reply = session.get.return_value.__aenter__.return_value
+    reply.status = 200
+    reply.text = AsyncMock(side_effect=[json.dumps({"sha": LATEST}), json.dumps({"ahead_by": 1})])
+    monkeypatch.setattr(aiohttp, "ClientSession", Mock(return_value=session))
+    checker = UpdateState(find=lambda: Installed("1", MINE, "git", ORIGIN))
+    status = await checker.check(Settings())
+    assert status["error"] is None and status["behind"] == 1
+    assert [call.args[0] for call in session.get.call_args_list] == [COMMITS, COMPARE]
+    for call in session.get.call_args_list:
+        assert call.kwargs["ssl"] is context
+        assert call.kwargs["allow_redirects"] is True and call.kwargs["timeout"].total == updates.TIMEOUT
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+    if platform == "darwin" and not override:
+        context.load_verify_locations.assert_called_with(cafile="/etc/ssl/cert.pem")
+    else:
+        context.load_verify_locations.assert_not_called()
+
+
+@pytest.mark.parametrize("commit", [MINE, LATEST])
+async def test_certificate_failure_takes_precedence_over_last_success(commit, caplog):
+    caplog.set_level(logging.DEBUG, logger="qwen_proxy.updates")
+    github = GitHub()
+    checker = state(github, commit=commit)
+    previous = await checker.check(Settings())
+    github.routes[COMMITS] = ssl.SSLCertVerificationError(1, "private detail")
+    set_settings(Settings())
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(checker.watch(), 0.2)
+    status = await checker.check(Settings())
+    assert status["behind"] == previous["behind"] and status["latest"] == previous["latest"]
+    assert "private detail" not in caplog.text + str(status)
+    assert status["error"] == updates.CERTIFICATE_ERROR
+    assert "Check Python's trusted certificates" in status["error"]
+    assert checker.summary() == f"update check: {status['error']}" and not checker.announced
+    github.routes[COMMITS] = (200, {"sha": commit})
+    assert (await checker.check(Settings(), force=True))["error"] is None
+    assert checker.summary() == "up to date with main"
 
 
 async def test_a_commit_github_does_not_know():

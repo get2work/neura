@@ -17,9 +17,9 @@ function commitLine(latest) {
 function statusText(data) {
   if (!data) return "not checked yet";
   if (!data.enabled) return "the update check is off (QWEN_PROXY_UPDATE_CHECK=off)";
+  if (data.error) return data.error;
   if (data.behind > 0) return `${plural(data.behind, "commit")} behind main`;
   if (data.behind === 0) return "up to date with main";
-  if (data.error) return data.error;
   if (data.latest && !data.installed?.commit) return "the installed commit is unknown";
   return "not checked yet";
 }
@@ -102,7 +102,7 @@ export function createUpdate(slot, desktop = null) {
   }
 
   function changed() {
-    const behind = data?.enabled && data.behind > 0;
+    const behind = data?.enabled && !data.error && data.behind > 0;
     notice.hidden = !behind;
     setText(behindNode, behind ? ` (${plural(data.behind, "commit")} behind)` : "");
     if (behind) notice.setAttribute("aria-label", `Update available, ${plural(data.behind, "commit")} behind`);

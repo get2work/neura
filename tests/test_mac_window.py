@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -43,7 +44,25 @@ def control(*args):
 @pytest.fixture
 def kit(monkeypatch, desktop):
     native = MagicMock()
+    native.NSAlertFirstButtonReturn = 1000
     native.NSAlertSecondButtonReturn = 1001
+    native.NSModalResponseCancel = 0
+    native.alerts = []
+
+    def alert():
+        dialog = Mock()
+        dialog.buttons = []
+
+        def add(title):
+            button = Mock(title=title)
+            dialog.buttons.append(button)
+            return button
+
+        dialog.addButtonWithTitle_.side_effect = add
+        native.alerts.append(dialog)
+        return dialog
+
+    native.NSAlert.alloc().init.side_effect = alert
     native.NSButton.buttonWithTitle_target_action_.side_effect = control
     native.NSSegmentedControl.segmentedControlWithLabels_trackingMode_target_action_.side_effect = control
     native.NSTextField.labelWithString_.side_effect = lambda text: Mock(
@@ -113,6 +132,124 @@ def confirm(ui):
     return done
 
 
+def red_close(ui):
+    ui.window.setDelegate_.assert_called_once_with(ui.target)
+    assert ui.target.windowShouldClose_(ui.window) is False
+
+
+def ask(ui):
+    red_close(ui)
+    window, done = ui.sheet.beginSheetModalForWindow_completionHandler_.call_args.args
+    assert window is ui.window
+    ui.sheet.runModal.assert_not_called()
+    return done
+
+
+def test_close_keeps_running_and_can_reopen(app, desktop, kit):
+    ui = app.window
+    done = ask(ui)
+    alert, = kit.alerts
+    assert [button.title for button in alert.buttons] == ["Keep Running", "Quit"]
+    keep, quit_button = alert.buttons
+    keep.setKeyEquivalent_.assert_called_once_with("\x1b")
+    alert.window().setDefaultButtonCell_.assert_called_once_with(keep.cell())
+    quit_button.setKeyEquivalent_.assert_not_called()
+    details = alert.setInformativeText_.call_args.args[0]
+    assert "Show Window" in details and "menu bar" in details
+    assert "proxy" in details and "interrupt" in details and "active requests" in details
+    red_close(ui)
+    assert kit.alerts == [alert]
+    alert.beginSheetModalForWindow_completionHandler_.assert_called_once()
+    ui.window.orderOut_.assert_not_called()
+    desktop.snapshot = EXTERNAL
+    pump(app.tick, lambda: app.view.state == "external")
+    done(1000)
+    ui.window.orderOut_.assert_called_once_with(None)
+    ui.window.close.assert_not_called()
+    assert ui.sheet is None and not app.busy and not app.icon.stopped
+    app.icon.click("Show Window")
+    assert ui.window.makeKeyAndOrderFront_.call_count == 2
+    again = ask(ui)
+    done(1001)  # An old completion cannot answer the new sheet.
+    assert ui.sheet is kit.alerts[-1] and not app.busy
+    again(1001)
+    pump(app.tick, lambda: app.icon.stopped)
+    assert desktop.snapshot == EXTERNAL and "stop" not in desktop.calls
+
+
+@pytest.mark.parametrize("from_menu", [False, True])
+def test_close_quits_through_worker_and_can_retry(app, desktop, monkeypatch, kit, from_menu):
+    ui = app.window
+    with monkeypatch.context() as patch:
+        patch.setattr(desktop, "close", Mock(side_effect=OSError("shutdown failed")))
+        done = ask(ui)
+        if from_menu:
+            app.icon.click("Quit Neura")
+            ui.window.endSheet_returnCode_.assert_called_once_with(kit.alerts[0].window(), 0)
+        else:
+            done(1001)
+        assert app.busy == "quit" and app.closing
+        red_close(ui)
+        assert ui.sheet is None and len(kit.alerts) == 1
+        settle(app)
+        assert "shutdown failed" in text(ui.notice) and not app.icon.stopped
+        done(1001)
+        assert not app.busy
+    ask(ui)(1001)
+    pump(app.tick, lambda: app.icon.stopped)
+    ui.window.orderOut_.assert_not_called()
+    assert desktop.calls[-2:] == ["close", "stop"] and not app.relaunch
+
+
+def test_close_and_install_cannot_answer_each_other(app, kit):
+    ui = app.window
+    ui.buttons["check"].click()
+    settle(app)
+    install = confirm(ui)
+    red_close(ui)
+    assert len(kit.alerts) == 1 and ui.sheet is kit.alerts[0]
+    install(1000)
+    done = ask(ui)
+    ui.buttons["install"].click()
+    install(1001)
+    assert len(kit.alerts) == 2 and ui.sheet is kit.alerts[1] and not app.busy
+    done(1001)
+    pump(app.tick, lambda: app.icon.stopped)
+    tray_update.install.assert_not_called()
+
+
+def test_dashboard_install_invalidates_close_sheet(app, desktop, monkeypatch):
+    ui = app.window
+    done = ask(ui)
+    alert = ui.sheet
+    proc = Mock()
+    fields = {"offer": "b" * 32, "sha": SHA, "confirm": True}
+    question = tray.tray_desktop.Question(proc, "a" * 32, time.monotonic(), "install", fields)
+    monkeypatch.setattr(desktop, "_proc", proc, raising=False)
+    monkeypatch.setattr(desktop, "take_desktop", Mock(side_effect=[question, None]), raising=False)
+    app.tick()
+    assert app.busy == "install" and ui.sheet is None
+    ui.window.endSheet_returnCode_.assert_called_once_with(alert.window(), 0)
+    red_close(ui)
+    assert ui.sheet is None
+    settle(app)  # No offer, so the worker rejects this dashboard request.
+    assert b"expired" in proc.stdin.write.call_args.args[0]
+    done(1001)
+    assert not app.busy and not app.icon.stopped
+    ui.window.orderOut_.assert_not_called()
+    tray_update.install.assert_not_called()
+
+
+def test_close_during_teardown_ignores_late_answers(app, kit):
+    ui = app.window
+    done = ask(ui)
+    app.ready.clear()
+    done(1001)
+    red_close(ui)
+    assert len(kit.alerts) == 1 and ui.sheet is None and not app.busy
+    ui.window.orderOut_.assert_not_called()
+
+
 def test_window_links_copy_and_ownership(app, desktop, kit, no_real_tabs):
     ui = app.window
     ui.window.setTitle_.assert_called_once_with("Neura")
@@ -131,7 +268,8 @@ def test_window_links_copy_and_ownership(app, desktop, kit, no_real_tabs):
     settle(app)
     assert no_real_tabs == [URL + "#verify"]
     assert desktop.calls == ["start", ("links", URL[:-3])]
-    ui.window.close()
+    ask(ui)(1000)
+    assert desktop.snapshot == RUNNING and not app.busy
     desktop.snapshot = EXTERNAL
     pump(app.tick, lambda: "externally" in text(ui.state))
     app.icon.click("Show Window")
@@ -347,6 +485,8 @@ def test_success_runs_exclusively_and_execs_only_after_cleanup(kit, monkeypatch,
         confirm(ui)(1001)
         try:
             assert started.wait(1) and "Installing" in text(ui.notice)
+            red_close(ui)
+            assert ui.sheet is None
             for button in ui.buttons.values():
                 assert not enabled(button)
                 button.click()
@@ -380,7 +520,7 @@ def test_success_runs_exclusively_and_execs_only_after_cleanup(kit, monkeypatch,
     monkeypatch.delenv("NEURA_ENTRY", raising=False)
     tray.os.execve.side_effect = execute
     assert tray.main() == int(exec_fails)
-    assert kit.NSAlert.alloc().init().runModal.call_count == int(exec_fails)
+    assert sum(alert.runModal.call_count for alert in kit.alerts) == int(exec_fails)
     desktop.alert.assert_not_called()
     assert events == ["loop ended", "unlocked", "exec"]
     assert desktop.threads == {windows[0].controller.worker}

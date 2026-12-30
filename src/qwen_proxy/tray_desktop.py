@@ -111,6 +111,8 @@ class Desktop:
         if not status["enabled"]:
             self.message = "Update checks are disabled in Settings."
         elif status["error"]:
+            if status["error"] == updates.CERTIFICATE_ERROR:
+                self.message = updates.CERTIFICATE_ERROR
             return
         elif sha and tray_update._pending and tray_update._pending.sha == sha:
             self.offer = tray_update._pending
