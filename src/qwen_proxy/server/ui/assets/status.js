@@ -41,6 +41,104 @@ function median(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function activityChart() {
+  const width = 320;
+  const height = 56;
+  const spark = sparkline({ width, height, nativeTitle: false });
+  const svg = spark.node;
+  svg.setAttribute("role", "slider");
+  svg.setAttribute("tabindex", "0");
+  svg.setAttribute("aria-valuemin", "1");
+  const stamp = el("div", { class: "act-stamp" });
+  const total = el("strong");
+  const first = el("strong");
+  const tip = el("div", { class: "act-tip num", role: "tooltip" }, stamp,
+    el("span", { text: "Total" }), total, el("span", { text: "First byte" }), first);
+  const overlay = el("div", { class: "act-overlay", hidden: true }, el("div", { class: "act-guide" }), tip);
+  const node = el("div", { class: "act-chart", hidden: true }, svg, overlay);
+  let turns = [];
+  let points = [];
+  let index = 0;
+  let pointer = null;
+
+  function dismiss() {
+    pointer = null;
+    overlay.hidden = true;
+    document.removeEventListener("keydown", escape);
+    document.removeEventListener("pointerdown", outside);
+  }
+  function escape(event) {
+    if (event.key === "Escape") dismiss();
+  }
+  function outside(event) {
+    if (!node.contains(event.target)) dismiss();
+  }
+  function show(i) {
+    if (!points.length) return;
+    index = Math.max(0, Math.min(i, points.length - 1));
+    const [x, y] = points[index];
+    const { t, totalMs, firstMs } = turns[index];
+    const when = typeof t === "string" && Number.isFinite(Date.parse(t)) ? fmtTime(t) : `Request ${index + 1} of ${points.length}`;
+    setText(stamp, when);
+    setText(total, fmtDuration(totalMs));
+    setText(first, fmtDuration(firstMs) || "n/a");
+    svg.setAttribute("aria-valuenow", index + 1);
+    svg.setAttribute("aria-valuetext", `${when}, Total ${total.textContent}, First byte ${first.textContent}`);
+    overlay.style.setProperty("--x", `${100 * x / width}%`);
+    overlay.style.setProperty("--y", `${100 * y / height}%`);
+    tip.classList.toggle("before", x > width / 2);
+    tip.classList.toggle("below", y < height / 2);
+    if (!overlay.hidden) return;
+    overlay.hidden = false;
+    document.addEventListener("keydown", escape);
+    document.addEventListener("pointerdown", outside);
+  }
+  function nearest(clientX) {
+    const box = svg.getBoundingClientRect();
+    if (!box.width || !Number.isFinite(clientX)) return index;
+    const x = (clientX - box.left) * width / box.width;
+    const step = points[1][0] - points[0][0];
+    return Math.round((x - points[0][0]) / step);
+  }
+  function pointAt(event) {
+    if (!points.length) return;
+    pointer = event.clientX;
+    const next = nearest(pointer);
+    if (next !== index || overlay.hidden) show(next);
+  }
+  svg.addEventListener("pointerenter", pointAt);
+  svg.addEventListener("pointermove", pointAt);
+  svg.addEventListener("pointerdown", pointAt);
+  svg.addEventListener("pointerleave", (event) => {
+    if (event.pointerType !== "touch") dismiss();
+  });
+  svg.addEventListener("pointercancel", dismiss);
+  svg.addEventListener("blur", dismiss);
+  svg.addEventListener("focus", () => { if (overlay.hidden) show(points.length - 1); });
+  svg.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") return dismiss();
+    const moves = { ArrowLeft: index - 1, ArrowRight: index + 1, ArrowDown: index - 1, ArrowUp: index + 1, Home: 0, End: points.length - 1 };
+    if (!(event.key in moves)) return;
+    event.preventDefault();
+    pointer = null;
+    show(moves[event.key]);
+  });
+
+  function update(rows, totals, label) {
+    turns = rows;
+    points = spark.update(totals, label);
+    node.hidden = !points.length;
+    svg.setAttribute("aria-valuemax", points.length || 1);
+    if (node.hidden) dismiss();
+    if (overlay.hidden) {
+      index = Math.max(0, points.length - 1);
+      svg.setAttribute("aria-valuenow", index + 1);
+      svg.removeAttribute("aria-valuetext");
+    } else show(pointer === null ? index : nearest(pointer));
+  }
+  return { node, update, dismiss };
+}
+
 export function createStatus(panel, { refresh, onChecks, openSettings, hero = null, usageSection = null, sections = [], restart = null, replacing }) {
   const updated = el("span", { class: "muted small num", "aria-live": "off" });
   const refreshButton = el("button", { class: "btn btn-sm", type: "button", onclick: () => refresh() }, icon("refresh", { size: 15 }), "Refresh");
@@ -59,7 +157,7 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
   }
 
   // Recent activity: the last chat requests' total time as a sparkline, with the medians beside it.
-  const spark = sparkline({ width: 320, height: 56 });
+  const chart = activityChart();
   const actFigures = {};
   const figure = (key, label) => {
     actFigures[key] = el("div", { class: "act-value num" });
@@ -68,11 +166,10 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
   const actNote = el("div", { class: "act-note", text: "Reading recent requests" });
   const actFiguresRow = el("div", { class: "act-figures", hidden: true },
     figure("total", "Median total"), figure("first", "Median first byte"), figure("errors", "Errors"));
-  const chart = el("div", { class: "act-chart", hidden: true }, spark.node);
   const activityCard = el("section", { class: "card activity", "aria-labelledby": "act-title" },
     el("div", { class: "card-head" }, el("h3", { id: "act-title", text: "Recent chat requests" }), el("span", { class: "spacer" }),
       el("a", { class: "btn-link", href: "#requests", text: "All requests" })),
-    el("div", { class: "act-body" }, actFiguresRow, chart, actNote));
+    el("div", { class: "act-body" }, actFiguresRow, chart.node, actNote));
 
   const live = createLiveCheck(replacing);
   const checks = el("ul", { class: "checks", "aria-label": "Checks" });
@@ -311,20 +408,24 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
   /** The newest requests from /ui/api/requests (newest first); only finished chat turns with a timing count. */
   function activity(list) {
     if (!list) {
+      chart.dismiss();
       setText(actNote, "Could not update recent requests.");
       return;
     }
-    const turns = list.filter((req) => req.timing && req.status).reverse();
-    const totals = turns.map((req) => Number(req.timing.total_ms) || 0);
+    const valid = (value) => Number.isFinite(value) && value >= 0;
+    const turns = list.filter((req) => req.status && valid(req.timing?.total_ms)).reverse().map(({ t, timing }) => ({
+      t, totalMs: timing.total_ms, firstMs: valid(timing.first_byte_ms) ? timing.first_byte_ms : null,
+    }));
+    const totals = turns.map((turn) => turn.totalMs);
+    const firstBytes = turns.map((turn) => turn.firstMs).filter(valid);
     const errors = list.filter((req) => req.endpoint === "/v1/chat/completions" && (req.error || req.status >= 400)).length;
     const chats = list.filter((req) => req.endpoint === "/v1/chat/completions" && req.status).length;
     actFiguresRow.hidden = !turns.length && !chats;
-    chart.hidden = turns.length < 2;
     setText(actFigures.total, turns.length ? fmtDuration(median(totals)) : "n/a");
-    setText(actFigures.first, turns.length ? fmtDuration(median(turns.map((req) => Number(req.timing.first_byte_ms) || 0))) : "n/a");
+    setText(actFigures.first, fmtDuration(median(firstBytes)) || "n/a");
     setText(actFigures.errors, chats ? `${fmtInt(errors)} of ${fmtInt(chats)}` : "n/a");
     actFigures.errors.classList.toggle("is-bad", errors > 0);
-    spark.update(totals, turns.length ? `Total time of the last ${plural(turns.length, "chat request")}, oldest on the left; the longest ${fmtDuration(Math.max(...totals))}` : "");
+    chart.update(turns, totals, turns.length ? `Total time of the last ${plural(turns.length, "chat request")}, oldest on the left; the longest ${fmtDuration(Math.max(...totals))}` : "");
     setText(actNote, turns.length > 1 ? `Last ${plural(turns.length, "turn")} · Oldest first · Peak ${fmtDuration(Math.max(...totals))}`
       : turns.length || chats ? "The chart appears after two timed requests." : "No completed chats yet. Send a message to see timing here.");
   }
@@ -337,6 +438,11 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
     });
   }
 
-  return { update, fail, activity, showCaptcha, show: live.show, hide: live.hide, checking: live.busy, hasReport: live.hasReport,
+  function hide() {
+    chart.dismiss();
+    live.hide();
+  }
+
+  return { update, fail, activity, showCaptcha, show: live.show, hide, checking: live.busy, hasReport: live.hasReport,
     serverChanged: live.serverChanged };
 }

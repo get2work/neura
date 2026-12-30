@@ -876,8 +876,50 @@ th[aria-sort] { color: var(--text); }
 .act-label { color: var(--text-muted); font-size: var(--text-xs); }
 .act-value { font-family: var(--font-display); font-size: var(--text-xl); font-weight: var(--weight-strong); letter-spacing: -0.01em; }
 .act-value.is-bad { color: var(--bad); }
-.act-chart { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.act-chart .spark { flex: 1 1 auto; width: 100%; height: 96px; padding: var(--s-2) 0; border-bottom: 1px dashed var(--border-strong); }
+.act-chart { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; border-bottom: 1px dashed var(--border-strong); }
+.act-chart .spark { flex: 1 1 auto; width: 100%; height: 95px; padding: var(--s-2) 0; cursor: crosshair; }
+/* Match the SVG content box, not its padding. The marker stays round as the line stretches. */
+.act-overlay { position: absolute; inset: var(--s-2) 0; pointer-events: none; container-type: inline-size; }
+.act-guide { position: absolute; inset: var(--y) auto 0 var(--x); width: 1px; background: var(--accent-line); }
+.act-guide::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+.act-tip {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  transform: translate(12px, calc(-1 * var(--y)));
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--s-2);
+  width: min(100%, 166px);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-2);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.act-tip.before { transform: translate(calc(-100% - 12px), calc(-1 * var(--y))); }
+.act-tip strong { color: var(--text); text-align: right; }
+.act-tip strong:first-of-type { color: var(--accent-ink); }
+.act-stamp { grid-column: 1 / -1; margin-bottom: 2px; }
+@container (max-width: 356px) {
+  .act-tip, .act-tip.before { transform: translate(calc(-1 * var(--x)), calc(-100% - 12px)); }
+  .act-tip.below { transform: translate(calc(-1 * var(--x)), 12px); }
+}
 .act-note { color: var(--text-muted); font-size: var(--text-xs); }
 
 .spark { display: block; color: var(--accent); overflow: visible; }

@@ -10,23 +10,24 @@ function node(tag, attrs = {}) {
 
 /**
  * A sparkline over a series (oldest first). `update(values, label)` redraws it; values that are not numbers are
- * skipped. The line and area use currentColor, so the CSS colours it.
+ * skipped. Returns the plotted coordinates in viewBox units for callers with their own tooltip.
  */
-export function sparkline({ width = 160, height = 36, className = "" } = {}) {
+export function sparkline({ width = 160, height = 36, className = "", nativeTitle = true } = {}) {
   const svg = node("svg", { class: `spark ${className}`.trim(), viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", role: "img" });
   const area = node("path", { class: "spark-area" });
   const line = node("path", { class: "spark-line", "vector-effect": "non-scaling-stroke" });
-  const title = node("title");
-  svg.append(title, area, line);
+  const title = nativeTitle ? node("title") : null;
+  if (title) svg.append(title);
+  svg.append(area, line);
 
   function update(values, label = "") {
     const points = values.map(Number).filter(Number.isFinite);
     svg.setAttribute("aria-label", label || "no data");
-    title.textContent = label;
+    if (title) title.textContent = label;
     if (points.length < 2) {
       line.setAttribute("d", "");
       area.setAttribute("d", "");
-      return;
+      return [];
     }
     const max = Math.max(...points) || 1;
     const pad = 2;
@@ -36,6 +37,7 @@ export function sparkline({ width = 160, height = 36, className = "" } = {}) {
     const d = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
     line.setAttribute("d", d);
     area.setAttribute("d", `${d} L${xy[xy.length - 1][0].toFixed(1)} ${height} L${xy[0][0].toFixed(1)} ${height} Z`);
+    return xy;
   }
 
   return { node: svg, update };

@@ -5,7 +5,7 @@ import { Event } from "./dom_stub.mjs";
 import { load, loadDashboard } from "./assets.mjs";
 
 const { createStatus } = await load("status.js");
-const { el } = await load("dom.js");
+const { el, fmtTime } = await load("dom.js");
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 const server = { base_url: "https://proxy.example/api/v1", version: "1.2" };
 const mcp = "http://[::1]:8264/mcp";
@@ -151,6 +151,78 @@ test("recent activity has distinct empty, error, single and multiple request sta
   assert.match(panel.querySelector(".act-figures").textContent, /1 of 2/);
 });
 
+function turn(total_ms, first_byte_ms, t) {
+  return { endpoint: "/v1/chat/completions", status: 200, timing: { total_ms, first_byte_ms }, t, project: "private" };
+}
+
+function graph(panel) {
+  const svg = panel.querySelector(".act-chart .spark");
+  const overlay = panel.querySelector(".act-overlay");
+  const tip = panel.querySelector(".act-tip");
+  svg.getBoundingClientRect = () => ({ left: 100, width: 640 });
+  overlay.style.setProperty = (name, value) => { overlay.style[name] = value; };
+  const send = (type, init) => svg.dispatchEvent(new Event(type, init));
+  return { svg, overlay, tip, send };
+}
+
+test("nearest timed turn follows the stretched chart, including a stationary pointer across polls", () => {
+  const { panel, status } = overview();
+  const t = "2026-07-08T12:34:56Z";
+  status.activity([turn(62000, 0), turn(null, 900), turn(1200, null, "private"), turn(340, 100, t)]);
+  assert.match(panel.querySelector(".act-note").textContent, /3 turns/);
+  assert.match(panel.querySelector(".act-figures").textContent, /Median total1.20 sMedian first byte50 ms/);
+  const { svg, overlay, tip, send } = graph(panel);
+  assert.equal(svg.querySelector("title"), null);
+  assert.equal(overlay.hidden, true);
+  send("pointermove", { clientX: 100 });
+  assert.equal(overlay.hidden, false);
+  assert.ok(tip.textContent.includes(fmtTime(t)));
+  assert.match(tip.textContent, /Total340 msFirst byte100 ms/);
+  assert.equal(overlay.style["--x"], "0.625%");
+  send("pointermove", { clientX: 263 });
+  assert.match(tip.textContent, /Request 2 of 3Total1.20 sFirst byten\/a/);
+  assert.equal(overlay.style["--x"], "50%");
+  send("pointermove", { clientX: 740 });
+  assert.match(tip.textContent, /Total1 min 2 sFirst byte0 ms/);
+  assert.equal(overlay.style["--x"], "99.375%");
+  assert.ok(Math.abs(parseFloat(overlay.style["--y"]) - 12) < 0.1);
+  status.activity([turn(510, 80), turn(1000, 30)]);
+  assert.match(tip.textContent, /Total510 msFirst byte80 ms/);
+  assert.doesNotMatch(panel.querySelector(".act-chart").textContent, /private/);
+  document.dispatchEvent(new Event("keydown", { key: "Escape" }));
+  assert.equal(overlay.hidden, true);
+  send("pointermove", { clientX: 110 });
+  send("pointerleave");
+  assert.equal(overlay.hidden, true);
+});
+
+test("keyboard and touch inspect the chart and dismiss without leaving a stale selection", () => {
+  const { panel, status } = overview();
+  status.activity([turn(2000), turn(0)]);
+  const { svg, overlay, tip, send } = graph(panel);
+  assert.equal(svg.tabIndex, 0);
+  send("focus");
+  assert.equal(overlay.hidden, false);
+  assert.match(tip.textContent, /Total2.00 s/);
+  assert.equal(send("keydown", { key: "ArrowLeft" }), false);
+  assert.match(svg.getAttribute("aria-valuetext"), /Total 0 ms/);
+  send("keydown", { key: "ArrowRight" });
+  assert.match(tip.textContent, /Total2.00 s/);
+  send("blur");
+  assert.equal(overlay.hidden, true);
+  send("pointerdown", { clientX: 110, pointerType: "touch" });
+  send("pointerleave", { pointerType: "touch" });
+  assert.equal(overlay.hidden, false);
+  assert.match(tip.textContent, /Total0 msFirst byten\/a/);
+  document.dispatchEvent(new Event("pointerdown"));
+  assert.equal(overlay.hidden, true);
+  send("focus");
+  status.activity([turn(50), turn(-1), turn(Infinity)]);
+  assert.equal(overlay.hidden, true);
+  assert.equal(panel.querySelector(".act-chart").hidden, true);
+  assert.equal(svg.getAttribute("aria-valuetext"), null);
+});
+
 test("Off leads to the setup in Settings, without a command, and a poll leaves the button alone", () => {
   const panel = el("section");
   const opened = [];
@@ -179,13 +251,16 @@ test("page heartbeat feeds both tabs; Settings opens at the locked mode of an ol
   ] }];
   const responses = {
     session: { token: "stub" }, status: { server, health: { mlx, mcp_url: mcp, tool_calls: 36 } }, usage: { updated_at: new Date().toISOString() },
-    settings: { groups }, mcp: { servers: [] },
+    settings: { groups }, mcp: { servers: [] }, "requests?limit=60": { requests: [turn(800, 130), turn(400, 50)] },
   };
   const calls = await loadDashboard(t, responses);
   const $ = (id) => document.getElementById(id);
   assert.equal(calls.filter(([, path]) => path === "/ui/api/status").length, 1);
   assert.equal($("panel-status").querySelector(".panel-sub").textContent, "Centralized Intelligence Network");
   assert.match($("panel-status").querySelector(".assistance").textContent, /Tool calls returned36/);
+  const chart = graph($("panel-status"));
+  chart.send("pointermove", { clientX: 700 });
+  assert.match(chart.tip.textContent, /Total800 msFirst byte130 ms/);
   const incoming = $("panel-mcp").querySelector(".mcp-incoming");
   assert.ok(incoming.textContent.includes(mcp));
   assert.match(incoming.textContent, /ask_qwen/);
@@ -202,6 +277,7 @@ test("page heartbeat feeds both tabs; Settings opens at the locked mode of an ol
   window.dispatchEvent(new Event("hashchange"));
   await idle();
   assert.equal(settings.hidden, false);
+  assert.equal(chart.overlay.hidden, true);
   assert.equal(search.value, "");
   assert.match(document.activeElement.textContent, /^Local assistance/);
   const locked = settings.querySelector(".setting");
@@ -221,5 +297,13 @@ test("page heartbeat feeds both tabs; Settings opens at the locked mode of an ol
   assert.equal(incoming.querySelector(".copy-btn"), null);
   assert.match(incoming.textContent, /loopback/);
   assert.match($("panel-mcp").textContent, /No downstream servers configured/);
+  responses["requests?limit=200"] = responses["requests?limit=60"];
+  location.hash = "#requests";
+  window.dispatchEvent(new Event("hashchange"));
+  await idle();
+  const summary = $("panel-requests").querySelector(".spark-inline");
+  assert.equal(summary.getAttribute("role"), "img");
+  assert.equal(summary.tabIndex, -1);
+  assert.match(summary.querySelector("title").textContent, /2 shown requests/);
   assert.deepEqual(calls.filter(([method]) => method !== "GET"), []);
 });
