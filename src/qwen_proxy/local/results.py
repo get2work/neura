@@ -1,0 +1,120 @@
+"""Bounded local measurements. Keep settings and numbers, never prompts or worker paths."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import asdict
+
+from ..providers.errors import ProviderError
+from ..settings import config_dir
+from ..settings_store import _write_atomic
+from .config import Config
+
+_LIMIT = 64
+_WORKLOAD = 1
+_OBJECTIVES = {
+    "generation": "generation_tps", "prompt": "prompt_tps", "throughput": "throughput_tps",
+    "context": "verified_context", "sustained": "sustained_tps", "power": "tokens_per_watt",
+    "quality": "weight_bits", "model": "weights_gb",
+}
+_TUNABLE = ("engine", "accelerator", "gpu_layers", "context", "concurrency")
+
+
+def _digest(data: dict) -> str:
+    raw = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def hardware_key(machine: dict) -> str:
+    # Free space, memory usage and other active workloads change between probes.
+    keys = ("platform", "os_version", "arch", "cpu", "ram_gb", "gpu", "gpu_vendor", "vram_gb", "unified",
+            "cuda_compute_capability", "driver", "driver_version", "gpu_driver", "drivers")
+    identity = {name: machine.get(name) for name in keys}
+    identity["devices"] = [{k: v for k, v in gpu.items() if k not in ("vram_available_gb", "gpu_budget_gb")}
+                           for gpu in machine.get("gpu_devices", [])]
+    return _digest(identity)
+
+
+def _runtime(config: Config) -> dict:
+    ignored = ("url", "alias", "autostart", "auto_update", "download_timeout", "install_timeout", "upgrade_timeout")
+    return {key: value for key, value in asdict(config).items() if key not in ignored}
+
+
+def identity(config: Config, machine: dict, engine: str, worker) -> dict:
+    return {"hardware": hardware_key(machine), "engine": engine, "version": worker.version,
+            "repo": config.resolve(engine), "revision": worker.revision,
+            "quant": config.llama_quant if engine == "llama" else ""}
+
+
+def _base(config: Config, accelerator: str) -> str:
+    return _digest({"settings": _runtime(config), "accelerator": accelerator})
+
+
+def score(row: dict) -> float | None:
+    if not row["validated"] or row.get("stale"):
+        return None
+    value = row["metrics"].get(_OBJECTIVES[row["objective"]])
+    if type(value) in (int, float) and 0 < value < 1e15:
+        return value
+    return None
+
+
+def record(current: dict, original: Config, accelerator: str, config: Config, objective: str,
+           extended: bool, metrics: dict, validated: bool) -> dict:
+    row = {**current, "objective": objective, "extended": extended, "workload": _WORKLOAD,
+           "base": _base(original, accelerator), "accelerator": config.accelerator,
+           "context": config.context, "settings": _runtime(config)}
+    row.update(key=_digest(row), at=int(time.time()), metrics=metrics, validated=validated)
+    return dict(row, id=_digest(row))
+
+
+def candidate(row: dict, config: Config, accelerator: str, current: dict) -> Config | None:
+    if row["workload"] != _WORKLOAD or not current or any(row[k] != value for k, value in current.items()):
+        return None
+    try:
+        trial = config.updated({key: row["settings"][key] for key in _TUNABLE})
+    except (ProviderError, TypeError, KeyError):
+        return None
+    if (_runtime(trial) != row["settings"] or trial.engine != current["engine"]
+            or trial.accelerator != row["accelerator"] or trial.context != row["context"]):
+        return None
+    if row["base"] == _base(config, accelerator) or (trial == config and accelerator == trial.accelerator):
+        return trial
+    return None
+
+
+def _path():
+    return config_dir() / "local_benchmarks.json"
+
+
+def load() -> list[dict]:
+    try:
+        with _path().open("rb") as handle:
+            raw = handle.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            return []
+        rows = json.loads(raw)
+        if not isinstance(rows, list):
+            return []
+        saved = []
+        for row in rows[:_LIMIT]:
+            if not isinstance(row, dict):
+                continue
+            digest = row.pop("id", None)
+            if (digest == _digest(row) and row.get("objective") in _OBJECTIVES
+                    and type(row.get("validated")) is bool and isinstance(row.get("metrics"), dict)
+                    and row.keys() == {"key", "base", "workload", "objective", "extended", "at", "hardware",
+                                       "engine", "accelerator", "settings", "context", "version", "quant", "repo",
+                                       "revision", "metrics", "validated"}):
+                saved.append(dict(row, id=digest))
+        return saved
+    except (OSError, ValueError, TypeError, RecursionError):
+        return []
+
+
+def save(rows: list[dict], row: dict) -> list[dict]:
+    latest = [row, *(r for r in rows if r["key"] != row["key"])][:_LIMIT]
+    _write_atomic(_path(), json.dumps(latest, allow_nan=False) + "\n")
+    return latest

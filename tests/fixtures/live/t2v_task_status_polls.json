@@ -1,0 +1,149 @@
+{
+ "source": "Synthetic flat task-status responses, including watermark processing after generation and a final video URL.",
+ "task_id": "zds_00000000000000000000000000000054",
+ "polls": [
+  {
+   "t": "02:40:00",
+   "answer": {
+    "chat_type": "t2v",
+    "task_status": "running",
+    "message": "",
+    "remaining_time": "15000",
+    "content": "",
+    "quota": {
+     "consume_amount": 30,
+     "entitlement": {
+      "deducted": true,
+      "record_id": "900000000000000050",
+      "transaction_id": "00000000-0000-4000-8000-000000000056",
+      "code": "video_generation",
+      "biz_code": "create",
+      "create_credits": 30,
+      "country_code": "ZZ",
+      "via": "credits",
+      "chat_id": "00000000-0000-4000-8000-000000000051",
+      "message_id": "00000000-0000-4000-8000-000000000053",
+      "degraded": false,
+      "recovery_transaction_id": "00000000-0000-4000-8000-000000000056"
+     },
+     "state": "deducted"
+    },
+    "tool_result": {
+     "record_id": "zds_00000000000000000000000000000054",
+     "status": "processing"
+    },
+    "display_list": [],
+    "sub_chat_type": "t2v"
+   }
+  },
+  {
+   "t": "02:40:05",
+   "answer": {
+    "chat_type": "t2v",
+    "task_status": "running",
+    "message": "",
+    "remaining_time": "10000",
+    "content": "",
+    "quota": {
+     "consume_amount": 30,
+     "entitlement": {
+      "deducted": true,
+      "record_id": "900000000000000050",
+      "transaction_id": "00000000-0000-4000-8000-000000000056",
+      "code": "video_generation",
+      "biz_code": "create",
+      "create_credits": 30,
+      "country_code": "ZZ",
+      "via": "credits",
+      "chat_id": "00000000-0000-4000-8000-000000000051",
+      "message_id": "00000000-0000-4000-8000-000000000053",
+      "degraded": false,
+      "recovery_transaction_id": "00000000-0000-4000-8000-000000000056"
+     },
+     "state": "deducted"
+    },
+    "tool_result": {
+     "record_id": "zds_00000000000000000000000000000054",
+     "status": "processing"
+    },
+    "display_list": [],
+    "sub_chat_type": "t2v"
+   }
+  },
+  {
+   "t": "02:40:10",
+   "answer": {
+    "chat_type": "t2v",
+    "task_status": "running",
+    "message": "The frames are complete. Please wait while the watermark is applied.",
+    "remaining_time": "",
+    "content": "",
+    "quota": {
+     "consume_amount": 30,
+     "entitlement": {
+      "deducted": true,
+      "record_id": "900000000000000050",
+      "transaction_id": "00000000-0000-4000-8000-000000000056",
+      "code": "video_generation",
+      "biz_code": "create",
+      "create_credits": 30,
+      "country_code": "ZZ",
+      "via": "credits",
+      "chat_id": "00000000-0000-4000-8000-000000000051",
+      "message_id": "00000000-0000-4000-8000-000000000053",
+      "degraded": false,
+      "recovery_transaction_id": "00000000-0000-4000-8000-000000000056"
+     },
+     "state": "deducted"
+    },
+    "tool_result": {},
+    "display_list": [],
+    "sub_chat_type": "t2v",
+    "generation_status": "success",
+    "media_status": "processing",
+    "error_code": "watermark_processing",
+    "retryable": true,
+    "retry_after": 4
+   }
+  },
+  {
+   "t": "02:40:15",
+   "answer": {
+    "chat_type": "t2v",
+    "task_status": "success",
+    "message": "",
+    "remaining_time": "",
+    "content": "https://cdn.example.test/output/00000000-0000-4000-8000-000000000001/t2v/00000000-0000-4000-8000-000000000053/zds_00000000000000000000000000000054.mp4?key=[JWT-REDACTED]",
+    "quota": {
+     "consume_amount": 30,
+     "entitlement": {
+      "deducted": true,
+      "record_id": "900000000000000050",
+      "transaction_id": "00000000-0000-4000-8000-000000000056",
+      "code": "video_generation",
+      "biz_code": "create",
+      "create_credits": 30,
+      "country_code": "ZZ",
+      "via": "credits",
+      "chat_id": "00000000-0000-4000-8000-000000000051",
+      "message_id": "00000000-0000-4000-8000-000000000053",
+      "degraded": false,
+      "recovery_transaction_id": "00000000-0000-4000-8000-000000000056"
+     },
+     "state": "settled"
+    },
+    "tool_result": {
+     "record_id": "zds_00000000000000000000000000000054",
+     "status": "finish",
+     "resource_infos": [
+      {
+       "type": "generate_video",
+       "video": "https://cdn.example.test/output/00000000-0000-4000-8000-000000000001/t2v/00000000-0000-4000-8000-000000000053/zds_00000000000000000000000000000054.mp4?key=[JWT-REDACTED]"
+      }
+     ]
+    },
+    "_cut": "Synthetic response ends at tool_result.resource_infos[0].video; no additional metadata."
+   }
+  }
+ ]
+}

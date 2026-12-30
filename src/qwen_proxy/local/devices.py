@@ -1,0 +1,344 @@
+"""Optional private peers. No discovery, redirects, implicit devices or fallback.
+
+~/.qwen-proxy/local-devices.json: {"devices": [{"id": "studio", "name": "Studio",
+"endpoint": "https://10.0.0.2:8443", "sha256": "<64 hex digits of the leaf certificate>",
+"token_env": "QWEN_PROXY_LOCAL_DEVICE_STUDIO", "allow_management": true,
+"allow_inference": true, "allow_automatic": false}]}. Generate a separate secrets.token_hex(32)
+per destination. Only the administrator provisions the file, environment and private VPN.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import time
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import astuple, dataclass, field, fields
+from typing import Any
+
+import aiohttp
+from fastapi import Response
+from fastapi.responses import JSONResponse
+
+from ..providers.errors import ProviderError
+from ..settings import config_dir
+from ..tools import _DIRECT_DECODER
+from . import transport
+from .adapter import _Stream
+from .config import Config
+from .stream import events
+
+PEER_PATH = "/ui/local-peer"
+PEER_HEADER = "X-QP-Local-Peer"
+_PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+_SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+_FLAGS = ("allow_inference", "allow_management", "allow_automatic")
+_SETTINGS = {f.name for f in fields(Config)} - {"url"}
+_ACTIONS = {
+    "/local": {"settings", "confirm"}, "/local/plan": {"settings"},
+    "/local/fallback": {"confirm", "engine", "accelerator", "repo", "offer"},
+    "/local/detect": set(), "/local/stop": set(),
+    "/local/benchmark": {"confirm", "objective", "extended"},
+    "/local/benchmark/cancel": set(), "/local/benchmark/apply": {"confirm", "id"},
+    **{"/local/" + name: {"confirm"} for name in ("start", "update", "restart", "restore", "download")},
+}
+_COMPLETION = {"model", "provider", "messages", "prompt", "stream", "stream_options", "n", "temperature",
+               "top_p", "presence_penalty", "frequency_penalty", "stop", "max_tokens", "max_completion_tokens",
+               "tools", "tool_choice", "parallel_tool_calls", "response_format"}
+
+
+@dataclass(frozen=True)
+class _Device:
+    id: str
+    name: str
+    endpoint: str
+    pin: bytes
+    token_env: str
+    token: str = field(repr=False)
+    allow_inference: bool = False
+    allow_management: bool = False
+    allow_automatic: bool = False
+
+    def binding(self) -> bytes:
+        return hashlib.sha256(repr(astuple(self)).encode()).digest()
+
+
+class _Status(dict):
+    # Selection is in-process only. This binding never becomes a dashboard field.
+    __slots__ = ("binding",)
+
+    def __init__(self, device: _Device, **values) -> None:
+        super().__init__(**values)
+        self.binding = device.binding()
+
+
+def valid_token(value: str) -> bool:
+    # Random generation is a provisioning requirement. Reject short values and common placeholders.
+    return bool(re.fullmatch(r"(?:[a-f0-9]{2}){32,64}", value) and len(set(bytes.fromhex(value))) >= 20)
+
+
+def _device(row: dict) -> _Device:
+    if not isinstance(row, dict) or row.keys() - {"id", "name", "endpoint", "sha256", "token_env", *_FLAGS}:
+        raise ValueError
+    key, name = row["id"], row["name"]
+    if (not re.fullmatch(_SLUG, key) or len(key) > 64 or key in ("local", "auto", "self", "here")
+            or not isinstance(name, str) or not 1 <= len(name) <= 80 or name.strip() != name or not name.isprintable()):
+        raise ValueError
+    match = re.fullmatch(r"https://([0-9.]+):([1-9][0-9]{0,4})", row["endpoint"])
+    if not match or int(match[2]) > 65535 or not any(ipaddress.IPv4Address(match[1]) in net for net in _PRIVATE):
+        raise ValueError
+    if (not re.fullmatch(r"[0-9a-fA-F]{64}", row["sha256"])
+            or not re.fullmatch(r"QWEN_PROXY_LOCAL_DEVICE_[A-Z0-9_]{1,64}", row["token_env"])):
+        raise ValueError
+    token = os.environ.get(row["token_env"], "")
+    if not valid_token(token) or token == os.environ.get("QWEN_PROXY_LOCAL_PEER_TOKEN"):
+        raise ValueError
+    flags = {key: row.get(key, False) for key in _FLAGS}
+    if any(type(flag) is not bool for flag in flags.values()):
+        raise ValueError
+    return _Device(key, name, row["endpoint"], bytes.fromhex(row["sha256"]), row["token_env"], token, **flags)
+
+
+def _roster() -> list[_Device]:
+    try:
+        data = _DIRECT_DECODER.decode((config_dir() / "local-devices.json").read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.keys() != {"devices"}:
+            raise ValueError
+        if not isinstance(data["devices"], list) or len(data["devices"]) > 32:
+            raise ValueError
+        devices = [_device(row) for row in data["devices"]]
+        for attr in ("id", "endpoint", "token"):
+            if len({getattr(device, attr) for device in devices}) != len(devices):
+                raise ValueError
+        if any(secret.token in row.name or secret.token in row.id for secret in devices for row in devices):
+            raise ValueError
+        return devices
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise ProviderError("local_devices", "Check local-devices.json and the device environment.", 503) from None
+
+
+def _select(device_id: str) -> _Device:
+    for device in _roster():
+        if device.id == device_id:
+            return device
+    raise ProviderError("local_device", "Unknown local device.", 404)
+
+
+def forbidden() -> ProviderError:
+    return ProviderError("forbidden", "This device operation is not permitted.", 403)
+
+
+def check_control(action: dict, *, management: bool) -> None:
+    if action.keys() != {"method", "path", "body"} or not isinstance(action["body"], dict):
+        raise forbidden()
+    path, body = action["path"], action["body"]
+    if action["method"] == "GET" and path == "/local" and not body:
+        return
+    if (not management or action["method"] != "POST" or not isinstance(path, str)
+            or path not in _ACTIONS or body.keys() - _ACTIONS[path]):
+        raise forbidden()
+    if path in ("/local", "/local/plan"):
+        settings = body.get("settings")
+        if (not isinstance(settings, dict) or settings.keys() - _SETTINGS
+                or settings.get("mode") not in ("managed", "off")):
+            raise forbidden()
+
+
+def check_completion(body: dict) -> None:
+    model = body.get("model") if isinstance(body, dict) else None
+    if (not isinstance(model, str) or len(model) > 70 or not re.fullmatch(r"local/[a-z0-9]+(?:[-.][a-z0-9]+)*", model)
+            or body.keys() - _COMPLETION or body.get("provider", "local") != "local"
+            or ("prompt" in body) == ("messages" in body) or type(body.get("stream", False)) is not bool):
+        raise forbidden()
+
+
+def _failed(status: int = 502) -> ProviderError:
+    status = status if status in (400, 403, 404, 409, 413, 422, 429, 503, 504) else 502
+    return ProviderError("local_peer", "The device did not complete this request.", status, uncertain=True)
+
+
+@asynccontextmanager
+async def _request(device: _Device, payload: dict, *, timeout: int, stream: bool = False) -> AsyncIterator:
+    accept = "text/event-stream" if stream else "application/json"
+    headers = {PEER_HEADER: device.token, "Accept": accept, "Accept-Encoding": "identity",
+               "Content-Type": "application/json"}
+    try:
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+        if len(data) > transport._MAX_REQUEST:
+            raise _failed(413)
+        limits = aiohttp.ClientTimeout(total=timeout, connect=5)
+        async with aiohttp.ClientSession(timeout=limits, trust_env=False, auto_decompress=False,
+                                         cookie_jar=aiohttp.DummyCookieJar()) as http:
+            async with http.post(device.endpoint + PEER_PATH, data=data, headers=headers,
+                                 ssl=aiohttp.Fingerprint(device.pin), allow_redirects=False) as response:
+                if response.status != 200:
+                    raise _failed(response.status)
+                if response.content_type != accept or response.headers.get("Content-Encoding", "identity") != "identity":
+                    raise ValueError
+                yield response
+    except asyncio.TimeoutError:
+        raise _failed(504) from None
+    except (aiohttp.ClientError, OSError, ValueError, TypeError, RecursionError):
+        raise _failed() from None
+
+
+def snapshot(data: dict) -> dict:
+    # Only dashboard model data. Never relay raw worker events, diagnostics or connection details.
+    allowed = {"settings", "presets", "hardware", "plan", "verified", "error_code", "accelerator", "fallback",
+               "state", "engine", "model_id", "version", "active", "samples", "benchmark", "queued", "inventory",
+               "telemetry", "profiles", "can_restore", "effective", "requested", "revision"}
+    redacted = {"api_key", "key", "secret", "token", "token_env", "logs", "log", "events", "error", "message",
+                "url", "endpoint", "path", "headers", "authorization", "stderr", "stdout", "raw", "prompt_text"}
+
+    def clean(item: Any) -> Any:
+        if isinstance(item, dict):
+            return {k: clean(v) for k, v in item.items() if k.lower() not in redacted}
+        if isinstance(item, list):
+            return [clean(v) for v in item]
+        return item
+
+    value = clean({k: v for k, v in data.items() if k in allowed})
+    if isinstance(value.get("settings"), dict):
+        value["settings"] = {k: v for k, v in value["settings"].items() if k in _SETTINGS}
+    return value
+
+
+async def _control(device: _Device, action: dict) -> tuple[dict, dict]:
+    check_control(action, management=device.allow_management)
+    async with _request(device, action, timeout=20 if action["method"] == "GET" else 120) as response:
+        data = await transport._json(response, transport._MAX_BODY, device.token)
+        if not isinstance(data.get("hardware"), dict) or action["path"] != "/local/plan" and not data.get("state"):
+            raise ValueError
+        scopes = response.headers.get("X-QP-Local-Allow", "").split(",")
+        flags = {key: getattr(device, key) and key.removeprefix("allow_") in scopes for key in _FLAGS}
+        result = snapshot(data)
+        if not flags["allow_management"]:
+            result.pop("fallback", None)
+        return result, flags
+
+
+async def manage(device_id: str, action: dict) -> dict:
+    device = _select(device_id)
+    if not device.allow_management:
+        raise forbidden()
+    result, _ = await _control(device, action)
+    return result
+
+
+async def _status(device: _Device) -> dict:
+    row = {"id": device.id, "name": device.name, "address": device.endpoint,
+           **{key: getattr(device, key) for key in _FLAGS}}
+    start = time.monotonic()
+    try:
+        result, flags = await _control(device, {"method": "GET", "path": "/local", "body": {}})
+    except ProviderError:
+        return dict(row, online=False, latency_ms=None, snapshot=None, error="Device unavailable.")
+    row.update(flags)
+    return _Status(device, **row, online=True, latency_ms=round((time.monotonic() - start) * 1000),
+                   snapshot=result, error="")
+
+
+async def overview() -> list[dict]:
+    return list(await asyncio.gather(*(_status(device) for device in _roster())))
+
+
+def _answer(data: dict, model: str, *, stream: bool) -> bool:
+    if (data.get("model") != model or data.keys() - {"id", "model", "created", "object", "choices", "usage"}
+            or not isinstance(data.get("choices"), list) or len(data["choices"]) != 1):
+        raise ValueError
+    choice = data["choices"][0]
+    if not isinstance(choice, dict) or choice.keys() - {"index", "finish_reason", "delta", "message", "text", "logprobs"}:
+        raise ValueError
+    reason = choice.get("finish_reason")
+    if reason not in ("length", "stop", "tool_calls", None) or not stream and not reason:
+        raise ValueError
+    if "text" in choice:
+        if not isinstance(choice["text"], str) or "message" in choice or "delta" in choice:
+            raise ValueError
+    else:
+        part = choice.get("delta" if stream else "message")
+        if (not isinstance(part, dict) or ("message" if stream else "delta") in choice
+                or part.keys() - {"role", "content", "reasoning_content", "tool_calls"}):
+            raise ValueError
+    return reason is not None
+
+
+async def _frames(response, device: _Device, model: str) -> AsyncIterator[str]:
+    finished = False
+    try:
+        async for raw in events(response.content):
+            if raw == b"[DONE]" and finished:
+                break
+            data = transport._decode(raw, device.token)
+            if finished:
+                if data.get("choices") != [] or data.get("model") != model or not isinstance(data.get("usage"), dict):
+                    raise ValueError
+                data = {k: data[k] for k in ("id", "object", "created", "model", "usage", "choices") if k in data}
+            else:
+                finished = _answer(data, model, stream=True)
+            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+        else:
+            raise ValueError
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, TypeError, RecursionError):
+        yield 'data: {"error":{"code":"local_peer","type":"server_error","message":"Device stream interrupted."}}\n\n'
+    yield "data: [DONE]\n\n"
+
+
+class _PeerStream(_Stream):
+    # The connection is already open, even if the client leaves before the first frame.
+    stack: AsyncExitStack
+
+    async def __call__(self, scope, receive, send) -> None:
+        async with self.stack:
+            await super().__call__(scope, receive, send)
+
+
+def _identity(data: dict) -> dict:
+    keys = ("model_id", "settings", "engine", "accelerator", "version", "revision", "effective", "requested")
+    if any(key not in data for key in keys):
+        raise _failed(409)
+    return {key: data[key] for key in keys}
+
+
+async def infer(device_id: str, body: dict, *, automatic: bool = False, expected: dict | None = None) -> Response:
+    check_completion(body)
+    device = _select(device_id)
+    if not device.allow_inference or type(automatic) is not bool or automatic and not device.allow_automatic:
+        raise forbidden()
+    if expected is not None and (not isinstance(expected, _Status) or expected.binding != device.binding()
+                                 or expected.get("id") != device.id or expected.get("address") != device.endpoint
+                                 or expected.get("allow_inference") is not True
+                                 or automatic and expected.get("allow_automatic") is not True):
+        raise forbidden()
+    # Recheck the destination without sending the prompt. Recheck the roster after that await.
+    current = await _status(device)
+    if not current["online"]:
+        raise _failed(503)
+    if not current["allow_inference"] or automatic and not current["allow_automatic"] or _select(device_id) != device:
+        raise forbidden()
+    data = current["snapshot"]
+    identity = _identity(data)
+    if (data.get("model_id") != body["model"] or data.get("verified") is not True or data.get("state") != "ready"
+            or not isinstance(data.get("settings"), dict) or data["settings"].get("mode") != "managed"
+            or not isinstance(data.get("revision"), str) or not re.fullmatch("[a-f0-9]{40}", data["revision"])
+            or expected is not None and identity != _identity(expected["snapshot"])):
+        raise _failed(409)
+    payload = {"inference": body, "automatic": automatic, "expected": identity}
+    stream = body.get("stream", False)
+    async with AsyncExitStack() as stack:
+        remote = await stack.enter_async_context(_request(device, payload, timeout=86400, stream=stream))
+        if not stream:
+            result = await transport._json(remote, transport._MAX_BODY, device.token)
+            _answer(result, body["model"], stream=False)
+            return JSONResponse(result)
+        result = _PeerStream(_frames(remote, device, body["model"]), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        result.stack = stack.pop_all()
+        return result

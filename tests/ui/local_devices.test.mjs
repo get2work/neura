@@ -1,0 +1,290 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Event } from "./dom_stub.mjs";
+import { load } from "./assets.mjs";
+
+const { createLocalDevices } = await load("local_devices.js");
+const { get, post } = await load("api.js");
+const idle = () => new Promise((resolve) => setImmediate(resolve));
+const control = (id) => document.getElementById(`local-device-${id}`);
+const model = "local/muse-glimmer-1.5-30b";
+const snapshot = () => ({
+  settings: { mode: "managed", context: 8192 }, state: "ready", verified: true, model_id: model,
+  hardware: { platform: "Linux", cpu: "Zen", gpu: "Discrete", ram_gb: 64, vram_gb: 24, disk_free_gb: 208, installed_engines: { llama: "b7000" } },
+  telemetry: { power_w: 130, temperature_c: 71, ram_available_gb: 19 }, inventory: [{ repo: "owner/model", quant: "Q4", complete: false }],
+  active: 1, queued: 2, samples: [{ model, ok: true, duration_ms: 2000, first_ms: 120, completion: 42 }],
+});
+const remote = (id = "lab", props = {}) => ({ id, name: `Desk ${id}`, address: "https://10.0.0.3:8000", online: true,
+  allow_inference: true, allow_management: true, allow_automatic: true, latency_ms: 17, snapshot: snapshot(), ...props });
+
+function choose(id, value) {
+  const item = control(id);
+  item.value = value;
+  item.dispatchEvent(new Event(id === "prompt" ? "input" : "change"));
+}
+
+async function answer(text) {
+  document.querySelector("dialog").querySelectorAll("button").find((btn) => btn.textContent === text).click();
+  await idle();
+}
+
+async function setup(t, devices = [remote()], selected = null) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const data = { devices, here: snapshot(), reloads: 0, refreshed: 0, calls: [], chats: [], storage: new Map() };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  if (selected) data.storage.set("qwen-proxy.local-device", selected);
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+    getItem: (key) => data.storage.get(key) ?? null, setItem: (key, value) => data.storage.set(key, value), removeItem: (key) => data.storage.delete(key),
+  } });
+  globalThis.location = { host: "localhost:8000", reload() { data.reloads++; } };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/v1/chat/completions") {
+      data.chats.push(init);
+      return data.reply ?? Response.json({ model, choices: [{ message: { content: "<b>reply</b>" } }] });
+    }
+    if (url === "/ui/api/session") return Response.json({ token: "dashboard-token" });
+    data.calls.push([init.method, url, init.body && JSON.parse(init.body)]);
+    if (url === "/ui/api/local/devices") return data.failed ? Response.json({}, { status: 503 }) : Response.json({ devices: data.devices });
+    if (url === "/ui/api/local/device") return data.action ?? Response.json(data.devices[0].snapshot);
+    return Response.json(data.here);
+  });
+  const ui = createLocalDevices({ get, post, refresh() { data.refreshed++; }, dirty: () => data.dirty });
+  document.body.append(ui.node);
+  t.after(() => {
+    ui.stop();
+    ui.node.remove();
+    document.querySelector("dialog")?.close();
+    delete globalThis.location;
+    if (original) Object.defineProperty(globalThis, "sessionStorage", original);
+    else delete globalThis.sessionStorage;
+  });
+  assert.deepEqual(data.calls, []);
+  ui.start();
+  if (!selected) ui.update(data.here);
+  await idle();
+  return Object.assign(data, ui);
+}
+
+test("empty or absent roster stays quiet, local calls and options are unchanged, hiding stops discovery", async (t) => {
+  const ui = await setup(t, []);
+  assert.ok(ui.node.hidden);
+  assert.equal(ui.get, get);
+  assert.equal(ui.post, post);
+  assert.deepEqual(ui.calls, [["GET", "/ui/api/local/devices", undefined]]);
+  ui.failed = true;
+  ui.stop();
+  t.mock.timers.tick(90000);
+  await idle();
+  assert.equal(ui.calls.length, 1);
+  ui.start();
+  await idle();
+  assert.equal(ui.calls.length, 2);
+  assert.ok(ui.node.hidden);
+  assert.deepEqual(ui.chats, []);
+});
+
+test("side by side host status, shared memory, metrics and permissions survive refresh", async (t) => {
+  const ui = await setup(t, [remote(), remote("den", { online: false, snapshot: null, error: "Unreachable", allow_management: false })]);
+  assert.equal(ui.node.hidden, false);
+  ui.here.hardware.unified = true;
+  ui.update(ui.here);
+  const [here, lab, den] = ui.node.querySelectorAll("article");
+  assert.match(here.textContent, /localhost:8000.*Unified RAM64 GiB/);
+  assert.doesNotMatch(here.textContent, /VRAM/);
+  assert.match(lab.textContent, /Desk labOnline.*10\.0\.0\.3:8000.*17 ms.*Ready.*Verified.*Linux.*Zen.*Discrete.*19 GiB free.*VRAM24 GiB.*208 GiB free/);
+  assert.match(lab.textContent, /llama b7000.*owner\/model.*Q4.*partial.*1 active.*2 queued.*21 tok\/s.*120 ms.*71 °C.*130 W/);
+  assert.match(den.textContent, /Offline.*Unreachable/);
+  assert.ok(control("picker").options.at(-1).disabled);
+  const details = lab.querySelector("details");
+  details.open = true;
+  details.querySelector("summary").focus();
+  ui.devices[0].snapshot.telemetry.temperature_c = 0;
+  t.mock.timers.tick(15000);
+  await idle();
+  assert.equal(lab.querySelector("details"), details);
+  assert.ok(details.open);
+  assert.equal(document.activeElement, details.querySelector("summary"));
+  assert.match(lab.textContent, /Temperature0 °C/);
+});
+
+test("switch requires confirmation, stores just the target in this tab and does not retarget existing drafts", async (t) => {
+  const ui = await setup(t);
+  ui.dirty = true;
+  choose("picker", "lab");
+  assert.match(document.querySelector("dialog").textContent, /unsaved changes.*Desk lab/);
+  await answer("Cancel");
+  assert.equal(control("picker").value, "here");
+  assert.equal(ui.reloads, 0);
+  choose("picker", "lab");
+  await answer("Switch and reload");
+  assert.equal(ui.reloads, 1);
+  assert.deepEqual([...ui.storage.values()], ["lab"]);
+  assert.equal(control("picker").value, "here");
+  assert.equal(ui.calls.length, 1);
+});
+
+test("a remote target wraps reads, plans and writes; action failure never submits to this proxy", async (t) => {
+  const ui = await setup(t, [remote()], "lab");
+  assert.match(ui.node.textContent, /Target: Desk lab/);
+  assert.deepEqual(ui.calls.map(([, url]) => url), ["/ui/api/local/devices", "/ui/api/local"]);
+  const result = await ui.get("/local");
+  result.hardware.cpu = "Lab CPU";
+  ui.update(result);
+  assert.match(ui.node.querySelector('[data-device="lab"]').textContent, /Lab CPU/);
+  assert.doesNotMatch(ui.node.querySelector('[data-device="here"]').textContent, /Lab CPU/);
+  const settings = { mode: "managed", url: "http://localhost:1000" };
+  await ui.post("/local/plan", { settings });
+  assert.equal(settings.url, "http://localhost:1000");
+  await assert.rejects(ui.post("/local", { settings: { mode: "external" } }), /managed/);
+  await ui.post("/local/start", { confirm: true }, { shouldSend: () => false });
+  ui.action = Response.json({}, { status: 503 });
+  await assert.rejects(ui.post("/local/stop", {}), /503/);
+  await assert.rejects(ui.post("/local/check", { url: "localhost" }), /managed/);
+  await assert.rejects(ui.post("/settings", {}), /Unsupported/);
+  assert.deepEqual(ui.calls.slice(2), [
+    ["POST", "/ui/api/local/device", { device: "lab", method: "GET", path: "/local", body: {} }],
+    ["POST", "/ui/api/local/device", { device: "lab", method: "POST", path: "/local/plan", body: { settings: { mode: "managed" } } }],
+    ["POST", "/ui/api/local/device", { device: "lab", method: "POST", path: "/local/stop", body: {} }],
+  ]);
+});
+
+test("lost, malformed and missing device lists still let the user return home", async (t) => {
+  const ui = await setup(t, [], "gone");
+  assert.equal(ui.node.hidden, false);
+  await assert.rejects(ui.get("/local"), /unavailable/);
+  ui.devices = [remote("gone"), remote("gone")];
+  t.mock.timers.tick(15000);
+  await idle();
+  await assert.rejects(ui.post("/local/stop", {}), /unavailable/);
+  ui.failed = true;
+  t.mock.timers.tick(15000);
+  await idle();
+  assert.ok(ui.calls.every(([, path]) => path === "/ui/api/local/devices"));
+  choose("picker", "here");
+  await answer("Switch and reload");
+  assert.equal(ui.storage.size, 0);
+  assert.equal(ui.reloads, 1);
+});
+
+test("single-turn device chat works with the hub off; uses only its prompt and exact destination, never credentials", async (t) => {
+  const ui = await setup(t, [remote("lab", { allow_management: false })]);
+  ui.update({ ...ui.here, settings: { mode: "off" }, state: "off" });
+  choose("destination", "lab");
+  choose("prompt", "Draft");
+  control("send").click();
+  assert.match(document.querySelector("dialog").textContent, /local\/muse-glimmer-1\.5-30b.*Desk lab.*10\.0\.0\.3/);
+  await answer("Cancel");
+  assert.deepEqual(ui.chats, []);
+  control("send").click();
+  await answer("Send prompt");
+  assert.equal(ui.chats.length, 1);
+  const [init] = ui.chats;
+  assert.equal(init.method, "POST");
+  assert.equal(init.credentials, "omit");
+  assert.equal(init.redirect, "error");
+  assert.equal(init.mode, "same-origin");
+  assert.deepEqual(init.headers, { "Content-Type": "application/json", "X-Local-Device": "lab" });
+  assert.deepEqual(JSON.parse(init.body), { model, messages: [{ role: "user", content: "Draft" }], stream: false });
+  assert.equal(ui.node.querySelector(".device-answer").textContent, "<b>reply</b>");
+  assert.equal(ui.node.querySelector("b"), null);
+  assert.equal(control("prompt").value, "");
+  assert.equal(ui.storage.size, 0);
+  ui.update(ui.here);
+  choose("destination", "here");
+  choose("prompt", "Next");
+  ui.reply = Response.json({ error: { message: "private details" } }, { status: 403 });
+  control("send").click();
+  await answer("Send prompt");
+  assert.equal(ui.chats.length, 2);
+  assert.equal(ui.chats[1].headers["X-Local-Device"], "here");
+  assert.deepEqual(JSON.parse(ui.chats[1].body).messages, [{ role: "user", content: "Next" }]);
+  assert.match(ui.node.textContent, /HTTP 403/);
+  assert.doesNotMatch(ui.node.textContent, /private details/);
+});
+
+test("automatic placement is per-model and per-prompt; only checked, authorized devices appear in the request", async (t) => {
+  const ui = await setup(t, [remote(), remote("den"), remote("manual", { allow_automatic: false }),
+    remote("other", { snapshot: { ...snapshot(), model_id: "local/other" } }), remote("blocked", { allow_inference: false }),
+    remote("unverified", { snapshot: { ...snapshot(), verified: false } }), remote("external", { snapshot: { ...snapshot(), settings: { mode: "external" } } }),
+    remote("invalid", { snapshot: { ...snapshot(), model_id: "local/muse@project" } }), remote("offline", { online: false })]);
+  assert.deepEqual(control("destination").options.map((item) => item.value), ["", "here", "lab", "den", "manual", "other", model, "local/other"]);
+  assert.deepEqual(control("route").options.map((item) => item.value), ["auto", "generation", "quality", "context", "latency", "throughput", "power"]);
+  choose("destination", model);
+  choose("route", "power");
+  choose("prompt", "One request");
+  const checks = () => ui.node.querySelectorAll('input[type="checkbox"]');
+  assert.ok(control("send").disabled);
+  assert.deepEqual(checks().map((input) => input.value), ["here", "lab", "den"]);
+  assert.ok(checks().every((input) => !input.checked));
+  for (const input of checks().slice(1)) {
+    input.checked = true;
+    input.dispatchEvent(new Event("change"));
+  }
+  control("send").click();
+  const confirmation = document.querySelector("dialog").textContent;
+  assert.match(confirmation, /Power efficiency.*Desk lab.*Desk den/);
+  assert.doesNotMatch(confirmation, /manual|here|other/);
+  await answer("Send prompt");
+  assert.equal(ui.chats.length, 1);
+  assert.deepEqual(ui.chats[0].headers, { "Content-Type": "application/json", "X-Local-Route": "power", "X-Local-Allow": "lab,den" });
+  choose("prompt", "Second request");
+  assert.ok(checks().every((input) => !input.checked));
+  assert.ok(control("send").disabled);
+});
+
+test("a destination or permission change during confirmation never silently transfers the prompt", async (t) => {
+  const ui = await setup(t);
+  choose("destination", "lab");
+  choose("prompt", "Sensitive");
+  control("send").click();
+  ui.devices[0].allow_inference = false;
+  t.mock.timers.tick(15000);
+  await idle();
+  await answer("Send prompt");
+  assert.deepEqual(ui.chats, []);
+  assert.equal(control("destination").value, "");
+  assert.equal(control("prompt").value, "Sensitive");
+  assert.ok(control("send").disabled);
+  assert.match(ui.node.textContent, /changed/);
+});
+
+test("revoked management cannot apply a pending reply to a different device", async (t) => {
+  const ui = await setup(t, [remote()], "lab");
+  const { promise, resolve } = Promise.withResolvers();
+  ui.action = promise;
+  const request = ui.get("/local");
+  await idle();
+  ui.devices[0].allow_management = false;
+  t.mock.timers.tick(15000);
+  await idle();
+  resolve(Response.json(snapshot()));
+  await assert.rejects(request, /Device changed/);
+  await assert.rejects(ui.post("/local/start", { confirm: true }), /unavailable/);
+  assert.equal(ui.calls.filter(([method]) => method === "POST").length, 1);
+  assert.match(ui.node.textContent, /Management disabled/);
+});
+
+test("opening Local models on a failed remote read keeps the switcher reachable and never renders local setup", async (t) => {
+  const { createLocalInference } = await load("local_inference.js");
+  const ui = await setup(t, [remote()], "lab");
+  ui.stop();
+  ui.node.remove();
+  ui.calls.length = 0;
+  ui.action = Response.json({ error: { message: "Peer unavailable" } }, { status: 503 });
+  const panel = document.createElement("section");
+  document.body.append(panel);
+  const tab = createLocalInference(panel);
+  t.after(() => { tab.hide(); panel.remove(); });
+  tab.show();
+  await idle();
+  assert.match(panel.textContent, /Target: Desk lab.*Peer unavailable/s);
+  assert.ok(panel.querySelector(".local-layout").hidden);
+  assert.equal(panel.querySelector(".local-devices").hidden, false);
+  assert.deepEqual(ui.calls.filter(([method]) => method === "POST"), [
+    ["POST", "/ui/api/local/device", { device: "lab", method: "GET", path: "/local", body: {} }],
+  ]);
+  choose("picker", "here");
+  await answer("Switch and reload");
+  assert.equal(ui.reloads, 1);
+  assert.deepEqual(ui.chats, []);
+});

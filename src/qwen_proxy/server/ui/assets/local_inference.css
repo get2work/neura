@@ -1,0 +1,53 @@
+/* Local chat models, separate from the repair assistant in Settings. */
+#panel-local .local-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr);
+  grid-template-rows: auto auto 1fr auto;
+  gap: var(--s-4);
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+#panel-local .local-layout > * { min-width: 0; }
+#panel-local .local-lab { grid-column: 1 / -1; }
+#panel-local .local-setup { grid-column: 1; grid-row: 1 / 4; }
+#panel-local .local-server { grid-column: 2; grid-row: 1; }
+#panel-local .local-hardware { grid-column: 2; grid-row: 2; }
+#panel-local .local-plan { grid-column: 2; grid-row: 3; }
+#panel-local .local-performance { grid-column: 1 / -1; grid-row: 4; scroll-margin-top: 80px; }
+#panel-local .local-plan h3 { scroll-margin-top: 80px; }
+#panel-local :is(.local-plan, .local-server) .kv { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: var(--s-2) 0; }
+#panel-local .local-context { background: var(--accent-soft); padding: var(--s-3); border-radius: var(--r-md); }
+#panel-local .local-context dd { text-align: right; }
+#panel-local .local-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: var(--s-3); }
+#panel-local .local-options:empty { display: none; }
+#panel-local .local-stack > .btn-small { align-self: start; white-space: normal; }
+#panel-local .local-plan details { border-top: 1px solid var(--border); padding-top: var(--s-2); }
+#panel-local .local-stack summary { cursor: pointer; font-size: var(--text-sm); font-weight: var(--weight-medium); }
+#panel-local .local-stack details[open] summary { margin-bottom: var(--s-2); }
+#panel-local .local-stack { display: flex; flex-direction: column; gap: var(--s-3); min-width: 0; }
+#panel-local .local-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); gap: var(--s-3); }
+#panel-local .field, #panel-local .setup-outcome { min-width: 0; margin: 0; }
+#panel-local .field :is(.input, .select) { width: 100%; }
+#panel-local .panel-sub { white-space: pre-line; }
+#panel-local .seg-btn { min-height: 30px; font-size: var(--text-sm); }
+#panel-local .setup-choice:has(input:checked) { background: var(--accent-soft); }
+#panel-local .setup-choice input { align-self: center; margin: 0; }
+#panel-local .setup-choice > span { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 var(--s-3); }
+#panel-local .setup-choice .setting-hint { margin: 0; }
+#panel-local .local-advanced, #panel-local .local-footer { border-top: 1px solid var(--border); padding-top: var(--s-3); }
+#panel-local .local-hardware .icon, #panel-local .local-setup .mono.small { color: var(--accent-ink); }
+#panel-local #local-found { flex: 1 1 170px; min-width: 0; }
+
+@media (max-width: 960px) and (min-width: 901px), (max-width: 740px) {
+  #panel-local .local-layout { display: flex; flex-direction: column; align-items: stretch; }
+  #panel-local .local-stack { gap: var(--s-2); }
+  #panel-local .setup-choice { min-height: 44px; }
+  #panel-local .seg-btn { min-height: 36px; flex: 1; justify-content: center; }
+}
+@media (max-width: 480px) {
+  #panel-local .local-stack.card { padding: var(--s-3); }
+  #panel-local .segmented { width: 100%; }
+  #panel-local .seg-btn { padding: 0 6px; }
+  #panel-local .setup-choice > span { flex-direction: column; }
+  #panel-local .panel-head .muted { display: none; }
+}

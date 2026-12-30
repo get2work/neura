@@ -1,0 +1,20 @@
+data: {"response.created": {"chat_id": "00000000-0000-4000-8000-000000000011", "parent_id": "00000000-0000-4000-8000-000000000012", "response_id": "00000000-0000-4000-8000-000000000013", "response_index": "0"}}
+
+data: {"response.info": {"action": "keep_alive", "chat_id": "00000000-0000-4000-8000-000000000011", "response_id": "00000000-0000-4000-8000-000000000013", "timestamp": 1000001000}}
+
+data: {"response.info": {"action": "keep_alive", "chat_id": "00000000-0000-4000-8000-000000000011", "response_id": "00000000-0000-4000-8000-000000000013", "timestamp": 1000001001}}
+
+data: {"response.info": {"action": "keep_alive", "chat_id": "00000000-0000-4000-8000-000000000011", "response_id": "00000000-0000-4000-8000-000000000013", "timestamp": 1000001002}}
+
+data: {"response.info": {"action": "keep_alive", "chat_id": "00000000-0000-4000-8000-000000000011", "response_id": "00000000-0000-4000-8000-000000000013", "timestamp": 1000001003}}
+
+data: {"response.info": {"action": "keep_alive", "chat_id": "00000000-0000-4000-8000-000000000011", "response_id": "00000000-0000-4000-8000-000000000013", "timestamp": 1000001004}}
+
+data: {"response.info": {"action": "keep_alive", "chat_id": "00000000-0000-4000-8000-000000000011", "response_id": "00000000-0000-4000-8000-000000000013", "timestamp": 1000001005}}
+
+data: {"response.info": {"action": "keep_alive", "chat_id": "00000000-0000-4000-8000-000000000011", "response_id": "00000000-0000-4000-8000-000000000013", "timestamp": 1000001006}}
+
+data: {"response.info": {"action": "keep_alive", "chat_id": "00000000-0000-4000-8000-000000000011", "response_id": "00000000-0000-4000-8000-000000000013", "timestamp": 1000001007}}
+
+data: {"choices": [{"delta": {"role": "assistant", "content": "https://cdn.example.test/output/00000000-0000-4000-8000-000000000001/t2i/00000000-0000-4000-8000-000000000013/tsk_00000000000000000000000000000014.png?key=[redacted-jwt]", "phase": "image_gen", "status": "finished", "function_call": {"name": "generate_image", "arguments": "{\"prompt\": \"A folded paper sailboat beside a green shell.\", \"biz_data\": {\"bizScene\": \"genImage\", \"req\": {\"params\": {\"size\": \"1536*1024\"}}}}"}, "extra": {"tool_result": {"record_id": "tsk_00000000000000000000000000000014", "status": "finish", "resource_infos": [{"type": "generate_image", "image": "https://cdn.example.test/output/00000000-0000-4000-8000-000000000001/t2i/00000000-0000-4000-8000-000000000013/tsk_00000000000000000000000000000014.png?key=[redacted-jwt]", "invisible_watermark": true}], "output_image_hw": []}, "wanx": {"status": "finish", "chat_type": "t2i", "real_chat_type": "t2i", "model": "qwen-image-3.0-pro", "proxy_request_id": "req_00000000000000000000000000000015", "tool_result": {"record_id": "tsk_00000000000000000000000000000014", "status": "finish", "resource_infos": [{"type": "generate_image", "image": "https://cdn.example.test/output/00000000-0000-4000-8000-000000000001/t2i/00000000-0000-4000-8000-000000000013/tsk_00000000000000000000000000000014.png?key=[redacted-jwt]", "invisible_watermark": true}], "output_image_hw": []}, "response_protocol": "legacy_media", "sub_chat_type": "t2i", "size": "3:2"}, "output_image_hw": [], "quota": {"consume_amount": 3, "entitlement": {"deducted": false, "record_id": "900000000000000010", "transaction_id": "00000000-0000-4000-8000-000000000016", "code": "image_generation", "biz_code": "create", "create_credits": 3, "country_code": "", "via": "credits", "chat_id": "00000000-0000-4000-8000-000000000011", "message_id": "00000000-0000-4000-8000-000000000013", "preflight_deducted": true, "degraded": false}, "state": "settled"}, "intent": {"source": "legacy", "confidence": 1}}, "chat_type": "t2i", "sub_chat_type": "t2i", "size": "3:2"}}], "response_id": "00000000-0000-4000-8000-000000000013", "usage": {}, "timestamp": 1000001008}
+
