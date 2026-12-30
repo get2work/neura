@@ -18,25 +18,26 @@ Use Python 3.10+ and Git. Both versions use the **same distribution name**, so i
 
 ```powershell
 py -m venv "$HOME\neura-venv"
-& "$HOME\neura-venv\Scripts\Activate.ps1"
+& "$HOME\neura-venv\Scripts\python.exe" -m pip install "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+& "$HOME\neura-venv\Scripts\neura.exe" --version
+& "$HOME\neura-venv\Scripts\neura.exe" config path
 ```
+
+These commands use the new environment directly, even when PowerShell scripts are disabled. In the examples below, replace the command `neura` with `& "$HOME\neura-venv\Scripts\neura.exe"` in every PowerShell window, including new ones.
 
 **macOS (Terminal)**
 
 ```sh
 python3 -m venv "$HOME/neura-venv"
 source "$HOME/neura-venv/bin/activate"
-```
-
-**Then on either platform:**
-
-```sh
 python -m pip install "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
 neura --version
 neura config path
 ```
 
-Omit `tray` for terminal-only use, or omit `[mcp,tray]` if you need neither extension. Check the executable with `Get-Command neura` or `command -v neura`. Installation alone does not replace the old desktop shortcut.
+On macOS, check the executable with `command -v neura`.
+
+On either platform, omit `tray` for terminal-only use, or omit `[mcp,tray]` if you need neither extension. Installation alone does not replace the old desktop shortcut.
 
 ## 3. Check which data Neura will use
 

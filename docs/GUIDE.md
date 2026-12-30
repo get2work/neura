@@ -25,25 +25,25 @@ Also: [chat reuse](#chat-reuse) (a follow-up continues the same Qwen chat instea
 
 ## Quick start
 
-Use Python 3.10+ and Git. Already running `qwen-proxy`? Follow the [migration guide](MIGRATION.md) first. For a fresh installation, create a virtual environment:
+Use Python 3.10+ and Git. Already running `qwen-proxy`? Follow the [migration guide](MIGRATION.md) first. For a fresh installation, follow the block for your system. The distribution keeps its original name for update compatibility.
 
 **Windows (PowerShell)**
 
 ```powershell
 py -m venv "$HOME\neura-venv"
-& "$HOME\neura-venv\Scripts\Activate.ps1"
+& "$HOME\neura-venv\Scripts\python.exe" -m pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
+& "$HOME\neura-venv\Scripts\neura.exe" --version
 ```
+
+If PowerShell says **running scripts is disabled on this system** after creating the environment, skip activation and resume at the `python.exe` line. Use that line even if you already ran a global `pip` by mistake. You don't need administrator rights or changes to `PATH` or the execution policy.
+
+In this and every new PowerShell session, replace the `neura` command in shared examples with `& "$HOME\neura-venv\Scripts\neura.exe"`. Keep the arguments, as in [First run](#first-run).
 
 **macOS or Linux**
 
 ```sh
 python3 -m venv "$HOME/neura-venv"
 source "$HOME/neura-venv/bin/activate"
-```
-
-**Install** in that environment. The distribution keeps its original name for update compatibility.
-
-```sh
 python -m pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
 neura --version
 ```
@@ -133,28 +133,27 @@ flowchart LR
 
 ## Install
 
-Use the [virtual environment](#quick-start) above. Qwen web needs Chrome, Chromium, Edge or Brave; local chat does not.
+[Quick start](#quick-start) installs Neura from GitHub in a virtual environment. Qwen web needs Chrome, Chromium, Edge or Brave; local chat does not.
 
-From GitHub:
+Extras: `[mcp]` for `/mcp` and letting Qwen use MCP tools, `[tray]` for the macOS or Windows launcher and `[dev]` for tests. Combine extras with commas, or omit `[mcp]` for a basic installation.
 
-```powershell
-pip install "git+https://github.com/get2work/neura.git"
+To install from a local clone instead, create the environment as in [Quick start](#quick-start), then replace the GitHub install step with the block for your system:
 
-# with the optional MCP SDK, needed for /mcp and letting Qwen use MCP tools
-pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
-```
-
-From a local clone:
+**Windows (PowerShell)**
 
 ```powershell
 git clone https://github.com/get2work/neura.git
 cd neura
-pip install ".[mcp]"      # or: pip install .   (without MCP)
+& "$HOME\neura-venv\Scripts\python.exe" -m pip install ".[mcp]"
 ```
 
-Extras: `[mcp]` for MCP, `[tray]` for the macOS or Windows launcher and `[dev]` for tests. Combine extras with commas.
+**macOS or Linux** (with the environment active)
 
-For terminal-only use on Windows, `pip install --user` puts `neura.exe` in `%APPDATA%\Python\Python3XX\Scripts`. Add that folder to `PATH`, or use `python -m qwen_proxy`.
+```sh
+git clone https://github.com/get2work/neura.git
+cd neura
+python -m pip install ".[mcp]"
+```
 
 ## First run
 
@@ -162,8 +161,10 @@ These steps use the Qwen provider. For a local-only chat request see [Local requ
 
 1. **Sign in to chat.qwen.ai in the browser Neura uses.**
 
+   On macOS or Linux, run `neura warmup`. In PowerShell:
+
    ```powershell
-   neura warmup
+   & "$HOME\neura-venv\Scripts\neura.exe" warmup
    ```
 
    On macOS and Windows, the default is Chrome with a dedicated [profile](#chrome-login-default) at `~/.qwen/browser-profile`. `warmup` prints the profile path on launch. If a browser already answers on DevTools port 9222, `warmup` attaches to it instead and warns that its profile may differ.
@@ -172,8 +173,10 @@ These steps use the Qwen provider. For a local-only chat request see [Local requ
 
 2. **Start the server.**
 
+   On macOS or Linux, run `neura`. In PowerShell:
+
    ```powershell
-   neura
+   & "$HOME\neura-venv\Scripts\neura.exe"
    ```
 
    The terminal shows the default model, the Web UI (`/ui` when enabled), the OpenAI base URL (`/v1`), `/v1/models` and `/v1/chat/completions`. The **MCP (HTTP)** line shows the [local MCP URL](#use-qwen-from-other-agents) or explains what's missing (the `[mcp]` extra or a loopback bind).
@@ -211,7 +214,7 @@ $body = @{ model = "qwen4-max"; messages = @(@{ role = "user"; content = "Hello"
 (Invoke-RestMethod http://127.0.0.1:8090/v1/chat/completions -Method Post -ContentType "application/json" -Body $body).choices[0].message.content
 ```
 
-With the OpenAI Python SDK (`pip install openai`; not a dependency of Neura):
+With the OpenAI Python SDK (install `openai` in your client's environment; it's not a dependency of Neura):
 
 ```python
 from openai import OpenAI
@@ -225,11 +228,20 @@ print(reply.choices[0].message.content)
 
 ## Menu bar and notification area
 
-After [signing in](#first-run), stop any server running in a terminal with `Ctrl+C`. If the tray controller is running, choose **Quit Neura** before running the install commands below.
+For Qwen web, [sign in first](#first-run). Stop any server running in a terminal with `Ctrl+C`. If the tray controller is running, choose **Quit Neura** before running the install commands below.
 
-Activate a per-user virtual environment you can keep in place. The launcher runs Python in isolated mode (`-I`), so it can't see packages installed with `--user` or supplied through `PYTHONPATH`. Reinstall with dependencies to pick up the latest Git revision even when the version number hasn't changed:
+Use the [Quick start](#quick-start) environment. The launcher runs Python in isolated mode (`-I`), so it can't see packages installed with `--user` or supplied through `PYTHONPATH`. If you just installed `[mcp,tray]`, run only the `tray install` line for your system. Otherwise, run both lines to install the latest Git revision with dependencies even when the version number hasn't changed.
+
+**Windows (PowerShell)**
 
 ```powershell
+& "$HOME\neura-venv\Scripts\python.exe" -m pip install --force-reinstall "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+& "$HOME\neura-venv\Scripts\neura.exe" tray install
+```
+
+**macOS** (with the environment active)
+
+```sh
 python -m pip install --force-reinstall "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
 neura tray install
 ```
@@ -289,14 +301,14 @@ You should see:
 
 ## Coming from qwen-portal
 
-Neura replaces qwen-portal's headless server. Stop qwen-portal, then:
+Neura replaces qwen-portal's headless server. Stop qwen-portal and install Neura in a separate environment using [Quick start](#quick-start). Preview what would be copied, then import:
 
 ```powershell
-pip uninstall qwen-portal
-pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
-neura config import-portal --dry-run   # shows what would be copied
-neura config import-portal
+& "$HOME\neura-venv\Scripts\neura.exe" config import-portal --dry-run
+& "$HOME\neura-venv\Scripts\neura.exe" config import-portal
 ```
+
+On macOS or Linux, run `neura config import-portal --dry-run`, then `neura config import-portal` in the active environment. If you want to uninstall qwen-portal, do so in its original environment.
 
 The default Chrome profile (`~/.qwen/browser-profile`) and DevTools port (9222) are unchanged. If you set a relative profile path, check [where it now points](#chrome-login-default).
 
@@ -329,17 +341,25 @@ Neura never installs updates automatically. Background checks and `neura update`
 
 **macOS and Windows:** When the [Neura app](desktop.md#subsequent-updates) runs the server, choose **Overview → Update → Check for updates** on the dashboard. If offered, choose **Review update…**, compare the two commits and confirm with **Install update**. Finish active requests and sign-ins first. Leave the app open: it stops its server, installs that exact commit from `get2work/neura` in the same virtual environment and relaunches. You can also use **Check for Updates** and **Install Update…** in the control window. Only pip installs from the official Git URL in a writable, isolated virtual environment qualify.
 
-**Manual update:** Stop Neura. In the [menu bar or notification area app](#menu-bar-and-notification-area), choose **Quit Neura**. Then run:
+**Manual update:** Stop Neura. In the [menu bar or notification area app](#menu-bar-and-notification-area), choose **Quit Neura**. Check for updates in the same environment you installed into:
+
+**Windows (PowerShell)**
+
+```powershell
+& "$HOME\neura-venv\Scripts\neura.exe" update
+```
+
+**macOS or Linux** (with the environment active)
 
 ```sh
 neura update
 ```
 
-**This installs nothing.** It prints the status and the line that updates Neura, with the full path of the Python that Neura runs on. Copy that line and run it, then start Neura again. You don't need to activate the virtual environment. `--check` asks GitHub again.
+**This installs nothing.** `--check` asks GitHub again. If Neura offers an update command with the full path to your environment's Python, run that line, then start Neura again. If it can't verify the installation source, follow the message instead.
 
-- **If it prints `to update` in front of `python -m pip`,** your version is older than this. The command begins at `python` and works only in the activated virtual environment; [here is how to do it without one](LIVE_TEST.md#if-it-prints-to-update-and-python--m-pip).
+- **If an older version prints `to update` in front of `python -m pip`,** omit `to update`. In PowerShell replace the initial `python` with `& "$HOME\neura-venv\Scripts\python.exe"` so the update doesn't go to a global installation. On macOS or Linux, use the active environment or [specify its Python directly](LIVE_TEST.md#if-it-prints-to-update-and-python--m-pip).
 - **If a package is missing after an update,** run the line again without `--no-deps`. For the app, repeat its [install steps](#menu-bar-and-notification-area).
-- Without app controls, the dashboard shows the steps for the app and, folded under them, the command. There and in `/health` it has plain `python`, because they never show a path of your computer's Python.
+- Without app controls, the dashboard and `/health` omit local paths. If the command starts with plain `python`, make the same substitution in PowerShell.
 
 <details>
 <summary><b>Details:</b> how the update check works, and how to turn it off</summary>
@@ -1791,7 +1811,18 @@ Errors use the OpenAI shape:
 
 ## Troubleshooting
 
-If the command is missing, activate the environment that installed Neura and check `python -m pip show qwen-proxy`. If your settings look empty, check the [active directory and overrides](MIGRATION.md) before creating new accounts. For a missing local model, confirm the engine is running and copy the complete model ID from `/v1/models` on the printed port.
+**PowerShell blocked activation or can't find `neura`?** Check the [Quick start](#quick-start) environment directly:
+
+```powershell
+& "$HOME\neura-venv\Scripts\python.exe" -m pip show qwen-proxy
+& "$HOME\neura-venv\Scripts\neura.exe" --version
+```
+
+If `python.exe` is missing, create the environment first. If the package is missing, repeat the Windows install line using that `python.exe`, not a global `pip`. There's no need to run an activation script or change the execution policy.
+
+On macOS or Linux, activate the environment that installed Neura and check `python -m pip show qwen-proxy`.
+
+If your settings look empty, check the [active directory and overrides](MIGRATION.md) before creating new accounts. For a missing local model, confirm the engine is running and copy the complete model ID from `/v1/models` on the printed port.
 
 Click a problem to see the fix.
 
@@ -1864,7 +1895,7 @@ Without a configured port, Neura moves on from 8090 by itself and prints the por
 <details>
 <summary><b>Old behaviour after upgrading</b></summary>
 
-Another installation may be first on your PATH. Activate the Neura environment and check `where.exe neura` on Windows or `command -v neura` on macOS. Compare with `python -m pip show qwen-proxy`. Keep the original environment intact.
+Another installation may be first on your `PATH`. On Windows, `where.exe neura` lists copies on `PATH`, not necessarily the one you installed. Use the [PowerShell checks above](#troubleshooting) and start Neura by its full path. On macOS or Linux, activate the Neura environment and compare `command -v neura` with `python -m pip show qwen-proxy`. Keep the original environment intact.
 
 </details>
 
@@ -1899,10 +1930,9 @@ Turn memory off at chat.qwen.ai → Settings → Personalization → Memory, or 
 ```powershell
 git clone https://github.com/get2work/neura.git
 cd neura
-py -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -e ".[dev,mcp]"
-python -m pytest -q
+py -m venv ".venv"
+& ".\.venv\Scripts\python.exe" -m pip install -e ".[dev,mcp]"
+& ".\.venv\Scripts\python.exe" -m pytest -q
 ```
 
 Tests use fixtures instead of a live Qwen account. Some checks use loopback servers, Node.js or a local Chromium installation. [docs/ARCHITECTURE.md](ARCHITECTURE.md) describes the modules, and [docs/SPEC.md](SPEC.md) is the behaviour spec the implementation was built from.

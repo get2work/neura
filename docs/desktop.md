@@ -9,7 +9,18 @@ Check server status, copy connection links and control the proxy without keeping
 For the first switch from the legacy installation, follow [Migration](MIGRATION.md) in a separate environment instead. Use these steps for a manual Neura upgrade. On Windows, the launcher uses your virtual environment's `pythonw.exe`. For `tkinter`, select **Tcl/Tk and IDLE** when installing or modifying Python from Python.org.
 
 1. Choose **Quit Neura** from the icon's menu if the app is running. Stop any proxy you started in a terminal with `Ctrl+C`.
-2. In Terminal or PowerShell, activate the same virtual environment you used for Neura. Update the package and install the per-user launcher:
+2. Use your Neura virtual environment. If you just installed `[mcp,tray]` via [Quick start](../README.md#quick-start), run only the `tray install` line for your system. To upgrade or add tray support, run both lines. Substitute your environment's path if it differs.
+
+   **Windows (PowerShell)**
+
+   ```powershell
+   & "$HOME\neura-venv\Scripts\python.exe" -m pip install --force-reinstall "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+   & "$HOME\neura-venv\Scripts\neura.exe" tray install
+   ```
+
+   If PowerShell blocked activation, use these commands directly. No administrator rights, `PATH` or execution policy changes are needed. In each new PowerShell session, replace the `neura` command in examples with `& "$HOME\neura-venv\Scripts\neura.exe"`.
+
+   **macOS:** Activate the same environment in Terminal, then run:
 
    ```sh
    python -m pip install --force-reinstall "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"

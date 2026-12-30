@@ -142,6 +142,7 @@ def test_not_responding_says_how_to_quit(isolated_home, monkeypatch, platform, k
 @pytest.mark.parametrize("failure", ["pystray", "AppKit", "crash"])
 def test_launch_failure_is_shown_once_without_a_terminal(desktop, monkeypatch, capsys, platform, terminal, failure):
     monkeypatch.setattr(tray, "sys", SimpleNamespace(platform=platform, stderr=sys.stderr))
+    monkeypatch.setattr(tray_show, "sys", SimpleNamespace(platform=platform))
     desktop.terminal = terminal
     if failure == "crash":
         monkeypatch.setattr(tray_show, "Requests", Mock(side_effect=RuntimeError("PRIVATE token")))
@@ -155,12 +156,20 @@ def test_launch_failure_is_shown_once_without_a_terminal(desktop, monkeypatch, c
         return
     title, text = desktop.alert.call_args.args
     assert "PRIVATE" not in title + text and "Neura" in title
-    if failure == "crash":
-        assert "RuntimeError" in text and "neura tray" in text
-    else:
-        assert failure in text and "pip install" in text and "[mcp,tray]" in text
-        assert "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git" in text
     assert "open neura again" in text.lower()
+    if failure == "crash":
+        assert "RuntimeError" in text
+        command = "neura tray"
+    else:
+        assert failure in text
+        command = 'pip install --force-reinstall "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"'
+    if platform == "win32":
+        assert "PowerShell in" in text and r"default: $HOME\neura-venv" in text
+        assert "activat" not in text.lower()
+        assert rf".\Scripts\python.exe -m {command}" in text.splitlines()
+    else:
+        assert "activate the virtual environment" in text
+        assert (command if failure == "crash" else f"python -m {command}") in text.splitlines()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="pythonw")

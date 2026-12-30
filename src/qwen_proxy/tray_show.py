@@ -22,7 +22,8 @@ __all__ = ["Requests", "ask", "crashed", "failed", "missing_package", "not_respo
 _NAME = re.compile(r"tray-show-(\d+)-[0-9a-f]+")
 _TIMEOUT = 6.0
 _CHECK = 0.2
-_INSTALL = ('python -m pip install --force-reinstall '
+_WINDOWS_VENV = r"open PowerShell in your Neura virtual environment folder (default: $HOME\neura-venv)"
+_INSTALL = ('pip install --force-reinstall '
             '"qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"')
 # Arguments, not interpolation: the text must never become script.
 _ALERT = ("on run argv", "display alert (item 1 of argv) message (item 2 of argv) as critical", "end run")
@@ -130,17 +131,28 @@ def failed(title: str, text: str) -> None:
 
 def missing_package(exc: ImportError) -> tuple[str, str]:
     package = f": {exc.name.partition('.')[0]}" if exc.name else ""
+    if sys.platform == "win32":
+        setup = _WINDOWS_VENV
+        command = rf".\Scripts\python.exe -m {_INSTALL}"
+    else:
+        setup = "open a terminal, activate the virtual environment you installed Neura in"
+        command = f"python -m {_INSTALL}"
     return ("Neura could not start.",
-            f"A required package is missing or damaged{package}.\n\nTo repair it, open a terminal, activate the "
-            f"virtual environment you installed Neura in and run:\n\n{_INSTALL}\n\nThen open Neura again.")
+            f"A required package is missing or damaged{package}.\n\nTo repair it, {setup} and run:\n\n"
+            f"{command}\n\nThen open Neura again.")
 
 
 def crashed(exc: Exception) -> tuple[str, str]:
     # Not its text, which can contain private values.
+    if sys.platform == "win32":
+        setup = _WINDOWS_VENV
+        command = r".\Scripts\python.exe -m neura tray"
+    else:
+        setup = "open a terminal, activate the virtual environment you installed it in"
+        command = "neura tray"
     return ("Neura had to close.",
-            f"Unexpected error: {type(exc).__name__}.\n\nOpen Neura again. If this keeps happening, open a "
-            "terminal, activate the virtual environment you installed it in and run this command to see the details:"
-            "\n\nneura tray")
+            f"Unexpected error: {type(exc).__name__}.\n\nOpen Neura again. If this keeps happening, {setup} "
+            f"and run this command to see the details:\n\n{command}")
 
 
 def not_responding() -> None:

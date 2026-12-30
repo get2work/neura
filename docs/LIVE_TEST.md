@@ -43,7 +43,11 @@ The dashboard uses the same `qwen-livecheck` folder, undo record and lock as the
 
 If the app runs your server, try [updating from Overview](desktop.md#subsequent-updates) first. If you already have **Live check**, use [the dashboard steps](#from-the-dashboard) instead of the commands below.
 
-The commands are the same on a Mac (in Terminal) and on Windows (in PowerShell). Type `neura` the way you always start it.
+On a Mac, use `neura` in Terminal as usual. On Windows, replace `neura` in the examples below with `& "$HOME\neura-venv\Scripts\neura.exe"` in every PowerShell window, including the second one for the checks. Use your own environment folder if it differs. No activation script is needed. To check the version:
+
+```powershell
+& "$HOME\neura-venv\Scripts\neura.exe" --version
+```
 
 1. **Quit Neura:** press Ctrl+C in its window, or choose **Quit Neura** in the menu bar or notification area app.
 2. **Update it.** The checks come with the update. Type:
@@ -52,7 +56,7 @@ The commands are the same on a Mac (in Terminal) and on Windows (in PowerShell).
    neura update
    ```
 
-   This installs nothing yet. It prints a long line that points at `get2work/neura.git`. Copy that whole line, paste it into the same window and press Enter. Wait until it is done. (If `to update` stands in front of `python -m pip` in it, see below.)
+   This installs nothing yet. If Neura offers an update command with the full path to your environment's Python, copy the whole line, paste it into the same window and press Enter. Wait until it is done. If Neura can't verify the installation source, follow the message instead. (If `to update` stands in front of `python -m pip` in it, see below.)
 
    In the app you can choose **Check for Updates** and then **Install Update...** instead. Then it starts again by itself.
 3. **Start Neura again** as usual, and look at the address it shows, normally `http://127.0.0.1:8090`. If it is another one, add `--url http://127.0.0.1:NUMBER` to every check.
@@ -72,7 +76,11 @@ The words `to update` are not part of the command, and the command only works wi
   1. Type `command -v neura`. It shows where the command is: a path that ends with `/neura`. If there is an `=` in it, the path is what comes after that.
   2. Type `head -1`, a space and that path. It shows `#!` and another path. That is the right Python.
   3. Type that second path without the `#!`, then a space. Behind it, paste the end of the line that `neura update` printed, from `-m pip` on. So `to update  python` is left out. Then press Enter.
-- **On Windows,** activate the environment that you installed Neura in, for example with `& $HOME\neura-venv\Scripts\Activate.ps1`. Then run the line from `python` on, without `to update`.
+- **On Windows,** replace `to update  python` with `& "$HOME\neura-venv\Scripts\python.exe"` and keep everything from `-m pip` on. For the example above:
+
+  ```powershell
+  & "$HOME\neura-venv\Scripts\python.exe" -m pip install --force-reinstall --no-deps "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
+  ```
 
 ## Part 2: Add the second account
 
@@ -264,7 +272,7 @@ The other files there are for the checks themselves. Do not send those either.
 | It says | Do this |
 |---|---|
 | `invalid choice: 'live-check'` | Neura is still the old version. Do the update in part 1 |
-| `command not found: neura`, or that it `is not recognized` | Activate the environment that you installed it in, in every new window: `source ~/neura-venv/bin/activate` on a Mac, `& $HOME\neura-venv\Scripts\Activate.ps1` on Windows. If you chose another folder, use that one |
+| `command not found: neura`, or that it `is not recognized` | On a Mac, run `source ~/neura-venv/bin/activate` in each new window. In PowerShell, replace `neura` with `& "$HOME\neura-venv\Scripts\neura.exe"`. If you chose another folder, use that one |
 | `No module named pip` during the update | Run the same Python with `-m ensurepip`, then the update line again |
 | `are not the same version` | Quit Neura and start it again. If it stays, two versions are installed: tell us |
 | `nothing answers at the proxy's address` | Start Neura. If it shows another address, use `--url` |

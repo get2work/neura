@@ -25,27 +25,28 @@ neura --version
 
 ```powershell
 py -m venv "$HOME\neura-venv"
-& "$HOME\neura-venv\Scripts\Activate.ps1"
-python -m pip install "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
-neura --version
+& "$HOME\neura-venv\Scripts\python.exe" -m pip install "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+& "$HOME\neura-venv\Scripts\neura.exe" --version
 ```
+
+If PowerShell blocked activation, resume at the `python.exe` line. You don’t need to activate the environment, run as administrator or change `PATH` or the execution policy. In every PowerShell session, replace the `neura` command in examples with `& "$HOME\neura-venv\Scripts\neura.exe"`.
 
 ### Start Neura
 
 In the same terminal, choose where to run your first chat:
 
 - **Local model:** No Qwen account needed. To skip browser startup, run `export NEURA_BROWSER=0` on macOS or Linux, or `$env:NEURA_BROWSER = "0"` in PowerShell. This doesn’t block network access.
-- **Qwen web:** Run `neura warmup`. Sign in at chat.qwen.ai in the indicated Chrome or Chromium-based browser and leave it open.
+- **Qwen web:** Run `neura warmup` (PowerShell: `& "$HOME\neura-venv\Scripts\neura.exe" warmup`). Sign in at chat.qwen.ai in the indicated Chrome or Chromium-based browser and leave it open.
 
-Start the server:
+Start the server with `neura` on macOS or Linux, or in PowerShell:
 
-```sh
-neura
+```powershell
+& "$HOME\neura-venv\Scripts\neura.exe"
 ```
 
 Open the [dashboard](http://127.0.0.1:8090/ui) at the port printed in your terminal. For local chat, open **Local models** to [start or connect an engine](docs/GUIDE.md#local-models). Then choose a model in **Chat** and send a message.
 
-Prefer to run without a terminal? [Set up the desktop app](docs/desktop.md) on macOS or Windows.
+Prefer the [desktop app](docs/desktop.md)? Stop the server with `Ctrl+C`. On Windows, run `& "$HOME\neura-venv\Scripts\neura.exe" tray install`, then open **Neura** from the Start menu. On macOS, follow the linked steps.
 
 ## Connect a client
 

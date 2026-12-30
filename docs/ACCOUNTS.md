@@ -79,29 +79,46 @@ In a new Terminal window, type the `source` line again first, or `neura` is not 
 
 #### Windows
 
-The same steps, in PowerShell:
+In PowerShell, run the programs in the virtual environment directly. No activation script is needed.
 
 1. Install:
 
    ```powershell
-   py -m venv $HOME\neura-venv
-   & $HOME\neura-venv\Scripts\Activate.ps1
-   pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
+   py -m venv "$HOME\neura-venv"
+   & "$HOME\neura-venv\Scripts\python.exe" -m pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
+   & "$HOME\neura-venv\Scripts\neura.exe" --version
    ```
 
-2. `neura warmup`, sign in, leave the window open.
-3. `neura accounts add browser spare`, sign in with the other login, leave the window open, then `neura accounts list`.
+2. Sign in to the default account and leave its Chrome window open:
+
+   ```powershell
+   & "$HOME\neura-venv\Scripts\neura.exe" warmup
+   ```
+
+3. Add the second account. Sign in with the other login, leave its window open, then list the accounts:
+
+   ```powershell
+   & "$HOME\neura-venv\Scripts\neura.exe" accounts add browser spare
+   & "$HOME\neura-venv\Scripts\neura.exe" accounts list
+   ```
+
 4. Make the group:
 
    ```powershell
-   neura accounts group add main
-   neura accounts group use main default spare
-   neura accounts group rest main
+   & "$HOME\neura-venv\Scripts\neura.exe" accounts group add main
+   & "$HOME\neura-venv\Scripts\neura.exe" accounts group use main default spare
+   & "$HOME\neura-venv\Scripts\neura.exe" accounts group rest main
    ```
 
-5. Start `neura` (restart it if it runs). When one account is at a limit, the other one now takes the turn. If you do not want that, [switch it off](#moving-at-a-limit).
+5. Start the server (restart it if it runs):
 
-In a new PowerShell window, type the `Activate.ps1` line again first.
+   ```powershell
+   & "$HOME\neura-venv\Scripts\neura.exe"
+   ```
+
+   When one account is at a limit, the other one now takes the turn. If you do not want that, [switch it off](#moving-at-a-limit).
+
+In the examples below, replace `neura` with `& "$HOME\neura-venv\Scripts\neura.exe"` in every PowerShell window, including new ones.
 
 ### Qwen Code accounts
 
