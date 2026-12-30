@@ -41,7 +41,7 @@ from dotenv import dotenv_values
 from . import identity
 from .contracts import DEFAULT_MODEL
 from .errors import ConfigError
-from .ntfy_config import validate_topic
+from .ntfy_config import validate_device, validate_topic
 
 __all__ = [
     "Kind",
@@ -281,6 +281,8 @@ _LABELS = {
     "QWEN_PROXY_WIREGUARD": "WireGuard address",
     "QWEN_PROXY_NTFY_URL": "Address of the alerts",
     "QWEN_PROXY_NTFY_TARGET": "Where a tap on an alert leads",
+    "QWEN_PROXY_NTFY_DEVICE": "This computer's name on alerts",
+    "QWEN_PROXY_SHARE_VERIFICATION": "Share verification status with paired hubs",
     "QWEN_PROXY_ROTATE": "Move at a limit",
     "QWEN_PROXY_ROTATE_ON": "Which limits",
     "QWEN_PROXY_ROTATE_CAPTCHA": "At a captcha",
@@ -578,6 +580,13 @@ SETTINGS: tuple[SettingSpec, ...] = (
                     Choice("jump", "Jump Desktop", "Open Jump Desktop on the web over HTTPS without WireGuard."),
                     Choice("none", "No link", "Send the alert without a link."),
                 )),
+    SettingSpec("QWEN_PROXY_NTFY_DEVICE", "str", "ntfy_device", "",
+                "Add a nickname to alert titles from this computer. The ntfy server and every subscriber see it. "
+                "Use 1-32 ASCII letters, digits, spaces, hyphens, underscores or dots. Leave empty for no name.",
+                check=validate_device, off="", soft=True, placeholder="Flow Z13"),
+    SettingSpec("QWEN_PROXY_SHARE_VERIFICATION", "bool", "share_verification", False,
+                "Tell every paired hub whether a Qwen captcha needs you on this computer. No account details are shared.",
+                off=False, soft=True),
     SettingSpec("QWEN_PROXY_CAPTCHA_SOLVE", "bool", "captcha_solve", False,
                 "Try dragging Qwen's slider captcha by itself before calling you; off always waits for you."),
     SettingSpec("QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS", "int", "captcha_solve_attempts", 1,
@@ -715,6 +724,8 @@ class Settings:
     captcha_focus: bool = True
     ntfy_url: str = field(default="", repr=False)
     ntfy_target: str = "verify"
+    ntfy_device: str = field(default="", repr=False)
+    share_verification: bool = False
     captcha_solve: bool = False
     captcha_solve_attempts: int = 1
     mcp_config: Path = field(default_factory=lambda: config_dir() / "mcp.json")
@@ -779,12 +790,12 @@ _settings_attrs_match_registry()
 def parse_value(spec: SettingSpec, raw: str) -> Any:
     """Convert a raw string to the setting's type. Raises ConfigError with the key in the message."""
     def expected(kind: str) -> ConfigError:
-        detail = "" if spec.attr.startswith("mlx_") else f", got {raw!r}"
+        detail = "" if spec.attr.startswith("mlx_") or spec.attr == "share_verification" else f", got {raw!r}"
         return ConfigError(f"{spec.key}: expected {kind}{detail}")
 
     if not isinstance(raw, str):
         raise ConfigError(f"{spec.key}: expected a string")
-    value = raw if spec.attr in ("mlx_url", "mlx_model_id", "ntfy_url") else raw.strip()
+    value = raw if spec.attr in ("mlx_url", "mlx_model_id", "ntfy_url", "ntfy_device") else raw.strip()
     if "\n" in value or "\r" in value:
         raise ConfigError(f"{spec.key}: value must be one line")
     if spec.kind == "bool":
@@ -887,8 +898,9 @@ class Layers:
 
 
 def layer_has_value(key: str, value: str | None) -> bool:
-    """An explicit blank must not enable delivery or a private link from a lower layer."""
-    return value is not None and (value != "" or registry_key(key) in ("QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET"))
+    """An explicit blank must not enable alerts or sharing from a lower layer."""
+    return value is not None and (value != "" or registry_key(key) in (
+        "QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET", "QWEN_PROXY_NTFY_DEVICE", "QWEN_PROXY_SHARE_VERIFICATION"))
 
 
 def registry_values(source: Mapping[str, str]) -> dict[str, str]:
@@ -912,7 +924,7 @@ def read_layers(
 ) -> Layers:
     """Collect raw values for known keys from every source.
 
-    Empty strings count as unset except for ntfy.
+    Empty strings count as unset except for ntfy and verification sharing.
     Unknown keys in a flag mapping raise ConfigError; unknown keys in files are ignored.
     The config file is read without ``${VAR}`` interpolation; ``.env`` with it.
     """
@@ -1033,6 +1045,8 @@ def reset_settings() -> None:
 
 
 def _check_limits(spec: SettingSpec, value: Any) -> None:
+    if spec.attr == "share_verification" and type(value) is not bool:
+        raise ValueError("expected a boolean")
     if spec.attr == "mlx_port" and type(value) is not int:
         raise ValueError("expected an integer")
     if spec.choices and value not in (None, ""):

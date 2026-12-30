@@ -47,8 +47,39 @@ async def _body(request: Request, *fields: str) -> dict[str, Any]:
     return body
 
 
+def _direct_dashboard(request: Request) -> bool:
+    return (_here(request) and not request.scope["query_string"] and len(request.headers.getlist("x-qp-token")) <= 1
+            and not {"via", "x-forwarded", "proxy-authorization"}.intersection(request.headers))
+
+
+def _add_verification(data: dict) -> None:
+    from ..account_runtime import DEFAULT_WEB, RUNTIMES
+
+    if get_settings().share_verification is not True:
+        return
+    complete = True
+    for web in (DEFAULT_WEB, *RUNTIMES._web.values()):
+        try:
+            c = web.captcha
+            # Pending starts before the decision to hand the challenge to a person.
+            flags = c.pending, c._handed, c.solving, c.blocked
+        except Exception:
+            complete = False
+            continue
+        if not all(type(flag) is bool for flag in flags):
+            complete = False
+        elif flags == (True, True, False, False):
+            data["qwen_verification"] = True
+            return
+    if complete:
+        data["qwen_verification"] = False
+
+
 async def _snapshot(request: Request, local: LocalService, **options: Any) -> dict[str, Any]:
-    return {**await local.snapshot(**options), "can_remove": _here(request)}
+    data = {**await local.snapshot(**options), "can_remove": _here(request)}
+    if _direct_dashboard(request):
+        _add_verification(data)
+    return data
 
 
 def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:

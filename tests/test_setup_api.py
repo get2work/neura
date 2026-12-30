@@ -27,6 +27,7 @@ TOPIC = "https://notify.example/Private_Alerts-X9yz"
 TUNNEL_ADDRESS = "10.77.0.5/24"
 PEER = "http://10.77.0.5:8090"
 OPENED = {WIREGUARD: TUNNEL_ADDRESS, BROWSER: "edge", URL: TOPIC, TARGET: "jump", MODE: "external", "QWEN_PROXY_MLX_PORT": "9000",
+          "QWEN_PROXY_NTFY_DEVICE": "Flow Z13", "QWEN_PROXY_SHARE_VERIFICATION": "1",
           "QWEN_PROXY_MLX_URL": "http://localhost:9000", "QWEN_PROXY_MLX_MODEL_ID": "llama", "QWEN_PROXY_MLX_AUTO_UPDATE": "1",
           "QWEN_PROXY_MLX_REVIEW": "all", "QWEN_PROXY_MLX_MODEL": "9b"}
 

@@ -36,10 +36,11 @@ log = logging.getLogger("qwen_proxy.server")
 
 TOPIC, TARGET, WIREGUARD, BROWSER = ("QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET", "QWEN_PROXY_WIREGUARD",
                                      "QWEN_PROXY_BROWSER_PATH")
+DEVICE, SHARE = "QWEN_PROXY_NTFY_DEVICE", "QWEN_PROXY_SHARE_VERIFICATION"
 _MODEL = {name: f"QWEN_PROXY_MLX_{name.upper()}" for name in (
     "mode", "port", "url", "model", "model_id", "review", "auto_update", "timeout")}
 # Only this computer or a trusted WireGuard peer changes these; `dashboard.LOCKED` nobody.
-TRUSTED = frozenset({TOPIC, TARGET, WIREGUARD, BROWSER, *(key for name, key in _MODEL.items() if name != "timeout")})
+TRUSTED = frozenset({TOPIC, TARGET, DEVICE, SHARE, WIREGUARD, BROWSER, *(key for name, key in _MODEL.items() if name != "timeout")})
 _SOURCES = {"flag": "on the command line", "env": "in the environment", ".env": "in a .env file"}
 _NOT_HERE = "The managed local model needs a Mac with Apple silicon."
 
@@ -139,11 +140,19 @@ def allow(request: Request, updates: Mapping[str, str | None], confirmed: bool) 
     for key, raw in updates.items():
         spec = SPECS_BY_KEY[key]
         new[key] = spec.default_value() if raw is None else parse_value(spec, settings_store._stored_form(key, raw, force=False))
+        # A stale page must not leave a label or sharing opt-in waiting for an override to disappear.
+        if key in (DEVICE, SHARE) and (message := _overridden(now, key)):
+            raise Overridden(message)
     questions = [_browser_question(new[BROWSER], now)] if BROWSER in new else []
     if WIREGUARD in new:
         questions.append(_tunnel_question(new[WIREGUARD], now, request))
     if new.get(TOPIC) and now.ntfy_url not in ("", new[TOPIC]):
         questions.append("The alerts then go to the new topic only. Every phone has to subscribe to it; the old topic gets nothing more.")
+    if new.get(DEVICE) and new[DEVICE] != now.ntfy_device:
+        questions.append("The ntfy server and everyone subscribed to the topic will see this name in alerts from this computer. "
+                         "Choose a nickname that reveals nothing private.")
+    if new.get(SHARE) and not now.share_verification:
+        questions.append("Every paired hub will see whether a Qwen captcha needs you on this computer, without any account details.")
     start_managed = False
     if any(key in new for key in _MODEL.values()):
         question, start_managed = _model_question(new, now)
@@ -302,6 +311,10 @@ def _alerts(request: Request) -> dict[str, Any]:
         "changeable": allowed and _overridden(settings, TOPIC) is None,
         "message": _overridden(settings, TOPIC) if allowed else
         "Only this computer or a trusted WireGuard peer can change the phone alerts.",
+        "device": settings.ntfy_device if allowed else None,
+        "share_verification": settings.share_verification if allowed else None,
+        "overridden": {name: where for name, key in (("device", DEVICE), ("share_verification", SHARE))
+                       if allowed and (where := _SOURCES.get(settings.winning_source(key)))},
         "target": settings.ntfy_target,
         "targets": [{"value": choice.value, "label": choice.label, "needs": _NEEDS[choice.value],
                      "ready": (note := _missing(choice.value, settings) if allowed else None) is None, "note": note}

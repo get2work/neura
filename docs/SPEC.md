@@ -496,6 +496,8 @@ What it does for a user is in [ACCOUNTS.md](ACCOUNTS.md). The rules it must keep
 | QWEN_CODE_USER_AGENT (as built) | str | empty = `qwen-proxy/<version> (QwenCode-compatible; <platform>; <arch>)` |
 | QWEN_PROXY_CAPTCHA_SOUND / _FOCUS | bool | 1 |
 | QWEN_PROXY_NTFY_URL | secret | empty (disabled); full HTTPS topic URL for [ntfy alerts](../README.md#mobile-alerts-with-ntfy) when manual web verification is pending |
+| QWEN_PROXY_NTFY_DEVICE | str | empty (unchanged titles); optional label for captcha, login and test alerts, up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores |
+| QWEN_PROXY_SHARE_VERIFICATION | bool | 0; share whether a captcha needs a person with every hub paired in the app, independently of ntfy |
 | QWEN_PROXY_NTFY_TARGET | str | `verify` (link to `/ui#verify`, or `/ui#verify/<account id>` for an added account, only with WireGuard, UI enabled and known port), `jump` (Jump Desktop web) or `none` (text only) |
 | QWEN_PROXY_BLOCK_BACKOFF | int, soft | 300; local web cooldown in seconds after a verification block (§2.8) |
 | QWEN_PROXY_CAPTCHA_SOLVE (as built) | bool | 0; drag the slider captcha once before calling a person |

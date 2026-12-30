@@ -76,7 +76,8 @@ def mask(key: str, value: str) -> str:
     if value and (key == "QWEN_PROXY_NTFY_URL" or key.startswith(("NEURA_LOCAL_DEVICE_", "QWEN_PROXY_LOCAL_DEVICE_"))):
         return "***"
     # Hand-edited settings can contain credentials that config set would refuse.
-    if value and key.startswith(("QWEN_PROXY_MLX_", "QWEN_PROXY_NTFY_")) and key in SPECS_BY_KEY:
+    if value and key in SPECS_BY_KEY and (key.startswith(("QWEN_PROXY_MLX_", "QWEN_PROXY_NTFY_"))
+                                         or key == "QWEN_PROXY_SHARE_VERIFICATION"):
         spec = SPECS_BY_KEY[key]
         try:
             check_value(spec, parse_value(spec, value))

@@ -349,6 +349,124 @@ test("a topic from the environment can be shown and tried, but not changed", asy
   assert.deepEqual([said.textContent, said.classList.contains("inline-error")], ["ntfy.sh could not be reached.", true]);
 });
 
+const DEVICE = "QWEN_PROXY_NTFY_DEVICE";
+const SHARE = "QWEN_PROXY_SHARE_VERIFICATION";
+
+test("a trusted host can label alerts and share a yes/no status independently while phone alerts are off", async (t) => {
+  const body = settings();
+  body.groups[2].settings.push(setting(DEVICE), setting(SHARE, { kind: "bool", input: "toggle", value: "false" }));
+  const alerts = { ...alertsOff(), device: "", share_verification: false };
+  const p = await open(t, { "/settings": body, "/alerts": alerts }, "phone");
+  const card = p.card("Phone alerts");
+  for (const key of [DEVICE, SHARE]) assert.ok(card.contains(p.row(key)));
+  const label = p.id("alert-device");
+  const share = p.id("alert-share");
+  assert.ok(label && share && p.shown(label) && p.shown(share));
+  assert.deepEqual([label.value, share.checked, p.posts()], ["", false, []]);
+  assert.match(card.textContent, /ntfy.*titles.*nonpersonal/i);
+  assert.match(card.textContent, /Share Qwen verification status.*all paired hubs.*yes or no/i);
+  p.answers["/settings"] = ({ key, value }) => {
+    if (key === SHARE) alerts.share_verification = value === "true";
+    if (key === DEVICE) alerts.device = value ?? "";
+    return { ok: true, applied: true };
+  };
+  p.type(label, "Flow Z13_2.0-A");
+  p.type(share, true);
+  await settle();
+  assert.deepEqual([share.checked, label.value], [true, "Flow Z13_2.0-A"]);
+  assert.deepEqual(p.page.unsaved(), ["Device label"]);
+  await p.press("Save label", card);
+  assert.deepEqual(p.page.unsaved(), []);
+  assert.match(card.textContent, /Device label saved/);
+  p.type(label, "");
+  await p.press("Save label", card);
+  assert.match(card.textContent, /Device label cleared/);
+  p.type(share, false);
+  await settle();
+  assert.match(card.textContent, /Verification sharing is off/);
+  alerts.share_verification = true;
+  alerts.device = "Workstation";
+  p.page.show();
+  await settle();
+  assert.deepEqual([share.checked, label.value], [true, "Workstation"]);
+  assert.doesNotMatch(card.textContent, /Verification sharing is off|Device label cleared/);
+  assert.deepEqual(p.posts(), [[SHARE, "true"], [DEVICE, "Flow Z13_2.0-A"], [DEVICE, null], [SHARE, "false"]]
+    .map(([key, value]) => ["/settings", { key, value }]));
+});
+
+test("an invalid or refused label stays editable; an unsuccessful switch returns to the server state", async (t) => {
+  const alerts = alertsOn({ device: "Desk", share_verification: true, changeable: false });
+  const p = await open(t, { "/alerts": alerts }, "phone");
+  const card = p.card("Phone alerts");
+  const label = p.id("alert-device");
+  const share = p.id("alert-share");
+  assert.deepEqual([label.value, share.checked], ["Desk", true]);
+  for (const value of ["X".repeat(33), "A/B", "Désk", "   "]) {
+    p.type(label, value);
+    await p.press("Save label", card);
+    assert.equal(label.value, value);
+    assert.equal(label.getAttribute("aria-invalid"), "true");
+  }
+  assert.deepEqual(p.posts(), []);
+  p.answers["/settings"] = () => refusal(403, "not_allowed", "Not from here.");
+  const valid = "A".repeat(32);
+  p.type(label, valid);
+  await p.press("Save label", card);
+  assert.match(card.textContent, /Not saved: Not from here/);
+  assert.deepEqual(p.posts(), [["/settings", { key: DEVICE, value: valid }]]);
+  p.page.show();
+  await settle();
+  assert.equal(label.value, valid);
+  p.answers["/settings"] = () => refusal(409, "needs_confirmation", "Change sharing?");
+  p.type(share, false);
+  await settle();
+  await p.press("Cancel", p.dialog());
+  assert.equal(share.checked, true);
+  p.answers["/settings"] = () => ({ ok: true, applied: false, note: "Environment wins." });
+  p.type(share, false);
+  await settle();
+  assert.equal(share.checked, true);
+  assert.match(card.textContent, /not in use: Environment wins/);
+  assert.equal(label.value, valid);
+});
+
+test("sharing asks before opting in and reports a refusal without leaving the switch on", async (t) => {
+  const alerts = { ...alertsOff(), device: "Fixed", share_verification: false, overridden: { device: "in the environment" } };
+  const p = await open(t, { "/alerts": alerts }, "phone");
+  const card = p.card("Phone alerts");
+  const share = p.id("alert-share");
+  assert.equal(p.id("alert-device").disabled, true);
+  assert.match(card.textContent, /Device label.*in the environment/);
+  assert.equal(share.disabled, false);
+  p.answers["/settings"] = ({ confirm }) => confirm ? refusal(403, "not_allowed", "Not permitted.")
+    : refusal(409, "needs_confirmation", "Every hub sees the status.");
+  p.type(share, true);
+  await settle();
+  assert.match(p.dialog().textContent, /Every hub sees the status/);
+  const update = { key: SHARE, value: "true" };
+  assert.deepEqual(p.posts(), [["/settings", update]]);
+  await p.press("Save", p.dialog());
+  assert.deepEqual(p.posts().at(-1), ["/settings", { ...update, confirm: true }]);
+  assert.match(card.textContent, /Not saved: Not permitted/);
+  assert.equal(share.checked, false);
+  p.state["/alerts"] = { ...alerts, overridden: { share_verification: "on the command line" } };
+  p.page.show();
+  await settle();
+  assert.equal(share.disabled, true);
+  assert.equal(p.id("alert-device").disabled, false);
+});
+
+test("older servers and untrusted visitors have no device or sharing controls", async (t) => {
+  const p = await open(t, { "/alerts": alertsOn() }, "phone");
+  for (const fields of [{}, { device: null, share_verification: null, changeable: false, server: null }]) {
+    p.state["/alerts"] = alertsOn(fields);
+    p.page.show();
+    await settle();
+    for (const id of ["alert-device", "alert-share"]) assert.ok(!p.id(id) || !p.shown(p.id(id)));
+  }
+  assert.deepEqual(p.posts(), []);
+});
+
 // ---- WireGuard ----
 
 test("WireGuard says who can do what, whether the phone gets in, and where", async (t) => {

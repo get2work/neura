@@ -1,4 +1,4 @@
-"""Validate the secret ntfy endpoint without resolving the host."""
+"""Validate the optional alert label and the secret ntfy endpoint without resolving the host."""
 
 import ipaddress
 import re
@@ -23,6 +23,15 @@ def _valid_host(host: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def validate_device(value: str) -> str:
+    """Only user-supplied, printable text goes in the Title header."""
+    if value == "":
+        return ""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_. -]{1,32}", value) or not value.strip():
+        raise ValueError("use 1-32 ASCII letters, digits, spaces, hyphens, underscores or dots, or leave empty")
+    return value
 
 
 def validate_topic(value: str) -> str:

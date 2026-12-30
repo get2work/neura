@@ -108,8 +108,8 @@ _GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
       "QWEN_PROXY_MLX_MODEL_ID", "QWEN_PROXY_MLX_TIMEOUT", "QWEN_PROXY_MLX_AUTO_UPDATE", "QWEN_PROXY_MLX_REVIEW")),
     ("Captchas", "What happens when Qwen shows a captcha or blocks, and how the Qwen tab is kept looking active.",
      ("QWEN_PROXY_CAPTCHA_SOLVE", "QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS", "QWEN_PROXY_CAPTCHA_SOUND",
-      "QWEN_PROXY_CAPTCHA_FOCUS", "QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET", "QWEN_PROXY_BACKOFF",
-      "QWEN_PROXY_BLOCK_BACKOFF", "QWEN_PROXY_ACTIVITY")),
+      "QWEN_PROXY_CAPTCHA_FOCUS", "QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET", "QWEN_PROXY_NTFY_DEVICE",
+      "QWEN_PROXY_SHARE_VERIFICATION", "QWEN_PROXY_BACKOFF", "QWEN_PROXY_BLOCK_BACKOFF", "QWEN_PROXY_ACTIVITY")),
     ("Pacing", "How many requests go to Qwen at once and how quickly, to stay clear of its limits.",
      ("QWEN_PROXY_MAX_CONCURRENT", "QWEN_PROXY_MIN_INTERVAL", "QWEN_PROXY_NEWCHAT_JITTER",
       "QWEN_PROXY_MAX_PER_MINUTE", "QWEN_PROXY_ACCOUNT_GAP")),
@@ -341,6 +341,8 @@ def _setting_row(spec: SettingSpec, settings: Settings, stored: dict[str, str], 
         "placeholder": spec.placeholder, "separator": spec.list_separator,
         "pending": _pending(spec, settings, stored),
     }
+    if locked_why == "not_allowed" and spec.key in (setup_api.DEVICE, setup_api.SHARE):
+        row.update(value=None, pending=None, source=None, overridden=False)
     return setup_api.browser_row(row) if spec.key == setup_api.BROWSER else row
 
 

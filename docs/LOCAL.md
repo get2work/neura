@@ -127,6 +127,14 @@ Open Neura directly on both computers and go to **Local models → Devices**. No
 
 Trust everyone with access to the hub to use these permissions. Neura listens on one selected private address, never a wildcard, and pins the host's TLS certificate. No cloud relay or network discovery. Don't forward ports or expose the dashboard, API, MCP or engine to the internet. Protect the `local-pairing` directory in Neura's settings: it can contain credentials and a private key.
 
+### Qwen on separate computers
+
+Sign in to Qwen separately on each computer. You can use different accounts. Pairing never syncs sessions, sends requests to the other computer's Qwen account or lets a hub act on a captcha.
+
+To see when the Z13 needs you, open **Settings → Phone alerts** on the Z13 and enable `QWEN_PROXY_SHARE_VERIFICATION` (off by default). **Every hub paired in the app**, including view-only hubs, can then see whether a captcha needs a person on the Z13's card under **Local models → Devices**. No account email or session is shared. Complete the captcha in the Z13's browser.
+
+[Phone notifications](../README.md#mobile-alerts-with-ntfy) are independent. Set up ntfy on each computer that should send alerts.
+
 ### Reconnect or remove access
 
 Pairings survive restarts. Keep both computers awake and Neura running. The host retries its saved address and port; the dashboard checks status again. Use **Refresh devices** after a network interruption. This doesn't resend an interrupted chat or start a stopped model.

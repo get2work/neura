@@ -635,6 +635,8 @@ With [several accounts](docs/ACCOUNTS.md) it raises the Chrome of the account th
 | `QWEN_PROXY_CAPTCHA_FOCUS` | `1` | Bring the browser window to the front (`--no-captcha-focus` turns it off for one run) |
 | `QWEN_PROXY_CAPTCHA_SOUND` | `1` | Beep, and repeat the beep every 30 s (`--no-captcha-sound` turns it off for one run). On a Mac without a terminal, as in the menu bar app, it is the system sound *Glass* |
 | `QWEN_PROXY_NTFY_URL` | empty (off) | Send a [mobile alert with ntfy](#mobile-alerts-with-ntfy) when web verification needs you |
+| `QWEN_PROXY_NTFY_DEVICE` | empty | Optional device label in ntfy alert titles |
+| `QWEN_PROXY_SHARE_VERIFICATION` | `0` | Show all hubs paired in the app whether a captcha needs you |
 | `QWEN_PROXY_NTFY_TARGET` | `verify` | Where a tap takes you: verification page (`verify`), Jump Desktop web (`jump`) or no link (`none`) |
 | `QWEN_PROXY_CAPTCHA_SOLVE` | `0` | `1`: drag Qwen's slider captcha once by itself before calling you |
 | `QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS` | `1` | `2`: allow a second drag after the slider snapped back or said it failed |
@@ -666,6 +668,12 @@ Get a **CAPTCHA needed** alert when the web route is waiting for manual verifica
    - **[Web push](https://ntfy.sh/app) (no app install):** On Android, use Chrome or Firefox. On iPhone (iOS 16.4+), open the site in Safari, choose **Share → Add to Home Screen**, then open it from that icon. A regular iOS tab can't receive background push. Subscribe, allow notifications and enable background notifications. [Reopen the web app at least weekly](https://docs.ntfy.sh/subscribe/web/).
    - **Mobile app:** Install ntfy and allow notifications. On Android the dashboard's link opens the app and subscribes; on iPhone, add the topic by its name.
 3. Choose what a tap opens (`QWEN_PROXY_NTFY_TARGET`) and send a test alert. The page says whether the server took it.
+
+**Using two computers?** Sign in to the Qwen account you want on each computer and set up **Settings → Phone alerts** on each. Pairing doesn't copy sessions or alert settings. Enter the same private topic URL on both, or subscribe your phone to both topics.
+
+Give each computer a nonpersonal label such as `Flow Z13` (`QWEN_PROXY_NTFY_DEVICE` or `NEURA_NTFY_DEVICE`). Use up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores. The label appears in captcha, login and test alert titles, for example **CAPTCHA needed - Flow Z13**. Leave it blank to keep the original titles.
+
+Independently of ntfy, turn on `QWEN_PROXY_SHARE_VERIFICATION` (`NEURA_SHARE_VERIFICATION`, off by default) to show whether a captcha needs you on this computer's card under **Local models → Devices** on [every hub paired in the app](docs/LOCAL.md#private-devices). This shares only a yes/no answer, not an email address or session.
 
 In a terminal: `neura config set QWEN_PROXY_NTFY_URL "https://<server>/<topic>"`, a restart, then `neura notify-test`. Your own HTTPS ntfy server works the same way, also on the page.
 
@@ -1461,6 +1469,8 @@ Grouped as on the dashboard's Settings tab. Click a group to open it.
 | `QWEN_PROXY_CAPTCHA_SOUND` | `1` | Beep while a [captcha](#captchas) waits |
 | `QWEN_PROXY_CAPTCHA_FOCUS` | `1` | Bring the browser window to the front for a captcha |
 | `QWEN_PROXY_NTFY_URL` | empty (off) | Full HTTPS topic URL for [mobile alerts with ntfy](#mobile-alerts-with-ntfy). Secret: the dashboard shows it only when you ask for it |
+| `QWEN_PROXY_NTFY_DEVICE` | empty | [Alert title](#mobile-alerts-with-ntfy) label: up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores |
+| `QWEN_PROXY_SHARE_VERIFICATION` | `0` | `1`: share yes/no captcha status with all [hubs paired in the app](docs/LOCAL.md#private-devices), independently of ntfy |
 | `QWEN_PROXY_NTFY_TARGET` | `verify` | Alert link: `verify` (WireGuard dashboard if available), `jump` (Jump Desktop web) or `none` (text only) |
 | `QWEN_PROXY_BACKOFF` | `5` | After a [captcha](#captchas), or when the tab reloaded under two requests within 5 minutes: seconds between Qwen requests for the next 5 minutes (`0` = off) |
 | `QWEN_PROXY_BLOCK_BACKOFF` | `300` | Local web cooldown in seconds after a [verification block](#captchas) (503 `qwen_blocked`) |

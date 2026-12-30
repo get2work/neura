@@ -9,7 +9,8 @@ export const EXPERTS = "Only for experts";
 // `fold`: the rows are under this line, below what sets them up.
 const OWN = [
   { name: ALERTS, description: "Get an alert when Qwen needs you to solve a captcha or sign in.",
-    keys: ["QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET"], fold: "An ntfy address of your own, and the settings by name" },
+    keys: ["QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET", "QWEN_PROXY_NTFY_DEVICE", "QWEN_PROXY_SHARE_VERIFICATION"],
+    fold: "An ntfy address of your own, and the settings by name" },
   { name: TUNNEL, description: "Open this dashboard on your phone and your other devices, over your own WireGuard network.", keys: ["QWEN_PROXY_WIREGUARD"] },
 ];
 const MORE = {

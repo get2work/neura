@@ -65,11 +65,13 @@ function deviceCard(id, current) {
   const status = el("span");
   const address = note();
   const model = note();
+  const verification = el("div", { class: "panel-sub", role: "status", hidden: true });
   const graphs = deviceGraphs();
   const facts = el("dl", { class: "kv" });
   const details = el("details", {}, el("summary"), facts);
   const node = el("article", { class: `device-card${current ? " device-current" : ""}`, "data-device": id },
-    el("div", { class: "toolbar" }, title, el("span", { class: "spacer" }), status), address, model, graphs.node, details);
+    el("div", { class: "toolbar" }, title, el("span", { class: "spacer" }), status), address,
+    el("div", {}, verification, model), graphs.node, details);
   let shown;
   function update(device) {
     const { name, online, latency_ms, snapshot, error } = device;
@@ -77,6 +79,12 @@ function deviceCard(id, current) {
     setText(address, join(device.address, peerID(id), units(latency_ms, "ms")));
     setText(status, online == null ? "Checking" : online ? "Online" : "Offline");
     status.className = `device-state ${online == null ? "muted" : online ? "badge-ok" : "badge-bad"}`;
+    const needed = online === true && snapshot?.qwen_verification === true;
+    if (verification.hidden === needed) {
+      verification.hidden = !needed;
+      fill(verification, needed && el("span", { class: "device-state badge-warn", text: "Qwen verification needed" }),
+        needed && (id === HERE ? " Complete it on this computer." : " Complete it on that device."));
+    }
     graphs.update(device);
     const state = snapshot?.state === "ready" ? snapshot.verified === true ? "Ready · Verified" : "Unverified" : snapshot?.state;
     setText(model, online == null ? "Reading status…" : !online ? error || "Not reachable"

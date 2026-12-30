@@ -7,6 +7,8 @@ import { ask, postAsking } from "./asking.js";
 import { button, choiceList, copyLine, outcome, outside, runner } from "./setup_parts.js";
 
 const TARGET = "QWEN_PROXY_NTFY_TARGET";
+const DEVICE = "QWEN_PROXY_NTFY_DEVICE";
+const SHARE = "QWEN_PROXY_SHARE_VERIFICATION";
 const PUBLIC = "https://ntfy.sh";
 
 function device() {
@@ -37,6 +39,7 @@ export function createAlerts({ changed, goTo }) {
   let tunnel;
   let requests = 0;
   let target = null; // the choice being saved
+  let draft = null;
 
   const state = el("span", { class: "badge" });
   const says = el("span", { tabindex: "-1" });
@@ -51,14 +54,35 @@ export function createAlerts({ changed, goTo }) {
   const steps = el("section", { class: "setup-steps", "aria-label": "Subscribe a phone", hidden: true });
   const targets = choiceList("alert-target", "Where a tap on the alert leads", pick);
   const toTunnel = button("Go to WireGuard", () => goTo("WireGuard"), "btn-link");
-  const body = el("div", { class: "setup-body" }, el("p", { class: "setup-state" }, state, says), offNote, actions, told.node, steps, targets.node, toTunnel);
+
+  const labelResult = outcome();
+  labelResult.node.id = "alert-device-result";
+  const shareResult = outcome();
+  const label = el("input", { id: "alert-device", class: "input", type: "text", placeholder: "Flow Z13", autocomplete: "off", spellcheck: "false",
+    "aria-describedby": "alert-device-hint alert-device-result", oninput() {
+      draft = label.value === data.device ? null : label.value;
+      saveLabel.disabled = draft === null;
+      label.removeAttribute("aria-invalid");
+      labelResult.say("");
+    } });
+  const saveLabel = el("button", { class: "btn", type: "submit", text: "Save label" });
+  const labelForm = el("form", { class: "field", hidden: true, onsubmit: submitLabel },
+    el("label", { for: label.id, text: "Device label" }), el("div", { class: "setting-row" }, label, saveLabel),
+    el("p", { class: "inline-note", id: "alert-device-hint", text: "The ntfy server and all subscribers see this label in alert titles. Use a nonpersonal name or leave it blank. Neura won’t add your hostname." }), labelResult.node);
+  const share = el("input", { id: "alert-share", type: "checkbox", role: "switch", class: "switch", autocomplete: "off",
+    "aria-describedby": "alert-share-hint", onchange: () => saveOption(SHARE, String(share.checked)) });
+  const shareLine = el("div", { class: "field", hidden: true }, el("label", { class: "check", for: share.id }, share, "Share Qwen verification status"),
+    el("p", { class: "inline-note", id: "alert-share-hint", text: "Tell all paired hubs if Qwen needs you to solve a captcha here, even with phone alerts off. They get a yes or no, not account names or session access." }), shareResult.node);
+  const elsewhere = el("p", { class: "setup-note" });
+  const options = el("div", { class: "setup-form", hidden: true }, labelForm, shareLine, elsewhere);
+  const body = el("div", { class: "setup-body" }, el("p", { class: "setup-state" }, state, says), offNote, actions, told.node, steps, targets.node, toTunnel, options);
   const node = el("div", { class: "setup", hidden: true }, body);
   const { run, busy } = runner(body, told, says);
 
   function draw() {
     const known = data.server !== null; // the visitor is trusted, even if the setting itself is out of reach
     setBadge(state, data.on ? "On" : "Off", data.on ? "ok" : "outline");
-    setText(says, [data.on && known ? `Alerts go through ${data.server}.` : null, data.message].filter(Boolean).join(" ") || "Only the computer itself tells you when Qwen needs you.");
+    setText(says, [data.on && known ? `Alerts go through ${data.server}.` : null, data.message].filter(Boolean).join(" ") || "No alerts go to your phone.");
     turnOn.hidden = offNote.hidden = data.on || !data.changeable;
     if (!data.on || !known) forget();
     show.hidden = test.hidden = !data.on || !known || !steps.hidden; // the steps have their own
@@ -68,10 +92,16 @@ export function createAlerts({ changed, goTo }) {
     const choices = data.targets ?? [];
     targets.show(choices.map(({ value, label, needs, note }) => ({ value, label, hints: [needs], missing: note })), target ?? data.target);
     toTunnel.hidden = targets.node.hidden || !choices.some((choice) => choice.value === "verify" && choice.value === data.target && !choice.ready);
+    drawOptions();
   }
 
   function take(fresh) {
     reads++;
+    if (fresh.device !== data?.device && (draft === null || typeof fresh.device !== "string")) {
+      labelResult.say("");
+      label.removeAttribute("aria-invalid");
+    }
+    if (fresh.share_verification !== data?.share_verification) shareResult.say("");
     data = fresh;
     node.hidden = false;
     draw();
@@ -150,12 +180,81 @@ export function createAlerts({ changed, goTo }) {
   });
 
   const turnOff = () => run("", async () => {
-    const text = "Only the computer itself then tells you when Qwen needs you. The topic is forgotten: for alerts later on, every phone has to subscribe to a new one.";
+    const text = "The topic is forgotten: for alerts later on, every phone has to subscribe to a new one."
+      + (data.share_verification ? " Verification sharing stays on." : "");
     if (!await ask("Turn off phone alerts?", text, "Turn off")) return null;
     take(await post("/alerts/off"));
     changed();
     return turnOn;
   });
+
+  // ---- host settings, independent of the ntfy topic ----
+
+  function drawOptions() {
+    // An older server omits these fields. An untrusted visitor gets null, even with alerts on.
+    labelForm.hidden = typeof data.device !== "string";
+    shareLine.hidden = typeof data.share_verification !== "boolean";
+    options.hidden = labelForm.hidden && shareLine.hidden;
+    if (labelForm.hidden || draft === data.device) draft = null;
+    const value = labelForm.hidden ? "" : draft ?? data.device;
+    if (label.value !== value) label.value = value;
+    const overrides = data.overridden ?? {};
+    label.disabled = labelForm.hidden || Boolean(overrides.device);
+    saveLabel.disabled = label.disabled || draft === null;
+    share.checked = !shareLine.hidden && data.share_verification;
+    share.disabled = shareLine.hidden || Boolean(overrides.share_verification);
+    setText(elsewhere, [!labelForm.hidden && overrides.device && `Device label is set ${overrides.device}.`,
+      !shareLine.hidden && overrides.share_verification && `Verification sharing is set ${overrides.share_verification}.`].filter(Boolean).join(" "));
+  }
+
+  function submitLabel(event) {
+    event.preventDefault();
+    if (saveLabel.disabled) return;
+    if (label.value && (!/^[a-zA-Z0-9 ._-]{1,32}$/.test(label.value) || !label.value.trim())) {
+      label.setAttribute("aria-invalid", "true");
+      labelResult.say("Use 1 to 32 letters (A-Z, a-z), digits, spaces, hyphens, dots or underscores, or clear the label.", "error");
+      label.focus();
+      return;
+    }
+    saveOption(DEVICE, label.value || null);
+  }
+
+  function saveOption(key, value) {
+    const naming = key === DEVICE;
+    const input = naming ? label : share;
+    if (input.disabled) return;
+    const result = naming ? labelResult : shareResult;
+    return run("", async () => {
+      reads++;
+      result.say("Saving");
+      try {
+        const title = naming ? "Change the device label?" : "Change verification sharing?";
+        const answer = await postAsking("/settings", { key, value }, { title });
+        if (!answer) result.say("Not changed.");
+        else if (!answer.ok) result.say(`Not saved: ${answer.message ?? "No confirmation from Neura."}`, "error");
+        else {
+          if (answer.applied === false || answer.restart) {
+            const note = answer.note ?? (answer.restart ? "restart required." : "another source of this setting wins.");
+            result.say(`Saved, but not in use: ${note}`);
+          } else if (naming) {
+            data.device = value ?? "";
+            if (label.value === data.device) result.say(value ? "Device label saved." : "Device label cleared.", "ok");
+          } else {
+            data.share_verification = value === "true";
+            result.say(`Verification sharing is ${data.share_verification ? "on" : "off"}.`, "ok");
+          }
+          changed();
+        }
+      } catch (error) {
+        if (error.network) {
+          result.say(`Could not confirm the change: ${error.message}`, "error");
+          changed();
+        } else result.say(`Not saved: ${error.fields?.value ?? error.message}`, "error");
+      }
+      drawOptions();
+      return input;
+    });
+  }
 
   // ---- where a tap leads ----
 
@@ -194,6 +293,6 @@ export function createAlerts({ changed, goTo }) {
     hide() {
       if (!document.hidden) forget();
     },
-    unsaved: () => [],
+    unsaved: () => draft === null ? [] : ["Device label"],
   };
 }

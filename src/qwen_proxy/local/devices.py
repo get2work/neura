@@ -267,7 +267,7 @@ def snapshot(data: dict) -> dict:
                "telemetry", "profiles", "can_restore", "effective", "requested", "revision"}
     redacted = {"api_key", "key", "secret", "token", "token_env", "logs", "log", "events", "error", "message",
                 "url", "endpoint", "path", "headers", "authorization", "stderr", "stdout", "raw", "prompt_text",
-                "stamp", "config_stamp", "removable", "can_remove"}
+                "stamp", "config_stamp", "removable", "can_remove", "qwen_verification"}
 
     def clean(item: Any) -> Any:
         if isinstance(item, dict):
@@ -300,6 +300,8 @@ async def _control(device: _Device, action: dict) -> tuple[dict, dict]:
         scopes = response.headers.get("X-QP-Local-Allow", "").split(",")
         flags = {key: getattr(device, key) and key.removeprefix("allow_") in scopes for key in _FLAGS}
         result = snapshot(data)
+        if device.paired and action["path"] != "/local/plan" and type(data.get("qwen_verification")) is bool:
+            result["qwen_verification"] = data["qwen_verification"]
         if not flags["allow_management"]:
             result.pop("fallback", None)
         return result, flags

@@ -25,6 +25,7 @@ from ..mcp.http import _local_request
 from ..providers.errors import ProviderError
 from ..settings import get_settings
 from . import eventlog
+from .local_api import _add_verification, _direct_dashboard
 from .provider_api import _trusted
 
 _HEADERS = {"host", "accept", "accept-encoding", "content-type", "content-length", "connection", "user-agent",
@@ -96,6 +97,8 @@ async def _execute(request: Request, action: dict, scopes: set[str], secret: str
     if status != 200:
         return _failure(status)
     data = devices.snapshot(json.loads(result))
+    if request.scope.get("paired_peer") and "state" in data:
+        _add_verification(data)
     if "management" not in scopes:
         data.pop("fallback", None)
     reply = JSONResponse(data, headers={"X-QP-Local-Allow": ",".join(sorted(scopes))})
@@ -173,7 +176,12 @@ def add_device_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     @router.get("/ui/api/local/devices")
     async def local_devices(request: Request) -> dict:
         _trusted(request)
-        return {"devices": await devices.overview()}
+        rows = await devices.overview()
+        if not _direct_dashboard(request):
+            for row in rows:
+                if row.get("snapshot"):
+                    row["snapshot"].pop("qwen_verification", None)
+        return {"devices": rows}
 
     @router.post("/ui/api/local/device", dependencies=writes)
     async def local_device(request: Request) -> dict:
@@ -182,7 +190,10 @@ def add_device_routes(router: APIRouter, writes: Sequence[Any]) -> None:
         if "binding" in action and not isinstance(action["binding"], str):
             raise devices.forbidden()
         binding = action.pop("binding", None)
-        return await devices.manage(action.pop("device", None), action, binding=binding)
+        result = await devices.manage(action.pop("device", None), action, binding=binding)
+        if not _direct_dashboard(request):
+            result.pop("qwen_verification", None)
+        return result
 
     @router.post(devices.PEER_PATH, include_in_schema=False)
     async def local_peer(request: Request) -> Response:

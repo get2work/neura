@@ -124,6 +124,8 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   over WireGuard, Jump Desktop, or no link. *Subscribe a phone* shows the topic again; *New topic* means subscribing again on every device.
   Anyone with the topic can read and send alerts. The page does not put it in the dashboard address or browser storage. *Turn off* forgets it.
   To use your own server, unfold the settings below the choices and save the full HTTPS topic address.
+  Set an optional [device label](../README.md#mobile-alerts-with-ntfy) for captcha, login and test alert titles on each computer.
+  Separately, you can show all [hubs paired in the app](LOCAL.md#private-devices) whether a captcha needs you. This is off by default and doesn't require ntfy.
 - **WireGuard.** Enter this computer's private address and network prefix, for example `10.77.0.5/24`, then *Save* and *Restart now*.
   Every device in that network can do everything on the dashboard, including adding MCP servers that run programs on this computer.
   This does not set up the tunnel. The card shows the current phone address with *Copy* and whether Neura is listening there.

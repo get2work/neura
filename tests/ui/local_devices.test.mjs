@@ -114,6 +114,38 @@ test("side by side host status, shared memory, metrics and permissions survive r
   assert.match(lab.textContent, /Temperature0 °C/);
 });
 
+test("Qwen verification is a live yes/no badge, never a stale detail or a remote control", async (t) => {
+  const lab = remote("lab", { allow_management: false, allow_inference: false, snapshot: { state: "off", qwen_verification: true } });
+  const den = remote("den");
+  const ui = await setup(t, [lab, den]);
+  const [here, first, second] = ui.node.querySelectorAll("article");
+  const refresh = async () => { t.mock.timers.tick(5000); await idle(); };
+  const needed = /Qwen verification needed/;
+  assert.match(first.querySelector(".badge-warn").textContent, needed);
+  assert.match(first.textContent, /Complete.*that device/);
+  assert.equal(first.querySelector("button, a"), null);
+  assert.doesNotMatch(second.textContent, needed);
+  ui.update({ ...ui.here, qwen_verification: true });
+  assert.match(here.textContent, needed);
+  ui.update(null);
+  assert.doesNotMatch(here.textContent, needed);
+  lab.online = false;
+  den.snapshot.qwen_verification = true;
+  await refresh();
+  assert.doesNotMatch(first.textContent, needed);
+  assert.match(second.textContent, needed);
+  lab.online = true;
+  for (const value of [false, null, "true", 1, { name: "private" }, undefined]) {
+    lab.snapshot.qwen_verification = value;
+    await refresh();
+    assert.doesNotMatch(first.textContent, /Qwen verification needed|private/);
+  }
+  ui.failed = true;
+  await refresh();
+  assert.doesNotMatch(ui.node.textContent, needed);
+  assert.ok(ui.calls.every(([method]) => method === "GET"));
+});
+
 test("device details distinguish detected components from private engines and readiness", async (t) => {
   const ui = await setup(t);
   const here = ui.node.querySelector('[data-device="here"]');

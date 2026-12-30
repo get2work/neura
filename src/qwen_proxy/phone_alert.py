@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from . import wireguard
-from .ntfy_config import validate_topic
+from .ntfy_config import validate_device, validate_topic
 from .settings import Settings
 
 if TYPE_CHECKING:
@@ -47,6 +47,12 @@ async def _publish(settings: Settings, account: WebAccount | None = None, *, tes
     if not topic:
         raise ValueError
     headers = {"Title": "CAPTCHA test" if test else "Login needed" if login else "CAPTCHA needed"}
+    try:
+        device = validate_device(settings.ntfy_device)
+    except ValueError:
+        device = ""  # A bad label must not cost the person the alert.
+    if device:
+        headers["Title"] += f" - {device}"
     click = _click(settings, account)
     if click:
         headers["Click"] = click

@@ -20,7 +20,7 @@ from ..settings import get_settings
 from ..tools import _DIRECT_DECODER, _valid_strings
 from . import device_api
 from .dashboard import Forbidden
-from .local_api import _here
+from .local_api import _direct_dashboard
 
 log = logging.getLogger("qwen_proxy.server")
 _PATH = "/ui/api/local/pairing"
@@ -75,8 +75,7 @@ def _arguments(body: dict, fields: tuple[str, ...]) -> list:
 def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     def endpoint(action: str):
         async def pairing(request: Request) -> Response:
-            if (not _here(request) or request.scope["query_string"] or len(request.headers.getlist("x-qp-token")) > 1
-                    or {"via", "x-forwarded", "proxy-authorization"}.intersection(request.headers)):
+            if not _direct_dashboard(request):
                 raise Forbidden("Pair devices only on this computer.")
             try:
                 args = [] if action == "status" else _arguments(await _body(request, _SMALL), _ACTIONS[action])
@@ -126,12 +125,16 @@ async def _peer(app: FastAPI, request: Request) -> Response:
     scopes &= _authorize(pairing, token)
     port = get_settings().port
     internal = Request({
-        "type": "http", "http_version": "1.1", "scheme": "http", "app": app, "local_peer": True,
+        "type": "http", "http_version": "1.1", "scheme": "http", "app": app, "local_peer": True, "paired_peer": True,
         "method": "POST", "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"",
         "server": ("127.0.0.1", port), "client": ("127.0.0.1", 0),
         "headers": [(b"host", f"127.0.0.1:{port}".encode()), (b"content-type", b"application/json")],
     }, request.receive)
-    return await device_api.dispatch(internal, body, scopes, token)
+    reply = await device_api.dispatch(internal, body, scopes, token)
+    # A snapshot can outlive a revocation while the local service gathers telemetry.
+    if "inference" not in body and get_settings().share_verification is True and not scopes <= _authorize(pairing, token):
+        raise devices.forbidden()
+    return reply
 
 
 def create_pairing(app: FastAPI):
