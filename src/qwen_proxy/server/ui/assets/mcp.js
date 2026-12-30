@@ -4,6 +4,7 @@ import { get, post, seg } from "./api.js";
 import { el, setText, stateBox, trunc, none, badge, toggle, fmtTime, plural, fill } from "./dom.js";
 import { openServerForm, openServerDelete, openImport } from "./mcp_form.js";
 import { endpoint } from "./connections.js";
+import { createPairedMcp } from "./paired_mcp.js";
 
 const TOOLS_TIMEOUT = 45000;
 
@@ -17,6 +18,7 @@ export function createMcp(panel) {
   const pathNote = el("p", { class: "muted small" });
   const list = el("div", { class: "servers" });
 
+  const paired = createPairedMcp();
   const incoming = endpoint("Local MCP");
   const hint = el("p", { class: "panel-sub" });
   const offered = el("p", { class: "panel-sub" }, "Tools: ", el("code", { text: "ask_qwen" }), ", ",
@@ -30,6 +32,7 @@ export function createMcp(panel) {
   updateEndpoint();
   panel.append(
     el("div", { class: "panel-head" }, el("h2", { text: "MCP" })),
+    paired.node,
     el("section", { class: "card mcp-incoming", "aria-labelledby": "mcp-incoming-title" },
       el("h3", { id: "mcp-incoming-title", text: "Incoming connections" }), hint,
       el("dl", { class: "endpoints" }, incoming.node), offered,
@@ -104,6 +107,7 @@ export function createMcp(panel) {
   function forget(c) {
     c.node.remove();
     cards.delete(c.server.name);
+    paired.servers([...cards.values()].map((item) => item.server));
     load();
   }
 
@@ -113,6 +117,7 @@ export function createMcp(panel) {
     if (updatedServer && updatedServer.name) {
       show(c, updatedServer);
       syncTools(c);
+      paired.servers([...cards.values()].map((item) => item.server));
     }
   }
 
@@ -231,6 +236,7 @@ export function createMcp(panel) {
 
   function render(data) {
     const servers = Array.isArray(data.servers) ? data.servers : [];
+    paired.servers(servers);
     warning.hidden = !data.warning;
     setText(warning, data.warning ?? "");
     fill(pathNote, data.path
@@ -268,6 +274,7 @@ export function createMcp(panel) {
       render(data);
       setText(updated, `Updated ${fmtTime(new Date())}`);
     } catch (error) {
+      paired.servers([]);
       if (hasData) setText(updated, `Not updated: ${error.message}`);
       else state.error(error.message, load);
     } finally {
@@ -275,5 +282,5 @@ export function createMcp(panel) {
     }
   }
 
-  return { show: load, hide() {}, updateEndpoint };
+  return { show() { paired.show(); return load(); }, hide: paired.hide, unsaved: paired.unsaved, updateEndpoint };
 }

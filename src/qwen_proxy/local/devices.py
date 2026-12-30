@@ -95,8 +95,8 @@ def valid_token(value: str) -> bool:
 
 
 def _device(row: dict, *, paired: bool = False) -> _Device:
-    credential = "token" if paired else "token_env"
-    if not isinstance(row, dict) or row.keys() - {"id", "name", "endpoint", "sha256", credential, *_FLAGS}:
+    extra = {"token", "mcp"} if paired else {"token_env"}
+    if not isinstance(row, dict) or row.keys() - {"id", "name", "endpoint", "sha256", *extra, *_FLAGS}:
         raise ValueError
     key, name = row["id"], row["name"]
     if (not re.fullmatch(_SLUG, key) or len(key) > 64 or key in ("local", "auto", "self", "here")

@@ -28,6 +28,7 @@ T = TypeVar("T")
 _FLAGS = {"allow_inference", "allow_management", "allow_automatic"}
 _PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 _LIMIT = 128 * 1024
+MAX_MCP_TOOLS = 256
 
 
 class _Row(dict):
@@ -49,6 +50,27 @@ def browser_id(value: object) -> bool:
                                          and accounts.is_account_id(value))
 
 
+def mcp_name(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value))
+
+
+def _validate_mcp(share: dict) -> None:
+    if (not isinstance(share, dict) or share.keys() != {"revision", "tools"}
+            or not re.fullmatch(r"[0-9a-f]{32}", share["revision"])
+            or not isinstance(share["tools"], list) or len(share["tools"]) > MAX_MCP_TOOLS):
+        raise ValueError
+    seen = set()
+    for item in share["tools"]:
+        if (not isinstance(item, dict) or item.keys() != {"server", "tool", "stamp"}
+                or not mcp_name(item["server"]) or not mcp_name(item["tool"])
+                or not re.fullmatch(r"[0-9a-f]{64}", item["stamp"])):
+            raise ValueError
+        key = item["server"], item["tool"]
+        if key in seen:
+            raise ValueError
+        seen.add(key)
+
+
 def _validate(data: dict) -> None:
     if not isinstance(data, dict) or data.keys() != {"port", "address", "inbound", "outbound"}:
         raise ValueError
@@ -66,6 +88,9 @@ def _validate(data: dict) -> None:
             fields = {"id", "name", *_FLAGS, *extra}
             if not isinstance(row, dict):
                 raise ValueError
+            if "mcp" in row:
+                fields.add("mcp")
+                _validate_mcp(row["mcp"])
             if inbound and "qwen" in row:
                 fields.add("qwen")
                 share = row["qwen"]
@@ -99,7 +124,12 @@ def _validate(data: dict) -> None:
         for key in (("id", "digest") if inbound else ("id", "endpoint", "token")):
             if len({row[key] for row in rows}) != len(rows):
                 raise ValueError
-    names = {row["name"] for row in data["inbound"] + data["outbound"]}
+    pairs = data["inbound"] + data["outbound"]
+    if len({row["id"] for row in pairs}) != len(pairs):
+        raise ValueError  # MCP addresses a pair by its local ID in either direction.
+    names = {row["name"] for row in pairs}
+    names.update(item[key] for row in pairs for item in row.get("mcp", {}).get("tools", [])
+                 for key in ("server", "tool"))
     digests = {row["digest"] for row in data["inbound"]}
     if (names & digests or any(row["token"] in names for row in data["outbound"])
             or any(hashlib.sha256(name.encode()).hexdigest() in digests for name in names if len(name) == 64)):
@@ -292,7 +322,10 @@ def mutate(edit: Callable[[dict], T]) -> T:
         data = _load(folder)
         result = edit(data)
         _validate(data)
-        _save(folder / "pairs.json", (json.dumps(data) + "\n").encode(), replace=True)
+        raw = (json.dumps(data) + "\n").encode()
+        if len(raw) > _LIMIT:
+            raise ValueError
+        _save(folder / "pairs.json", raw, replace=True)
         return result
 
 

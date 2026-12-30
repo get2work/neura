@@ -33,6 +33,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any, TypeVar
 
 from fastapi import FastAPI, Request
@@ -91,7 +92,7 @@ from ..rotation import Ask, Member, moving_groups
 from ..settings import check_settings, display_url, get_settings
 from ..signin import SIGNINS
 from ..terminal import product, program
-from . import code_moving, device_api, eventlog, moving, pair_api, shared
+from . import code_moving, device_api, eventlog, moving, pair_api, paired_mcp, shared
 from .dashboard import install_dashboard
 from .errors import install_handlers, sse_error_frame
 from .eventlog import note
@@ -1284,6 +1285,8 @@ async def _watch_updates() -> None:
 def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
     """Build the server. ``backend_factory`` (sync or async) replaces ``client.get_backend``, for tests."""
 
+    from ..mcp.tool_bridge import ToolBridge
+
     mcp = McpEndpoint()
     first_uses: set[asyncio.Future[None]] = set()
 
@@ -1312,7 +1315,15 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         checking = asyncio.ensure_future(_watch_updates()) if backend_factory is None else None
         code_login = asyncio.ensure_future(_offer_code_login(browser_done))
         pairing = app.state.pairing if settings.ui else None
+        bridge = app.state.tool_bridge if settings.ui else None
         try:
+            mcp.tool_bridge = None
+            if bridge is not None:
+                try:
+                    await asyncio.wait_for(bridge.start(), SHUTDOWN_SECONDS)
+                    mcp.tool_bridge = bridge
+                except Exception:
+                    log.warning("Could not start paired tools.")
             async with mcp.run(settings):
                 MLX.start(settings)
                 providers.local.start_lifespan()
@@ -1332,7 +1343,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         finally:
             if settings.ui:
                 eventlog.uninstall()
-            await shutdown(app, pairing, starting, checking, code_login)
+            mcp.tool_bridge = None
+            await shutdown(app, pairing, bridge, starting, checking, code_login)
 
     async def write_records(seconds: float) -> None:
         """The records of chats and sends, for ``seconds`` at most: a disk that hangs keeps nothing from being closed."""
@@ -1344,7 +1356,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             log.warning("the last records of %s are not on disk yet; the shutdown goes on", " and ".join(
                 what for what, ok in zip(("chats", "sends"), written, strict=True) if not ok))
 
-    async def shutdown(app: FastAPI, pairing, *tasks: asyncio.Future[None] | None) -> None:
+    async def shutdown(app: FastAPI, pairing, bridge, *tasks: asyncio.Future[None] | None) -> None:
         """Close everything at once, in SHUTDOWN_SECONDS at most."""
         from .. import code
         from ..chat_log import CHATS
@@ -1377,18 +1389,19 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             await LOGIN.close()
             await code.close()
 
-        async def close_pairing() -> None:
+        async def close_private(service, label: str) -> None:
             try:
-                await pairing.close()
+                await service.close()
             except Exception:
-                log.warning("Could not close device pairing.")
+                log.warning("Could not close %s.", label)
 
         closing = {asyncio.ensure_future(work): what for what, work in (
             ("the local assistant", MLX.close()), ("local inference", providers.local.close()),
             ("the phone alerts", phone_alert.close()),
             ("the added accounts", added_accounts()), ("the Qwen backend", web()), ("the Qwen Code route", qwen_code()))}
-        if pairing is not None:
-            closing[asyncio.ensure_future(close_pairing())] = "device pairing"
+        for service, label in ((pairing, "device pairing"), (bridge, "paired tools")):
+            if service is not None:
+                closing[asyncio.ensure_future(close_private(service, label))] = label
         done, late = await asyncio.wait(closing, timeout=SHUTDOWN_SECONDS)
         for part in done:
             if not part.cancelled() and part.exception() is not None:
@@ -1851,6 +1864,11 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
     app.state.shared_backend = get_backend
     app.state.shared_turns = set()
     app.state.pairing = pair_api.create_pairing(app)
+
+    def local_ready(model: str) -> bool:
+        return isinstance(model, str) and model == paired_mcp.ready_model(providers.local)
+
+    app.state.tool_bridge = ToolBridge(local_ready=local_ready, turn=partial(paired_mcp.turn, app.state))
 
     def qwen_only(request: Request, body: dict[str, Any]) -> None:
         if selector(request, body) not in (None, "qwen"):

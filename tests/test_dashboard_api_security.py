@@ -104,8 +104,9 @@ def test_no_get_starts_calls_or_changes_anything(app, mcp_path, probes, isolated
     assert ("GET", "/ui/api/local/devices") in routes
     assert ("GET", "/ui/api/local/pairing") in routes
     assert ("GET", "/ui/api/paired-qwen") in routes
+    assert ("GET", "/ui/api/paired-mcp") in routes
     private = ("/ui/api/live-check", "/ui/api/providers", "/ui/api/local", "/ui/api/local/devices",
-               "/ui/api/local/pairing", "/ui/api/paired-qwen")
+               "/ui/api/local/pairing", "/ui/api/paired-qwen", "/ui/api/paired-mcp")
     for _, path in routes:
         for headers in ({}, {"Sec-Fetch-Site": "same-origin"}):
             # TestClient's peer is not loopback. Even progress is private to trusted callers.
@@ -147,6 +148,7 @@ def test_every_write_needs_the_page_itself(app, mcp_path, probes, headers):
             ("POST", "/ui/api/mcp/files"), ("POST", "/ui/api/captcha/focus"), ("POST", "/ui/api/captcha/recheck"),
             ("POST", "/ui/api/account/recheck"), ("POST", "/ui/api/paired-qwen/share"), ("POST", "/ui/api/paired-qwen/chat"),
             ("POST", "/ui/api/mcp/files/tools"), ("POST", "/ui/api/mcp/import/claude/list")} <= set(routes)
+    assert {("POST", "/ui/api/paired-mcp/" + action) for action in ("preview", "share", "run")} <= set(routes)
     actions = ("detect", "restart", "restore", "download", "benchmark", "benchmark/cancel", "benchmark/apply",
                "device", "remove/preview", "remove", "pairing/invite", "pairing/cancel", "pairing/join",
                "pairing/permissions", "pairing/revoke", "pairing/forget")

@@ -19,7 +19,7 @@ from ..local import devices, transport
 from ..providers.errors import ProviderError
 from ..settings import get_settings
 from ..tools import _DIRECT_DECODER, _valid_strings
-from . import device_api, paired_qwen
+from . import device_api, paired_mcp, paired_qwen
 from .dashboard import Forbidden
 from .local_api import _direct_dashboard
 
@@ -51,10 +51,17 @@ async def _body(request: Request, limit: int) -> dict:
         if len(data) + len(chunk) > limit:
             raise ProviderError("too_large", "Request too large.", 413)
         data.extend(chunk)
+    if len(data) > _SMALL:
+        return await asyncio.to_thread(_decode, data, length)
+    return _decode(data, length)
+
+
+def _decode(data: bytearray, length: str | None) -> dict:
     try:
         body = _DIRECT_DECODER.decode(data.decode("utf-8"))
         if (length is None or int(length) == len(data)) and isinstance(body, dict) and _valid_strings(body):
-            if "qwen" in body and len(data) > paired_qwen.MAX_BODY:
+            if ("qwen" in body and len(data) > paired_qwen.MAX_BODY
+                    or "mcp" in body and len(data) > paired_mcp.MAX_BODY):
                 raise ProviderError("too_large", "Request too large.", 413)
             return body
     except (ValueError, RecursionError):
@@ -127,6 +134,33 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
             raise ProviderError("paired_qwen", "Paired Qwen request failed. Refresh and check sharing.", status) from None
         return paired
 
+    def mcp_endpoint(action: str):
+        async def paired(request: Request) -> Response:
+            if not _direct_dashboard(request):
+                raise Forbidden("Use paired tools only on this computer.")
+            try:
+                body = None
+                if action != "status":
+                    limit = _SMALL if action == "preview" else paired_mcp.MAX_BODY
+                    body = await asyncio.wait_for(_body(request, limit), 15)
+                work = paired_mcp.dashboard(request, action, body)
+                if action in ("preview", "run"):
+                    return JSONResponse(await _while_connected(request, work))
+                return JSONResponse(await work)
+            except QwenError as exc:
+                status = exc.http_status
+            except asyncio.TimeoutError:
+                status = 504
+            except Exception:
+                status = 503
+            raise ProviderError("paired_mcp", "Paired tools request failed. Refresh and check sharing.", status) from None
+        return paired
+
+    path = "/ui/api/paired-mcp"
+    router.get(path, name="paired_mcp_status")(mcp_endpoint("status"))
+    for action in ("preview", "share", "run"):
+        router.post(f"{path}/{action}", name="paired_mcp_" + action, dependencies=writes)(mcp_endpoint(action))
+
     path = "/ui/api/paired-qwen"
     router.get(path, name="paired_qwen_status")(qwen_endpoint("status"))
     for action in ("share", "chat"):
@@ -164,10 +198,13 @@ async def _peer(app: FastAPI, request: Request) -> Response:
         return JSONResponse(await pairing.redeem(await _body(request, _SMALL)))
 
     token = headers.get(devices.PEER_HEADER, "")
-    scopes = _authorize(pairing, token)
+    scopes = await asyncio.to_thread(_authorize, pairing, token)
     body = await _body(request, transport._MAX_REQUEST)
     # A slow upload must not outlive a revocation or gain new permissions.
-    scopes &= _authorize(pairing, token)
+    scopes &= await asyncio.to_thread(_authorize, pairing, token)
+    if "mcp" in body:
+        work = app.state.tool_bridge.peer(token, body)
+        return JSONResponse(await _while_connected(request, work))
     if "qwen" in body:
         work = paired_qwen.peer(app, token, body)
         if body["qwen"] == "chat":

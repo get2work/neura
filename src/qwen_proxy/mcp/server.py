@@ -14,6 +14,7 @@ import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ log = logging.getLogger("qwen_proxy.mcp.server")
 
 CATALOG_TTL = 60.0
 MAX_AGENT_STEPS = 50
+_paired_agent = ContextVar("paired_agent", default=False)
 
 HttpFn = Callable[[str, str, "dict | None", float], Awaitable[dict]]
 """``http(method, url, payload, timeout)`` -> decoded JSON object."""
@@ -136,6 +138,7 @@ class QwenTools:
         mcp_config: Path | None = None,
         http: HttpFn | None = None,
         manager_factory: Callable[..., McpManager] = McpManager,
+        tool_bridge: Any = None,
     ) -> None:
         self.api = api_base(url)
         self.root = self.api[: -len("/v1")]
@@ -144,6 +147,7 @@ class QwenTools:
         self.mcp_config = mcp_config
         self._http: HttpFn = http or _default_http
         self._manager_factory = manager_factory
+        self.tool_bridge = tool_bridge
         self._catalog: tuple[float, list[str]] | None = None
 
     async def _call(self, method: str, url: str, payload: dict | None, timeout: float) -> dict:
@@ -245,6 +249,28 @@ class QwenTools:
             raise ToolError("task is required")
         if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= MAX_AGENT_STEPS:
             raise ToolError(f"max_steps must be an integer from 1 to {MAX_AGENT_STEPS}")
+        if _paired_agent.get():
+            raise ToolError("Cannot run a nested agent.")
+        if servers is not None and (not isinstance(servers, (list, tuple))
+                                    or not all(isinstance(s, str) for s in servers)):
+            raise ToolError("servers must be a list of names")
+        if servers and any(s.startswith("paired:") for s in servers):
+            from . import peer_tools
+
+            if model is None:
+                raise ToolError("Paired tools require an explicit local/<slug> model.")
+
+            async def local(method: str, url: str, payload: dict | None, timeout: float) -> dict:
+                transport = peer_tools.local_http if self._http is _default_http else self._http
+                return await transport(method, url, payload, self.timeout if method == "POST" else timeout)
+
+            if self.tool_bridge is None:
+                raise ToolError("Paired tools require a direct local request.")
+            with self.tool_bridge.turn(agent=True):
+                paired = await peer_tools.run(self.tool_bridge, api=self.api, model=model, task=task, system=system,
+                                              servers=list(servers), max_steps=max_steps, http=local)
+            calls = paired["calls"]
+            return "\n".join([paired["answer"], "", f"## Tool calls ({len(calls)})", *calls])
         model_id = build_model_id(self.model if model is None else model)
         await self._check_model(model_id, agent=True)
         provider = model_id if model_id.startswith("local/") else "Qwen"
@@ -308,6 +334,8 @@ class QwenTools:
 
     async def dispatch(self, name: str, arguments: dict | None) -> tuple[str, bool]:
         """Run tool ``name``; returns ``(text, is_error)``."""
+        if _paired_agent.get():
+            return "Cannot call Neura from a paired agent.", True
         handler = {"ask_qwen": self.ask_qwen, "list_qwen_models": self.list_qwen_models,
                    "qwen_agent": self.qwen_agent}.get(name)
         if handler is None:
@@ -381,8 +409,14 @@ def build_server(tools: QwenTools) -> Any:
 
     def specs() -> list[Any]:
         name = product()
-        return [types.Tool.model_validate({**spec, "description": spec["description"].replace("qwen-proxy", name)})
-                for spec in TOOL_SPECS]
+        result = []
+        for spec in TOOL_SPECS:
+            description = spec["description"].replace("qwen-proxy", name)
+            if spec["name"] == "qwen_agent" and tools.tool_bridge is not None:
+                description += (" For shared tools, explicitly select a managed local/<slug> model and only "
+                                "paired:<device>:<revision>:<server> keys in servers.")
+            result.append(types.Tool.model_validate({**spec, "description": description}))
+        return result
 
     if "on_call_tool" in inspect.signature(Server.__init__).parameters:
         async def on_list(ctx: Any, params: Any) -> Any:

@@ -602,7 +602,7 @@ qwen-proxy live-check CHECK [options]  # docs/LIVE_TEST.md; every argument goes 
 
 ## 9. MCP client + agent loop (`agent.py`) [T] test_agent, test_mcp_server
 
-- **Config** for third-party servers: `QWEN_PROXY_MCP_CONFIG` or `~/.qwen-proxy/mcp.json`. `qwen-proxy mcp --mcp-config PATH` overrides the path for that CLI invocation only. No file = no tools. The file needs an `mcpServers` object; anything else is a ConfigError.
+- **Config** for third-party servers: `QWEN_PROXY_MCP_CONFIG` or `~/.qwen-proxy/mcp.json`. `qwen-proxy mcp --mcp-config PATH` overrides the path for that CLI invocation only. No file = no locally configured tools. The file needs an `mcpServers` object; anything else is a ConfigError.
 - **Server entry**: `command`, `args`, `env`, `cwd` (stdio) | `url`, `headers` (streamable HTTP; `type`/`transport: "sse"` = legacy HTTP+SSE), plus `allowedTools`, `autoApprove`, `disabled`, `timeout` (s, default 120).
   - Bad entries are skipped with an error; `disabled` entries are skipped.
   - `${VAR}` and `${VAR:-default}` are expanded at start in command/args/env/cwd/url/headers. An unset variable without a default stays literal, with a warning.
@@ -639,7 +639,7 @@ qwen-proxy live-check CHECK [options]  # docs/LIVE_TEST.md; every argument goes 
 
 - **Streamable HTTP only**: start `qwen-proxy` with the `[mcp]` extra installed and give the local agent the `MCP (HTTP)` URL printed at startup (§3.1). The server owns the MCP session manager for its lifetime. No separate process or port.
 - **Stateless endpoint**: `POST /mcp` without a redirect or session id. No standalone GET stream or session deletion (405). Only local clients and, on the optional private listener, peers in the configured CIDR (§3.1) may connect. Forwarded requests and foreign origins are refused (403), even if the OpenAI API permits that origin.
-- **Settings**: the tools call `/v1` on the proxy's own loopback address and port. `QWEN_PROXY_MCP_MODEL` supplies the default model and `QWEN_PROXY_MCP_TIMEOUT` the timeout per chat reply (§7). The dashboard's MCP tab configures third-party servers (§9), not this endpoint. `qwen_agent` offers only tools approved by `autoApprove` in the proxy's MCP config.
+- **Settings**: the tools call `/v1` on the proxy's own loopback address and port. `QWEN_PROXY_MCP_MODEL` supplies the default model and `QWEN_PROXY_MCP_TIMEOUT` the timeout per chat reply (§7). The dashboard's MCP tab configures third-party servers (§9), not this endpoint. Locally configured tools require `autoApprove` in the proxy's MCP config.
 - **Tools**:
   - `list_qwen_models` preserves exact `local/<slug>` IDs. For local turns, `ask_qwen` and `qwen_agent` check a fresh local-only catalog before sending. An unavailable catalog or model is an error. The suffix, thinking, search and unchecked catalog fallback rules below are Qwen-only.
   - `ask_qwen(prompt, system?, model?, thinking=false, search=false, include_reasoning=false)`:
@@ -647,8 +647,9 @@ qwen-proxy live-check CHECK [options]  # docs/LIVE_TEST.md; every argument goes 
     - Check against `/v1/models` (cached 60 s, 20 s timeout). An unknown model → a tool error listing the base models. An unreachable catalog → send unchecked.
     - A single non-stream chat. With include_reasoning: `## Qwen reasoning\n\n…\n\n## Qwen answer\n\n…`.
   - `list_qwen_models()`: base ids (variants dropped), the default marked `(default)`, a note when the default is missing (not logged in), and a hint about the flags.
-  - `qwen_agent(task, system?, model?, max_steps 1..50 = 10, servers?)`: §9 without an approver. It is an error when there is no config, the config is invalid, `servers` names an unknown server, no runnable tool exists (the message includes a per-server report), or the run stops without an answer.
-    - Output: `answer\n\n## Tool calls (N, S step(s))\n<log>\nTools Qwen could run: …\n[Not allowed without approval (hidden from Qwen): …]\n[Servers not used: …]`.
+  - `qwen_agent(task, system?, model?, max_steps 1..50 = 10, servers?)`: §9 without an approver. For locally configured servers it is an error when there is no config, the config is invalid, `servers` names an unknown server, no runnable tool exists (the message includes a per-server report), or the run stops without an answer.
+    - [Paired tools](GUIDE.md#use-paired-tools-with-a-local-model) require the dashboard enabled, a direct loopback caller, explicit `servers` selectors of the form `paired:<device>:<revision>:<server>` and a verified managed `local/…` model with tools enabled. The owner must allow and auto-approve each tool and share it with this device. No mixed local and paired server lists, implicit selection or fallback. A stale grant fails the run. Paired call summaries give tool names and status, not arguments.
+    - Locally configured servers' output: `answer\n\n## Tool calls (N, S step(s))\n<log>\nTools Qwen could run: …\n[Not allowed without approval (hidden from Qwen): …]\n[Servers not used: …]`.
 - **Error texts for the calling agent** (`explain`): hard block, captcha, 401, 429, 504, unreachable proxy (start `qwen-proxy`), client timeout (check for a captcha, retry or raise `QWEN_PROXY_MCP_TIMEOUT`).
 
 ## 11. Python SDK (optional lane)

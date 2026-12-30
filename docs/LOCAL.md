@@ -149,7 +149,7 @@ If restoration fails, check disk, cached files, drivers and free memory. **Resta
 
 ## Private devices
 
-Use the Mac as the **hub** (where you chat) and the Z13 as the **host** (where the model runs), or swap them. The host owns its model, files, queue and settings. Pairing is optional and one-way. It doesn't copy models or synchronize chats.
+Use the Mac as the **hub** (where you chat) and the Z13 as the **host** (where the model runs), or swap them. The host owns its model, files, queue and settings. Model access is optional and one-way. Pairing doesn't copy models or synchronize chats.
 
 ### Pair in the app
 
@@ -158,7 +158,7 @@ Open Neura directly on both computers and go to **Local models → Devices**. No
 1. **Z13:** Choose **Pair with another Neura instance**. Check **Device name** and **Network address**. If Automatic picks the wrong adapter, choose the address the Mac can reach.
 2. Choose the minimum access below. Select **Create code**, review the confirmation and **Copy code** before leaving the tab. Transfer it privately. Anyone with this code can pair once within five minutes and keep access until revoked. **Cancel code** invalidates an unused code; leaving the tab only hides it.
 3. **Mac:** Choose **Add device**, paste the complete code into **One-time code**, check **Hub display name** and select **Connect device**. Only accept a code from a host you trust with your conversations.
-4. Check **Added to this hub** on the Mac and **Can access this computer** on the Z13. For access in both directions, repeat with the roles reversed.
+4. Check **Added to this hub** on the Mac and **Can access this computer** on the Z13. For model access in both directions, repeat with the roles reversed. [MCP tools](#share-mcp-tools) can go either way over one pairing.
 
 | Access on the host | What the hub can do |
 | --- | --- |
@@ -168,6 +168,23 @@ Open Neura directly on both computers and go to **Local models → Devices**. No
 | **Manage** | Change managed settings, download models, install runtimes, start or stop workers and run benchmarks. Independent of chat permission. |
 
 Trust everyone with access to the hub to use these permissions. Neura listens on one selected private address, never a wildcard, and pins the host's TLS certificate. No cloud relay or network discovery. Don't forward ports or expose the dashboard, API, MCP or engine to the internet. Protect the `local-pairing` directory in Neura's settings: it can contain credentials and a private key.
+
+### Share MCP tools
+
+Keep Neura running on both computers. Open each dashboard locally and reuse the [app pairing](#pair-in-the-app). View only is enough. As hub, the Mac mini polls the Z13 for calls over the pinned TLS link. No extra listener or URL is needed. Sharing is **off by default**, independent of **Manage**, **Chat inference** and [Qwen web sharing](#qwen-on-separate-computers).
+
+**Trust both computers and their users.** You're authorizing the Z13 to run tools that may have broad access on the Mac. Neura doesn't copy settings or relay downstream credentials. Arguments may send parts of your task to the Mac. Descriptions, schemas and results go to the Z13 and its selected local model. Keep secrets out of tool data.
+
+1. **Z13:** In **Local models → Managed**, choose **Qwen4 35B Uncensored**. Check **Advanced safety → Allow tool calls**, save and start the server. Wait for **Inference verified** and check the ID `local/qwen4-35b-uncensored`.
+2. **Mac mini:** Open **MCP → Downstream servers**. On an enabled server choose **Show tools**. Start with one read-only tool you trust. Check **Allowed** and **Always allow**. This lets the tool run without asking you, including for local agents.
+3. **Mac mini:** In **MCP → Share MCP tools**, choose the Z13 and the server. Choose **Preview tools → Start and preview**. Select just the tools to share, choose **Save sharing** and confirm. This replaces that server's selection for the Z13. Repeat per server. You can't share another device's tools.
+4. **Z13:** Open **MCP → Tools from paired devices**, choose **Refresh tools** and select the Mac. Tick the server for this run and check the local model. Enter a **Task**, such as “Use the clock tool to tell me the time on the Mac” if you shared one. Choose **Run with tools**, review and confirm. Check the answer for **Calls** or **No tools called**.
+
+Ordinary **Chat** doesn't use shared tools; a [loopback MCP client](GUIDE.md#use-paired-tools-with-a-local-model) can request them explicitly.
+
+**Stop sharing:** On the Mac, select the Z13 under **Share MCP tools**, choose **Revoke** beside the server and confirm. The devices stay paired. Neither revocation nor **Cancel run** can undo calls already sent. Check **Tool activity** on both computers before retrying.
+
+**After changes:** Saved grants survive a restart. Pending tasks and previews don't. Wait for the managed model to be ready and free, then **Refresh tools**. If a server's settings, approvals or tool definition changed, preview and save again on the Mac. Review the new selection on the Z13; old server keys won't work after a grant changes.
 
 ### Qwen on separate computers
 

@@ -108,6 +108,8 @@ only after output has started. Settings are read at use time with `settings.get_
 | `mcp/agent.py` | `Agent`: the tool loop over `/v1/chat/completions` (§9). |
 | `mcp/http.py` | `McpEndpoint`: stateless Streamable HTTP at `POST /mcp` for loopback clients and, if enabled, permitted WireGuard peers. The app lifespan starts and stops the SDK session manager (§10). |
 | `mcp/server.py` | `build_server` exposes `QwenTools` (`ask_qwen`, `list_qwen_models`, `qwen_agent`) to the MCP client (§10). |
+| `server/paired_mcp.py`, `mcp/tool_bridge.py` | The [loopback dashboard](DASHBOARD.md#paired-mcp-api) and explicit [paired `qwen_agent` runs](GUIDE.md#use-paired-tools-with-a-local-model) use the app's `ToolBridge`. `server/pair_api.py` dispatches tool traffic over the existing pinned TLS `POST /ui/local-peer`. An outbound tool owner polls for callbacks, so [sharing](LOCAL.md#share-mcp-tools) works in either direction without a second listener or exposing `/mcp`. |
+| `mcp/sharing.py`, `mcp/peer_tools.py` | The owner stores grants on each pairing, checks the server configuration and tool definition again at execution and calls its own downstream server. The consumer builds a separate tool list for one task and pins inference to `X-Local-Device: here`. No re-export of another device's tools. |
 
 ## Provider lifecycle
 

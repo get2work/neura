@@ -236,6 +236,10 @@ Under **Devices**, [pair the apps](LOCAL.md#pair-in-the-app) directly on each co
 
 **Recent performance** groups the last 120 local samples in memory by public model ID, not by engine or settings. The graphs show up to 30 recent requests for the selected ID, oldest first, with median and peak. Total time and time to first token (TTFT) are measured at the proxy from the upstream send, including failed attempts when measured. TTFT can include reasoning and does not measure when you first saw text; non-streamed requests have no TTFT measurement. Output speed is reported completion tokens divided by total seconds for successful turns, including the wait. **Request details** shows individual times, results and input and output token counts. Gaps mean missing measurements, not zero.
 
+### Share MCP tools
+
+Open **MCP** (`/ui#mcp`) directly on each computer. On the computer with the downstream servers, grant a particular paired device access to selected tools. On the computer running the model, **Run with tools** uses only the selected servers and local model for one task. This doesn't add tools to **Chat**. See the [Mac mini and Z13 walkthrough](LOCAL.md#share-mcp-tools) and [paired MCP API](#paired-mcp-api).
+
 ### The Chat tab
 
 **Qwen on device** opens the same separate dialog as **Accounts**. Select the host, review the device ID and fixed web model, then choose **Start chat**. Each **Send** includes this dialog's previous turns, not the main chat's history, attachments or API key. The host makes a new Qwen web request and returns one plain-text reply. No tools, relay to another device or fallback. **Stop** can't recall a message already sent. **Close** clears the dialog, not the host account's Qwen history. [Sharing limits and trust](ACCOUNTS.md#qwen-on-paired-devices).
@@ -355,6 +359,19 @@ No dashboard GET starts a model or MCP server or writes settings. That is why li
 from making changes by accident. Reading local status can run short hardware probes. Reading [paired Qwen status](#paired-qwen-api) can check the host's default browser login with Qwen; it doesn't send a chat message.
 
 The token is `secrets.token_urlsafe(32)`, made when the app is built and kept only in memory.
+
+### Paired MCP API
+
+Direct loopback dashboard only. Use the [app pairing](LOCAL.md#pair-in-the-app), not a manually provisioned peer. POSTs require the [dashboard write checks](#tokens-and-origins), JSON and `confirm: true`.
+
+| Route | What it does |
+|---|---|
+| `GET /ui/api/paired-mcp` | Lists grants from this computer (`peers`), tools shared with it (`sources`), recent `activity` and the eligible local `model` or `null`. |
+| `POST /ui/api/paired-mcp/preview` | Starts one [downstream server](#mcp-servers) (`server`) to list eligible tools with descriptions and stamps. Doesn't grant access. |
+| `POST /ui/api/paired-mcp/share` | Send the recipient's `device` ID, `expected` (its current grant revision, initially `null`) and the full replacement `tools` list. Send `server` and `tool` for each row, plus the preview `stamp` for each new or updated tool. An empty list revokes all tool access for that device. |
+| `POST /ui/api/paired-mcp/run` | Send one online source's `device` ID, `revision`, selected `servers` (names), exact `model` and `task` (up to 16 KiB UTF-8). Returns `answer` and `calls`. |
+
+**Tool activity** shows up to 100 recent calls in memory on this computer: time, device ID and name, server, tool, direction, status and duration, not arguments or results. Restarting Neura clears this list.
 
 ### Paired Qwen API
 

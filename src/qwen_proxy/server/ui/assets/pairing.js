@@ -116,7 +116,9 @@ export function createPairing({ get, post, changed }) {
   const instructions = note();
   const invitation = el("div", { class: "local-stack pair-editor", hidden: true },
     el("div", { class: "toolbar" }, clock, el("span", { class: "spacer" }), copy, cancel), instructions, code);
-  node.append(actions, editor, invitation, message, error, links);
+  node.append(actions, editor, invitation, message, error, links,
+    el("p", { class: "panel-sub" }, el("a", { class: "btn-link", href: "#mcp", text: "Share MCP tools" }),
+      " or use tools from paired devices. Tool access is separate from local models and Qwen."));
 
   function sync() {
     add.disabled = share.disabled = busy || !data || !!draft || !!expires;

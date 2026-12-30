@@ -247,6 +247,7 @@ const restart = createRestart($("banner-restart"), {
     () => tabs.providers.unsaved(),
     () => tabs.local.unsaved(),
     () => tabs.accounts.unsaved().map((name) => `${name} in Accounts`),
+    () => tabs.mcp.unsaved() && "your task in the MCP tab",
     () => chat.kept() && "your chat in the Chat tab",
     () => status.hasReport() && "the Live check report on the Overview",
     // One without a field, like the steps of a sign-in, has nothing to lose.

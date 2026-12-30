@@ -471,7 +471,7 @@ To use a model on the Z13 from your Mac, open **Local models → Devices** in Ne
 2. **Mac:** Choose **Add device**, paste the code and choose **Connect device**. Share the code privately: anyone who redeems it first within five minutes keeps access until revoked.
 3. Check the Z13's graphs under **Devices**. Once its **Managed** model is verified and running, open **Chat → Local** on the Mac and choose the model under the Z13's **Remote** group. Each turn sends the conversation to the Z13.
 
-Pair once per direction. For access from the Z13 to the Mac too, repeat with roles reversed. Neura reuses the link when both apps are running at the saved address. See [permissions, automatic startup, reconnecting and revocation](LOCAL.md#private-devices).
+Pair once per direction for model access. To [share MCP tools](LOCAL.md#share-mcp-tools) from the Mac to a model on the Z13, keep this pairing. Neura reuses the link when both apps are running at the saved address. See [permissions, automatic startup, reconnecting and revocation](LOCAL.md#private-devices).
 
 ## Qwen Code route
 
@@ -1270,6 +1270,20 @@ Your agent gets three tools:
 | `qwen_agent` | Hands Qwen a `task` that it may solve with the tools of your [MCP servers](#let-qwen-use-tools) (`max_steps` 1 to 50, default 10; `servers` limits which). Returns the answer and a log of the tool calls. |
 
 Set `QWEN_PROXY_MCP_MODEL` on the proxy to change the default model and `QWEN_PROXY_MCP_TIMEOUT` to change how long it waits for each reply. When Qwen needs a captcha, the tool result tells the calling agent that a person must solve it in the Chrome window.
+
+### Use paired tools with a local model
+
+[Share MCP tools](LOCAL.md#share-mcp-tools) first. Keep the dashboard enabled on both computers (no `--no-ui`). On the Z13, open **MCP → Tools from paired devices**, select the Mac and use the copy button beside the server. From a loopback client on the Z13, call `qwen_agent` at Neura's existing `/mcp` endpoint. Replace the placeholder with the entire copied server key:
+
+```json
+{
+  "task": "Use the shared clock tool to tell me the time on the Mac.",
+  "model": "local/qwen4-35b-uncensored",
+  "servers": ["paired:<device>:<revision>:<server>"]
+}
+```
+
+Adapt the task to a tool you shared. Pass only distinct paired keys; don't mix in local server names. Copy fresh keys after access changes. Omitting `servers` doesn't select paired tools. Only the selected local model handles the task, not Qwen web.
 
 ### Let Qwen use tools
 

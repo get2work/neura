@@ -10,7 +10,7 @@ import ipaddress
 import logging
 import weakref
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING
 
 from ..wireguard import trusted
@@ -96,10 +96,23 @@ def _local_request(scope: Scope, port: int, *, typed: bool = False) -> bool:
             and headers.getlist("sec-fetch-site") in ([], ["same-origin"], *([["none"]] if typed else [])))
 
 
+def _direct(scope: Scope, port: int) -> bool:
+    if scope.get("local_peer") or scope.get("scheme") != "http" or not _local_request(scope, port):
+        return False
+    for raw, _ in scope["headers"]:
+        name = raw.lower().replace(b"_", b"-")
+        if (name in (b"via", b"forwarded", b"x-real-ip", b"proxy-authorization", b"x-qp-local-peer")
+                or name.startswith(b"x-forwarded")):
+            return False
+    return True
+
+
 class McpEndpoint:
     """Exact ASGI path behind RequestGuard. A Starlette Mount would redirect /mcp to /mcp/."""
 
     def __init__(self) -> None:
+        self.tool_bridge = None
+        self._direct_handle: ASGIApp | None = None
         self._handle: ASGIApp | None = None
         self._settings: Settings | None = None
 
@@ -114,9 +127,14 @@ class McpEndpoint:
         try:
             from .server import QwenTools, build_server
 
-            tools = QwenTools(url=url.removesuffix("/mcp"), model=settings.mcp_model,
-                              timeout=settings.mcp_timeout, mcp_config=settings.mcp_config)
-            manager = manager_class(app=build_server(tools), stateless=True)
+            def create(bridge=None):
+                tools = QwenTools(url=url.removesuffix("/mcp"), model=settings.mcp_model,
+                                  timeout=settings.mcp_timeout, mcp_config=settings.mcp_config, tool_bridge=bridge)
+                return manager_class(app=build_server(tools), stateless=True)
+
+            # Separate SDK instances: a forwarded request cannot inherit a local session's bridge.
+            manager = create()
+            direct = create(self.tool_bridge) if self.tool_bridge is not None else None
         except (ImportError, TypeError, AttributeError) as exc:
             global _checked
             _checked = weakref.ref(settings), None
@@ -125,12 +143,17 @@ class McpEndpoint:
             return
 
         # The SDK manager owns a task group and its run() may only be entered once.
-        async with manager.run():
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(manager.run())
+            if direct is not None:
+                await stack.enter_async_context(direct.run())
+                self._direct_handle = direct.handle_request
             self._settings = settings
             self._handle = manager.handle_request
             try:
                 yield
             finally:
+                self._direct_handle = None
                 self._handle = None
                 self._settings = None
 
@@ -146,6 +169,8 @@ class McpEndpoint:
             elif scope["method"] != "POST":
                 # Stateless: no session to delete and no standalone GET event stream.
                 await Response(status_code=405, headers={"Allow": "POST"})(scope, receive, send)
+            elif self._direct_handle is not None and _direct(scope, settings.port):
+                await self._direct_handle(scope, receive, send)
             else:
                 await self._handle(scope, receive, send)
 
