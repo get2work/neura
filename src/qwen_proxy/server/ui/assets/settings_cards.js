@@ -25,7 +25,7 @@ const example = (s) => (s.key === "QWEN_PROXY_WIREGUARD" && !s.placeholder ? { .
 /** A select without a choice for its empty default would show nothing at all. */
 function withDefault(s) {
   if (s.input !== "select" || !s.choices?.length || (s.default ?? "") !== "" || s.choices.some((choice) => choice.value === "")) return s;
-  return { ...s, choices: [{ value: "", label: "Automatic", hint: "qwen-proxy finds one by itself." }, ...s.choices] };
+  return { ...s, choices: [{ value: "", label: "Automatic", hint: "Neura finds one by itself." }, ...s.choices] };
 }
 
 /** The groups as the page shows them; those of an older server (without `locked_note`) as they came. */

@@ -30,7 +30,7 @@ def mac(monkeypatch, isolated_home):
 @pytest.fixture
 def artwork(monkeypatch):
     def image(state, size):
-        assert (state, size) == ("running", 1024)
+        assert (state, size) == (None, 1024)
 
         def save(fp, format):
             assert format == "ICNS"
@@ -45,8 +45,10 @@ def check_launcher(app, python):
     contents = app / "Contents"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     assert info["CFBundlePackageType"] == "APPL"
-    assert info["CFBundleName"] == "Qwen Proxy"
-    assert info["CFBundleIdentifier"] and info["CFBundleVersion"]
+    assert info["CFBundleName"] == "Neura"
+    assert info["CFBundleIdentifier"] == "io.github.get2work.neura.tray" and info["CFBundleVersion"]
+    assert info["CFBundleDisplayName"] == "Neura" and info["CFBundleExecutable"] == "neura"
+    assert info["CFBundleIconFile"] == "Neura.icns"
     assert info["LSUIElement"] is True
     script = contents / "MacOS" / info["CFBundleExecutable"]
     if os.name == "posix":
@@ -63,11 +65,23 @@ def test_cli_installs_and_removes_launcher_only(mac, artwork):
     from qwen_proxy import cli
 
     assert cli.main(["tray", "install"]) == 0
-    app = mac / "Applications/Qwen Proxy.app"
+    app = mac / "Applications/Neura.app"
     check_launcher(app, _PYTHON)
     assert not (mac / "Library").exists()
     assert cli.main(["tray", "uninstall"]) == 0
     assert not app.exists()
+
+
+def test_neura_does_not_replace_existing_launchers(mac, artwork):
+    previous = mac / "Applications/Qwen Proxy.app"
+    previous.mkdir(parents=True)
+    agent = mac / "Library/LaunchAgents/io.github.get2work.qwen-proxy.tray.plist"
+    agent.parent.mkdir(parents=True)
+    agent.write_bytes(b"keep")
+    tray_install.install()
+    tray_install.set_login(True)
+    tray_install.uninstall()
+    assert previous.is_dir() and agent.read_bytes() == b"keep"
 
 
 def test_real_icns_if_pillow_available():
@@ -79,7 +93,7 @@ def test_real_icns_if_pillow_available():
 
 def test_install_and_opt_in_across_venv_move(mac, artwork, monkeypatch):
     agent_dir = mac / "Library/LaunchAgents"
-    app = mac / "Applications/Qwen Proxy.app"
+    app = mac / "Applications/Neura.app"
     assert not tray_install.login_enabled()
     with pytest.raises(RuntimeError, match="Install"):
         tray_install.set_login(True)
@@ -93,6 +107,7 @@ def test_install_and_opt_in_across_venv_move(mac, artwork, monkeypatch):
     agent, = agent_dir.iterdir()
     data = agent.read_bytes()
     plist = plistlib.loads(data)
+    assert plist["Label"] == "io.github.get2work.neura.tray"
     assert agent.name == plist["Label"] + ".plist"
     assert plist["ProgramArguments"] == ["/usr/bin/open", "-g", str(app)]
     assert plist["RunAtLoad"] is True and not plist.get("KeepAlive")
@@ -194,7 +209,7 @@ def link(path, monkeypatch):
         monkeypatch.setattr(Path, "lstat", lambda p: SimpleNamespace(st_mode=stat.S_IFLNK) if p == path else lstat(p))
 
 
-@pytest.mark.parametrize("name", ["Applications", "Applications/Qwen Proxy.app", "Applications/Qwen Proxy.app/Contents/MacOS"])
+@pytest.mark.parametrize("name", ["Applications", "Applications/Neura.app", "Applications/Neura.app/Contents/MacOS"])
 def test_linked_app_is_not_ours(mac, artwork, name, monkeypatch):
     tray_install.install()
     path = mac / name

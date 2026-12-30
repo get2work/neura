@@ -115,9 +115,9 @@ class Desktop:
         elif sha and tray_update._pending and tray_update._pending.sha == sha:
             self.offer = tray_update._pending
             self.token = secrets.token_hex(16)
-            self.message = "An update is available from get2work/qwen-proxy."
+            self.message = "An update is available from get2work/neura."
         elif status["behind"] == 0:
-            self.message = "Qwen Proxy is up to date."
+            self.message = "Neura is up to date."
         elif status["behind"] is None:
             self.message = "Cannot compare updates: installed commit unknown."
         else:

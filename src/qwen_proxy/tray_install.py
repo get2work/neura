@@ -19,7 +19,7 @@ def _backend() -> ModuleType:
         from . import tray_windows
 
         return tray_windows
-    raise RuntimeError("The Qwen Proxy tray launcher is supported only on macOS and Windows.")
+    raise RuntimeError("The Neura tray launcher is supported only on macOS and Windows.")
 
 
 def _check_launcher() -> None:
@@ -40,7 +40,7 @@ def _check_launcher() -> None:
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(
             f"Cannot verify {', '.join(modules)} with {python} -I. "
-            'Install "qwen-proxy[tray]" in a per-user virtual environment, not with --user.'
+            'Install Neura with the [tray] extra in a per-user virtual environment, not with --user.'
         ) from exc
 
 

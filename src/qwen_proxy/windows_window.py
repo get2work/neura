@@ -68,12 +68,12 @@ class WindowsWindow:
     def _logo(self):
         from PIL import ImageTk
 
-        return ImageTk.PhotoImage(image(size=self.px(36)), master=self.root)
+        return ImageTk.PhotoImage(image(None, size=self.px(36)), master=self.root)
 
     def _build(self):
         root, px = self.root, self.px
         self.scale = root.winfo_fpixels("1i") / 96
-        root.title("Qwen Proxy")
+        root.title("Neura")
         root.configure(background=_BACKGROUND, padx=px(16), pady=px(12))
         root.protocol("WM_DELETE_WINDOW", root.withdraw)
         root.bind("<Escape>", lambda _: root.withdraw())
@@ -90,7 +90,7 @@ class WindowsWindow:
         self.logo = self._logo()
         root.iconphoto(True, self.logo)
         self.tk.Label(header, image=self.logo, bg=_BACKGROUND, bd=0).grid(row=0, column=0)
-        self._text(header, "Qwen Proxy", font=("Segoe UI Semibold", 16)).grid(
+        self._text(header, "Neura", font=("Segoe UI Semibold", 16)).grid(
             row=0, column=1, sticky="w", padx=px(10))
         self.version = self._text(header, color=_MUTED)
         self.version.grid(row=0, column=2)
@@ -137,7 +137,7 @@ class WindowsWindow:
 
         footer = self.tk.Frame(root, bg=_BACKGROUND)
         footer.grid(sticky="ew")
-        self._text(footer, "Close to keep Qwen Proxy in the notification area.", color=_MUTED).pack(side="left")
+        self._text(footer, "Close to keep Neura in the notification area.", color=_MUTED).pack(side="left")
         self.buttons["quit"] = self._button(footer, "Quit", lambda: self.controller.submit("quit"))
         self.buttons["quit"].pack(side="right")
 
@@ -272,14 +272,14 @@ class WindowsWindow:
         px = self.px
         dialog = self.dialog = self.tk.Toplevel(self.root, bg="white", padx=px(20), pady=px(18))
         dialog.withdraw()
-        dialog.title("Qwen Proxy")
+        dialog.title("Neura")
         dialog.transient(self.root)
         dialog.resizable(False, False)
         self._text(dialog, "Install this update?", font=("Segoe UI Semibold", 14)).pack(anchor="w")
         self._text(dialog, f"Revision: {view.target}", font=("Consolas", 10), color=_TEAL).pack(
             anchor="w", pady=px(10))
         details = self._text(dialog, "Installing stops the proxy and interrupts active requests. "
-                             "Qwen Proxy will relaunch and start the proxy, even if it is stopped now.")
+                             "Neura will relaunch and start the proxy, even if it is stopped now.")
         details.configure(wraplength=px(410))
         details.pack(anchor="w")
 
@@ -339,5 +339,5 @@ class WindowsWindow:
 
         _main_thread()
         # The Tk root and the notification icon may both be gone by now.
-        ctypes.windll.user32.MessageBoxW(None, "Update installed, but Qwen Proxy could not relaunch.\n\n"
-                                        "Open Qwen Proxy again to start the server.", "Qwen Proxy", 0x10 | 0x10000)
+        ctypes.windll.user32.MessageBoxW(None, "Update installed, but Neura could not relaunch.\n\n"
+                                        "Open Neura again to start the server.", "Neura", 0x10 | 0x10000)

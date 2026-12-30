@@ -34,7 +34,7 @@ test("app without an offer: manual instructions on the Overview and notice, but 
     assert.equal(button(place, "Review update…"), undefined);
     const fold = command.closest("details");
     assert.ok(fold && !fold.open);
-    assert.match(fold.textContent, /stop qwen-proxy/i);
+    assert.match(fold.textContent, /stop Neura/i);
     fold.open = true;
     button(fold, "Copy").click();
     await settle();

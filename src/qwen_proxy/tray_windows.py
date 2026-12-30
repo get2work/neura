@@ -21,8 +21,8 @@ _PROGRAMS = "a77f5d77-2e2b-44c3-a6a2-aba601054a51"
 _STARTUP = "b97d20bb-f46a-4c97-ba10-5e3608430854"
 _LOCAL_APP_DATA = "f1b32785-6fba-4fcf-9d55-7b8e7f157091"
 _SYSTEM = "1ac14e77-02e7-4e5d-b744-2eb1ae5198b7"
-_NAME = "Qwen Proxy.lnk"
-_DESCRIPTION = "Qwen Proxy notification area (qwen_proxy.tray)"
+_NAME = "Neura.lnk"
+_DESCRIPTION = "Neura notification area (qwen_proxy.tray)"
 _ARGUMENTS = "-I -m qwen_proxy.tray"
 _ICON_NAME = re.compile(r"tray-[0-9a-f]{24}\.ico")
 
@@ -141,9 +141,9 @@ def _icon() -> Path:
     from .tray_icon import image
 
     buffer = io.BytesIO()
-    image("running", 1024).save(buffer, format="ICO")
+    image(None, 1024).save(buffer, format="ICO")
     data = buffer.getvalue()
-    path = _folder(_LOCAL_APP_DATA) / "Qwen Proxy" / _icon_name(data)
+    path = _folder(_LOCAL_APP_DATA) / "Neura" / _icon_name(data)
     if _redirected(path.parent):
         raise FileExistsError(f"Refusing to follow an icon folder link: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +162,7 @@ def _create(path: Path) -> _Shortcut:
         raise FileNotFoundError(f"Cannot find the windowless Python interpreter: {target}")
     old = _owned(path)
     if old is None and os.path.lexists(path):
-        raise FileExistsError(f"Not a Qwen Proxy shortcut: {path}")
+        raise FileExistsError(f"Not a Neura shortcut: {path}")
     # Do not inherit the installer's cwd (settings also reads .env from its parents).
     shortcut = _Shortcut(target, _folder(_SYSTEM), _icon())
     _publish(path, shortcut, old)
@@ -217,7 +217,7 @@ def uninstall() -> Path:
     set_login(False)
     if _owned(path):
         path.unlink()
-    folder = _folder(_LOCAL_APP_DATA) / "Qwen Proxy"
+    folder = _folder(_LOCAL_APP_DATA) / "Neura"
     if not _redirected(folder):
         for icon in folder.glob("tray-*.ico"):
             if not _ICON_NAME.fullmatch(icon.name) or _redirected(icon) or not icon.is_file():

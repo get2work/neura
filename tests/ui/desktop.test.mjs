@@ -20,7 +20,7 @@ const desktop = (bid = null) => ({ id: "first", available: true, login: { enable
 const control = { id: "first", restart: { possible: true }, running_requests: 0, signing_in: [], waiting: [], put_back: [], after: { moves: false, url: "http://localhost/ui" } };
 const refused = (code = "stale", status = 409) => Response.json({ error: { code, message: "The choice changed." } }, { status });
 
-test("Qwen Proxy app controls from the dashboard", async (t) => {
+test("Neura app controls from the dashboard", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
   const replies = { session: { token: "t" }, status: {}, control, usage: { updated_at: new Date().toISOString() },
     update: { enabled: true, latest: { sha: "c".repeat(40), short: "ccccccc" }, behind: 3, installed: { commit: offer().installed } },
@@ -83,7 +83,8 @@ test("Qwen Proxy app controls from the dashboard", async (t) => {
     replies.control = { ...control, running_requests: 2, signing_in: ["Second"], waiting: [{ label: "Port" }], after: { moves: true, message: "The address changes." } };
     await ask();
     const text = dialog().textContent;
-    for (const part of [offer().installed, offer().sha, "get2work/qwen-proxy", "2 replies", "Second", "Port", "The address changes.", "Chat tab"]) assert.ok(text.includes(part), part);
+    for (const part of [offer().installed, offer().sha, "get2work/neura", "2 replies", "Second", "Port", "The address changes.", "Chat tab"]) assert.ok(text.includes(part), part);
+    assert.equal(dialog().querySelector("a").href, "https://github.com/get2work/neura");
     assert.doesNotMatch(text, /SECRET|ccccccc/);
     assert.equal(document.activeElement.textContent, "Cancel");
     assert.equal(button(dialog(), "Install update").disabled, true, "finish active work first");

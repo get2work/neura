@@ -603,7 +603,7 @@ test("a failure before anything is shown still ends the turn", async () => {
   });
   send("x");
   await settles();
-  assert.match(lastReply().querySelector(".msg-error-text").textContent, /qwen-proxy is not responding/);
+  assert.match(lastReply().querySelector(".msg-error-text").textContent, /Neura is not responding/);
   await normalTurn();
 });
 

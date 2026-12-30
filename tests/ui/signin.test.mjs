@@ -466,7 +466,7 @@ test("a name that is taken or refused is said at the field", async (t) => {
 
 test("on another device the steps say where the Chrome opened", async (t) => {
   const p = await page(t, two({ signin: signin("waiting") }), { hostname: "10.0.0.5" });
-  assert.match(p.card("spare").textContent, /Chrome is open on the computer where qwen-proxy runs.*You are on another device/);
+  assert.match(p.card("spare").textContent, /Chrome is open on the computer where Neura runs.*You are on another device/);
 });
 
 test("removing says what stays and what goes, and wants the name typed", async (t) => {
@@ -476,7 +476,7 @@ test("removing says what stays and what goes, and wants the name typed", async (
   const text = p.dialog().textContent;
   assert.match(text, /takes it out of group main\. At Qwen nothing is deleted/);
   assert.match(text, /Group main then has one browser account left/);
-  assert.match(text, /qwen-proxy's list of its 3 chats/);
+  assert.match(text, /Neura's list of its 3 chats/);
   assert.equal(named(p.dialog(), "Remove account").disabled, true);
   const typed = p.dialog().querySelector("#account-remove-confirm");
   typed.value = "spare";
@@ -519,7 +519,7 @@ test("removing says once that the Chrome window closes, whatever is ticked, and 
       const p = await page(t, two(more));
       await p.press("Remove spare");
       assert.equal(p.dialog().textContent.match(/closes/g)?.length ?? 0, closes);
-      if (closes) assert.match(p.dialog().textContent, /qwen-proxy forgets this account, closes its Chrome window and takes it out of group main\./);
+      if (closes) assert.match(p.dialog().textContent, /Neura forgets this account, closes its Chrome window and takes it out of group main\./);
     });
   }
 });
@@ -590,7 +590,7 @@ test("a caller that may not change the accounts gets no buttons for it", async (
   const body = { ...one(), error: "added accounts are only shown to this computer" };
   body.browser[0].signed_in = false;
   const p = await page(t, body);
-  assert.match(p.panel.textContent, /Sign in from the computer where qwen-proxy runs/);
+  assert.match(p.panel.textContent, /Sign in from the computer where Neura runs/);
   assert.equal(named(p.panel, "Sign in: default"), undefined);
   assert.equal(named(p.panel, "Add and open Chrome"), undefined);
 });

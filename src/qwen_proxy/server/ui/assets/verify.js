@@ -27,7 +27,7 @@ export function createVerify(panel, { focusButton, recheckButton, note, refresh 
     lastStep);
   panel.append(el("div", { class: "verify-wrap" },
     el("div", { class: "verify-brand" }, el("span", { class: "brand-mark is-small", "aria-hidden": "true" }),
-      el("span", { class: "brand-name", text: "qwen-proxy" }), el("span", { class: "muted", text: "Verification" })),
+      el("span", { class: "brand-name", text: "Neura" }), el("span", { class: "muted", text: "Verification" })),
     el("div", { class: "card verify-card" },
       el("div", { role: "status", "aria-atomic": "true" }, heading, detail), timer,
       start, feedback, steps, finish, refreshButton,
@@ -97,7 +97,7 @@ export function createVerify(panel, { focusButton, recheckButton, note, refresh 
   }
 
   function fail() {
-    render("offline", "Proxy offline", "Check WireGuard and make sure qwen-proxy is running. Retrying every 5 seconds.");
+    render("offline", "Proxy offline", "Check WireGuard and make sure Neura is running. Retrying every 5 seconds.");
   }
 
   return { enter, connecting, update, countdown, fail };

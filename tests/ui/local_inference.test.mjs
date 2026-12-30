@@ -223,13 +223,16 @@ test("Preview a plan without saving; suggestions edit only the draft and blocked
   await click("managed");
   change("accelerator", "metal");
   assert.deepEqual(plans, []);
-  data.plan.breakdown = { weights_gb: 18.17, kv_cache_gb: 0.40, buffers_gb: 3.25, os_reserve_gb: 8 };
+  change("top_p", 0.9375);
+  data.plan.breakdown = { weights_gb: 18.17, kv_cache_gb: 0.40, buffers_gb: 3.257, os_reserve_gb: 8,
+    index_gb: 0.002, recurrent_gb: 0.06134033203125 };
   await click("plan");
-  assert.deepEqual(plans, [["/local/plan", { settings: { ...data.settings, mode: "managed", accelerator: "metal" } }, "test"]]);
+  assert.deepEqual(plans, [["/local/plan", { settings: { ...data.settings, mode: "managed", accelerator: "metal", top_p: 0.9375 } }, "test"]]);
   const plan = panel.querySelector(".local-plan");
   assert.match(plan.textContent, /InstalledNoInstallableYesCompatibleYesRecommendedYesRunningNoVerifiedNo/);
   assert.match(plan.textContent, /24 GiB estimated/);
   assert.match(plan.textContent, /18.17 GiB weights.*0.4 GiB context cache.*8 GiB OS reserve/);
+  assert.match(plan.textContent, /3\.26 GiB buffers.*<0\.01 GiB index.*0\.06 GiB recurrent state/);
   assert.doesNotMatch(panel.querySelector(".local-setup").textContent, /15.69 GB/, "host plan replaces static estimates");
   await click("apply");
   assert.equal(byId("context").value, "4096");
@@ -510,7 +513,7 @@ test("Remote management and lab actions use the selected device only, not the pr
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const data = snapshot("managed");
   delete data.settings.url;
-  const row = { id: "studio", name: "Studio", address: "https://192.168.0.2:1234", online: true, allow_management: true, snapshot: data };
+  const row = { id: "studio", binding: "e".repeat(64), name: "Studio", address: "https://192.168.0.2:1234", online: true, allow_management: true, snapshot: data };
   const requests = [];
   globalThis.sessionStorage = { getItem: () => row.id };
   t.after(() => { delete globalThis.sessionStorage; });
@@ -550,6 +553,19 @@ test("Remote management and lab actions use the selected device only, not the pr
   await idle();
   await answer("Download and start");
   assert.equal(requests.filter(([, request]) => request.path === "/local/start").length, 1, "never reroute or reuse consent after an outage");
+  row.online = true;
+  t.mock.timers.tick(16000);
+  await idle();
+  await click("refresh");
+  await click("start");
+  assert.match(document.querySelector("dialog").textContent, /Studio/);
+  row.binding = "f".repeat(64);
+  t.mock.timers.tick(16000);
+  await idle();
+  await answer("Download and start");
+  assert.equal(requests.filter(([, request]) => request.path === "/local/start").length, 1, "do not transfer approval to a replacement");
+  assert.ok(!requests.some(([, request]) => request.binding === row.binding));
+  assert.ok(requests.every(([, request]) => request.binding === "e".repeat(64)));
 });
 
 test("Fresh #local dashboard: keyboard navigation, restart warning and separate repair settings", async (t) => {

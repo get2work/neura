@@ -85,7 +85,7 @@ test("with one account there is no choice and no name, as before", async (t) => 
   assert.equal(account.hidden, true);
   assert.equal(stays.hidden, true);
   assert.equal(panel.querySelectorAll("tbody .cell-sub").length, 0);
-  assert.match((await clean()).textContent, /from the account default, the one qwen-proxy's Chrome is signed in to\. They/);
+  assert.match((await clean()).textContent, /from the account default, the one Neura's Chrome is signed in to\. They/);
 });
 
 test("with several each row says whose chat it is, and one account can be chosen", async (t) => {
@@ -111,7 +111,7 @@ test("an account whose chats have to stay is named with the reason and the way t
   const { own, stays, clean, outcome, find } = await open(t, [...some("default", 3), ...some(WORK, 2), ...some(GONE, 1)],
     { ids: ["default", WORK, GONE], reasons: { [WORK]: "closed", [GONE]: "removed" } });
   assert.match(stays.textContent, /work: its Chrome is not open\. 2 chats stay\. Open it on the Accounts page/);
-  assert.match(stays.textContent, /removed account cccc: it was removed from qwen-proxy, so its chats can only be forgotten here\. 1 chat stays\./);
+  assert.match(stays.textContent, /removed account cccc: it was removed from Neura, so its chats can only be forgotten here\. 1 chat stays\./);
   assert.equal(stays.querySelectorAll("a").length, 1);
   assert.equal(stays.querySelector("a").getAttribute("href"), "#accounts");
   assert.equal(find("Delete chats unused").textContent, "Delete chats unused for 7 days (3)");
@@ -160,7 +160,7 @@ test("a server that is gone ends it for every account, and an account that close
   });
   await lost.clean("DELETE 2");
   assert.equal(lost.own.sent.length, 1);
-  assert.match(lost.outcome.textContent, /default: .*Whether the last 1 chat went is not known.*work: Stopped: qwen-proxy did not answer before its turn\. Deleted 0 of 1 chat\./);
+  assert.match(lost.outcome.textContent, /default: .*Whether the last 1 chat went is not known.*work: Stopped: Neura did not answer before its turn\. Deleted 0 of 1 chat\./);
   document.body.replaceChildren();
   t.mock.restoreAll();
 
@@ -286,7 +286,7 @@ for (const [reason, words] of [["wrong_login", /not the one that created/], ["un
   });
 }
 
-const captcha = "a slider captcha waits for you in the Chrome window of qwen-proxy";
+const captcha = "a slider captcha waits for you in the Chrome window of Neura";
 for (const mode of ["selected", "clean"]) {
   test(`a ${mode} deletion names the Chrome window even for one targeted account`, async (t) => {
     const page = await open(t, some(WORK, 1), { prune: () => ({ stopped: { reason: "captcha", message: captcha }, errors: [`stopped: ${captcha}`] }) });
@@ -294,7 +294,7 @@ for (const mode of ["selected", "clean"]) {
     const dialog = await page[mode]("DELETE 1");
     const text = mode === "selected" ? dialog.textContent : page.outcome.textContent;
     assert.match(text, /captcha.*Chrome window for work/);
-    assert.doesNotMatch(text, /window of qwen-proxy/);
+    assert.doesNotMatch(text, /window of (?:Neura|qwen-proxy)/);
   });
 }
 

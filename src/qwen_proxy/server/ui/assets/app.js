@@ -87,7 +87,7 @@ const verify = createVerify(verifyPanel, { focusButton, recheckButton, note: cap
 const offlineSince = el("span", { class: "banner-sub" });
 const offlineBanner = el("div", { class: "banner banner-bad" },
   el("span", { class: "banner-icon" }, icon("bolt", { size: 18 })),
-  el("div", { class: "banner-text" }, el("strong", { text: "qwen-proxy is not responding." }), " ", offlineSince, offlineHelp()));
+  el("div", { class: "banner-text" }, el("strong", { text: "Neura is not responding." }), " ", offlineSince, offlineHelp()));
 
 const whose = () => (captchaOf.id ? { account: captchaOf.id } : {});
 const headline = (text) => setText(captchaHeadline, captchaOf.label ? `Account ${captchaOf.label}: ${text}` : text);
@@ -360,7 +360,7 @@ function select(id, { focus = false, account = null, place = null } = {}) {
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", `#${hash}`);
   // replaceState, unlike back/forward, does not fire hashchange.
   if (verifying || leaving) syncDashboard();
-  document.title = `${verifying ? "Verification" : $(`tab-${id}`).dataset.label} · qwen-proxy`;
+  document.title = `${verifying ? "Verification" : $(`tab-${id}`).dataset.label} · Neura`;
   if (id === "settings" && place !== null) tabs.settings.go(place);
   if (!document.hidden) tabs[id].show();
   heartbeat.now();

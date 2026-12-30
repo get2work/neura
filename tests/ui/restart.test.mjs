@@ -126,8 +126,8 @@ test("a restart that costs nothing is not asked about", async (t) => {
 for (const [name, more, unsaved, text] of [
   ["one running reply", { running_requests: 1 }, [], "1 reply is running. It has 2 seconds, then it is cut off."],
   ["two running replies", { running_requests: 2 }, [], "2 replies are running. They have 2 seconds, then they are cut off."],
-  ["a sign-in", { signing_in: ["spare"] }, [], "A sign-in is under way (spare). A restart cancels it and closes every Chrome that qwen-proxy started. Sign in again afterwards."],
-  ["two sign-ins", { signing_in: ["Qwen Code", "spare"] }, [], "2 sign-ins are under way (Qwen Code, spare). A restart cancels them and closes every Chrome that qwen-proxy started. Sign in again afterwards."],
+  ["a sign-in", { signing_in: ["spare"] }, [], "A sign-in is under way (spare). A restart cancels it and closes every Chrome that Neura started. Sign in again afterwards."],
+  ["two sign-ins", { signing_in: ["Qwen Code", "spare"] }, [], "2 sign-ins are under way (Qwen Code, spare). A restart cancels them and closes every Chrome that Neura started. Sign in again afterwards."],
   ["another address", { after: MOVED }, [], MOVED.message],
   ["no address", { after: NOWHERE }, [], NOWHERE.message],
   ["what is not saved", {}, ["Port in Settings", "the open dialog"], "The page reloads. Not saved yet, and lost then: Port in Settings, the open dialog."],
@@ -164,7 +164,7 @@ test("a tab that fails is told as not checked, beside what the others say, befor
   server.control = control({ id: "two" });
   await seconds(2);
   assert.deepEqual([page.reloads, posts().length], [0, 1]);
-  assert.equal(says(), `qwen-proxy has restarted. Reload this page to go on. Not saved yet, and lost with the reload: your chat. ${unchecked}`);
+  assert.equal(says(), `Neura has restarted. Reload this page to go on. Not saved yet, and lost with the reload: your chat. ${unchecked}`);
 });
 
 test("a tab that fails does not take the restart away", async (t) => {
@@ -189,7 +189,7 @@ for (const waiting of [[], [DEBUG]]) {
     const real = server.control;
     server.control = null;
     await press("Restart now");
-    assert.match(waiting.length ? says() : note(), /qwen-proxy is not responding$/);
+    assert.match(waiting.length ? says() : note(), /Neura is not responding$/);
     server.control = real;
     await restart.read();
     assert.doesNotMatch(says() + note(), /not responding/);
@@ -240,14 +240,14 @@ test("what was typed since is not lost with the reload; what he agreed to lose i
   server.control = control({ id: "two", put_back: [] });
   await seconds(2);
   assert.equal(page.reloads, 0);
-  assert.equal(says(), "qwen-proxy has restarted. Reload this page to go on. Not saved yet, and lost with the reload: Port in Settings, your chat.");
+  assert.equal(says(), "Neura has restarted. Reload this page to go on. Not saved yet, and lost with the reload: Port in Settings, your chat.");
   assert.equal(restart.under(), false);
   const told = slot.querySelector("strong");
   await restart.read();
   assert.equal(slot.querySelector("strong"), told, "a heartbeat does not say it again to a screen reader");
   page.unsaved = [];
   await restart.read();
-  assert.equal(says(), "qwen-proxy has restarted. Reload this page to go on.");
+  assert.equal(says(), "Neura has restarted. Reload this page to go on.");
   assert.deepEqual(names(), ["Reload"]);
   await press("Reload");
   assert.equal(page.reloads, 1);
@@ -284,7 +284,7 @@ test("a new address is a link, and the page still looks here", async (t) => {
   await seconds(60);
   assert.equal(slot.querySelector("a"), link, "a poll must not take the focus off it");
   await seconds(65);
-  assert.match(says(), /^qwen-proxy is no longer at this address\. After a restart the dashboard is at .*If that does not open: Look at the Qwen Proxy icon/);
+  assert.match(says(), /^Neura is no longer at this address\. After a restart the dashboard is at .*If that does not open: Look at the Neura icon/);
   assert.equal(slot.querySelector("a").href, MOVED.url);
   server.control = control({ id: "two", put_back: [] }); // the new address did not work
   await seconds(6);
@@ -307,7 +307,7 @@ test("with the dashboard switched off there is no reload into an error page", as
   server.control = server.session = refusal("not_found", "the dashboard is off", 404);
   await seconds(3);
   assert.equal(page.reloads, 0);
-  assert.equal(says(), `qwen-proxy is no longer at this address. ${NOWHERE.message}`);
+  assert.equal(says(), `Neura is no longer at this address. ${NOWHERE.message}`);
 });
 
 test("an older version that comes back is reloaded, too", async (t) => {
@@ -325,7 +325,7 @@ test("after two minutes it says where to look, and goes on looking", async (t) =
   await seconds(118);
   assert.match(says(), /^Restarting…/);
   await seconds(4);
-  assert.equal(says(), "qwen-proxy did not come back. Look at the Qwen Proxy icon (menu bar on a Mac, notification area on Windows): it says why. Start there tries again.");
+  assert.equal(says(), "Neura did not come back. Look at the Neura icon (menu bar on a Mac, notification area on Windows): it says why. Start there tries again.");
   assert.equal(restart.under(), true, "its own words, not the ordinary banner's");
   server.control = control({ id: "two" });
   await seconds(6);
@@ -349,7 +349,7 @@ test("or none: the same server that is not about to go away was not restarted", 
   await seconds(13);
   assert.match(says(), /^Restarting…/, "the app may still say yes");
   await seconds(3);
-  assert.equal(says(), "1 change waits for a restart: Debugqwen-proxy was not restarted.");
+  assert.equal(says(), "1 change waits for a restart: DebugNeura was not restarted.");
   assert.deepEqual([names(), note(), posts().length], [["Restart now"], "", 1]);
 });
 
@@ -378,7 +378,7 @@ test("a server that was restarted meanwhile is not restarted again", async (t) =
   const { server, press, note, posts } = await open(t);
   server.control = control({ id: "two" }); // seen before asking
   await press("Restart now");
-  assert.deepEqual([posts(), note()], [[], "qwen-proxy was restarted since this page last looked."]);
+  assert.deepEqual([posts(), note()], [[], "Neura was restarted since this page last looked."]);
   server.restart = refusal("other_start", "Restarted since this page last looked.");
   const old = server.control;
   t.mock.method(globalThis, "fetch", ((real) => async (url, options) => {
@@ -436,7 +436,7 @@ test("what was put back is told line by line, leads to its setting and goes with
   const row = (more) => ({ key: "QWEN_PORT", label: "Port", secret: false, refused: "80", back: "8090", why: "Port 80 is in use by another program.", at: "2026-12-25T04:10:00-05:00", ...more });
   const { server, page, press, slot, says, restart, names } = await open(t, { put_back: [row({ back: null })] });
   const lines = () => slot.querySelectorAll("li").map((node) => node.textContent.replace(/ \(.*/, ""));
-  assert.match(says(), /^qwen-proxy did not start with a new setting, so it was put back\./);
+  assert.match(says(), /^Neura did not start with a new setting, so it was put back\./);
   assert.deepEqual(lines(), ["Port: 80 was refused, it is the default again. Port 80 is in use by another program."], "the values as they came");
   server.settings = { groups: [{ name: "Server", settings: [
     { key: "QWEN_PORT", input: "number", kind: "int", default: "8080" },

@@ -55,15 +55,15 @@ export function createUpdate(slot, desktop = null) {
     });
     const steps = el("div", {},
       el("div", { class: "subhead", text: "How to update" }),
-      onThisComputer() ? null : el("p", { class: "muted", text: "It is installed on the computer that qwen-proxy runs on, not from here. Through Jump Desktop you can do it from this device." }),
+      onThisComputer() ? null : el("p", { class: "muted", text: "It is installed on the computer that Neura runs on, not from here. Through Jump Desktop you can do it from this device." }),
       el("ol", {},
         el("li", {}, `Click ${ICON} and choose `, el("strong", { text: "Check for Updates" }), "."),
         el("li", {}, "In the same menu choose ", el("strong", { text: "Show Window" }), ", there ", el("strong", { text: "Install Update…" }), ", and confirm."),
-        el("li", { text: "The app installs it and starts qwen-proxy again. This page comes back by itself." })));
+        el("li", { text: "The app installs it and starts Neura again. This page comes back by itself." })));
     const how = el("div", { class: "update-how" }, steps,
       el("details", { class: "fold" }, el("summary", { text: "Manual update" }),
-        el("p", {}, "On the computer running the proxy, stop qwen-proxy, run this in a terminal with the Python it is installed in, and start it again. ",
-          el("code", { class: "mono", text: "qwen-proxy update" }), " prints the line with the full path of that Python."),
+        el("p", {}, "On the computer running the proxy, stop Neura, run this in a terminal with the Python it is installed in, and start it again. ",
+          el("code", { class: "mono", text: "neura update" }), " prints the line with the full path of that Python."),
         el("div", { class: "update-command-row" }, command, copyButton, copyNote)));
     const legacy = el("div", { class: "toolbar" }, checkButton, checkNote);
     const fallback = el("div", {}, how, legacy);
@@ -83,7 +83,7 @@ export function createUpdate(slot, desktop = null) {
       const mine = data?.installed;
       fill(kv,
         el("dt", { text: "Installed" }), el("dd", {}, mine
-          ? [`qwen-proxy ${mine.version}`, mine.short ? el("span", { class: "mono", text: ` ${mine.short}` }) : null, el("span", { class: "muted", text: ` (${mine.kind})` })]
+          ? [`Neura ${mine.version}`, mine.short ? el("span", { class: "mono", text: ` ${mine.short}` }) : null, el("span", { class: "muted", text: ` (${mine.kind})` })]
           : none("unknown")),
         el("dt", { text: "Latest on main" }), el("dd", {}, commitLine(data?.latest)),
         el("dt", { text: "Background check" }), el("dd", { text: statusText(data) }),

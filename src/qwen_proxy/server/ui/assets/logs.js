@@ -233,7 +233,7 @@ export function createLogs(panel, desktop = null) {
     const now = new Date();
     const stamp = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace(/[T:]/g, "-");
     const url = URL.createObjectURL(new Blob([shownText()], { type: "text/plain;charset=utf-8" }));
-    const link = el("a", { href: url, download: `qwen-proxy-log-${stamp}.txt`, hidden: true });
+    const link = el("a", { href: url, download: `neura-log-${stamp}.txt`, hidden: true });
     document.body.append(link);
     link.click();
     link.remove();
@@ -278,7 +278,7 @@ export function createLogs(panel, desktop = null) {
       const restarted = !first && ((lines.length && Number(lines[0].seq) <= lastSeq) || (!lines.length && Number(data.next) < lastSeq));
       if (restarted) {
         lastSeq = lines.length ? -1 : Number(data.next);
-        ingest([{ seq: null, t: new Date().toISOString(), level: "WARNING", logger: "dashboard", message: "qwen-proxy restarted; the lines below are from the new process" }]);
+        ingest([{ seq: null, t: new Date().toISOString(), level: "WARNING", logger: "dashboard", message: "Neura restarted; the lines below are from the new process" }]);
       }
       // On the first read, lines the ring buffer lost before this page opened are not news.
       if (data.dropped && !first && !restarted) {
@@ -291,7 +291,7 @@ export function createLogs(panel, desktop = null) {
     }
     if (!loaded) {
       loaded = true;
-      state.empty("No log lines yet", "Lines appear here as qwen-proxy logs them.");
+      state.empty("No log lines yet", "Lines appear here as Neura logs them.");
       updateCounts();
     }
   }

@@ -8,7 +8,7 @@ import { APPROVE_PREFIX } from "./code.js";
 
 /** Whether the Chrome opens on the computer that shows this page. */
 export const atServer = () => /^(localhost|127\.0\.0\.1|\[?::1\]?)$/.test(location.hostname ?? "localhost");
-export const where = () => (atServer() ? "" : " on the computer where qwen-proxy runs");
+export const where = () => (atServer() ? "" : " on the computer where Neura runs");
 
 export const isWaiting = (account) => ["opening", "waiting"].includes(account.signin?.state);
 
@@ -30,7 +30,7 @@ const FAILED = {
     () => ["The code ran out before it was approved.", "Try again gives you a new one."]],
   cancelled: [() => ["You stopped the sign-in.", "The account stays here and is not used until you sign in."],
     () => ["You stopped the login.", "The account stays here and is not used until you log in."]],
-  closed: [() => ["The Chrome window was closed before the sign-in was done.", "Try again opens it once more. Leave it open, also afterwards: qwen-proxy works through it."],
+  closed: [() => ["The Chrome window was closed before the sign-in was done.", "Try again opens it once more. Leave it open, also afterwards: Neura works through it."],
     () => ["The Chrome window was closed before you approved.", "Try again opens the approval page once more."]],
   wrong_login: [(name) => [`Another Qwen account is signed in there than ${name} had before.`, `In that Chrome window sign out of Qwen, sign in with the login of ${name}, then press Try again. For a new login, add another account instead.`],
     (name) => ["The approval came from the wrong Qwen login.", `Approve it in a window where the login of ${name} is signed in: press Try again.`]],

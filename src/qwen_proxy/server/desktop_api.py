@@ -16,8 +16,8 @@ __all__ = ["add_routes"]
 
 _WHY = {
     "not_allowed": "Only this computer or a trusted WireGuard peer can use the app controls.",
-    "old_app": "Quit the Qwen Proxy app and open it again to use these controls.",
-    "no_app": "Start this server from the Qwen Proxy app to use these controls.",
+    "old_app": "Quit the Neura app and open it again to use these controls.",
+    "no_app": "Start this server from the Neura app to use these controls.",
     "other_start": "The server restarted. Refresh the page first.",
     "busy": "The app is busy. Refresh its status in a moment.",
     "stopping": "The server is stopping.",

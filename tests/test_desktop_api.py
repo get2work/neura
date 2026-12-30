@@ -37,7 +37,7 @@ def test_unavailable_and_diagnostics(monkeypatch):
         assert http.post(PATH + "/check", headers=token_of(http), json={"id": state["id"]}).status_code == 409
         app.started = True
         app.listen(io.BytesIO())  # A version that knows restart only.
-        assert "again" in http.get(PATH).json()["message"]
+        assert http.get(PATH).json()["message"] == "Quit the Neura app and open it again to use these controls."
         assert tray_worker._log(PermissionError(SECRET))
         crash = http.get(PATH).json()["crash"]
         assert crash["at"] and "access" in crash["message"]
@@ -133,6 +133,7 @@ class Page:
 
     def offer(self):
         update = self.post("check").raise_for_status().json()["update"]
+        assert update["message"] == "An update is available from get2work/neura."
         offer = update["offer"]
         assert offer and offer["installed"] == OLD and offer["sha"] == NEW and offer["expires"] > time.time()
         return {"sha": NEW, "offer": offer["offer"], "confirm": True}
@@ -217,7 +218,7 @@ def test_confirm_the_exact_fresh_offer_then_relaunch(page):
     assert page.tray.relaunch and page.tray.icon.stopped
     assert page.mac.events == [("verify", OLD), "pip", ("verify", NEW)]
     pip = page.mac.commands[1][0]
-    assert "--no-deps" in pip and pip[-1].endswith("get2work/qwen-proxy.git@" + NEW)
+    assert "--no-deps" in pip and pip[-1].endswith("get2work/neura.git@" + NEW)
 
 
 @pytest.mark.parametrize("failure", ["preflight", "pip", "during stop", "wrong commit"])

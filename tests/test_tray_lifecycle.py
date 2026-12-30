@@ -100,6 +100,21 @@ def test_port_taken_after_the_check(isolated_home, monkeypatch):
                 assert running(proxy)[1] == port
 
 
+def test_permission_denied_probing_legacy_port(isolated_home):
+    script = """
+from qwen_proxy import cli
+
+def denied(host, port):
+    assert port == 8090
+    raise PermissionError('PRIVATE')
+
+cli._bound = denied
+"""
+    with failing(configure(isolated_home), script) as (proxy, log):
+        assert not log and proxy.status() == tray.ProxyStatus(
+            "error", "Permission denied for port 8090. Choose another QWEN_PORT.", retry=False)
+
+
 def test_tunnel_address_that_is_not_local(isolated_home):
     with socket.socket() as sock, pytest.raises(OSError):
         sock.bind(("10.254.253.252", 0))
@@ -137,13 +152,13 @@ def test_setting_only_the_worker_checks(isolated_home):
 def test_missing_package(isolated_home):
     with failing(configure(isolated_home), "import sys\nsys.modules['fastapi'] = None") as (proxy, log):
         assert not log and proxy.status() == tray.ProxyStatus(
-            "error", "Python package fastapi is missing. Reinstall Qwen Proxy.")
+            "error", "Python package fastapi is missing. Reinstall Neura.")
 
 
 def test_silent_exit_reports_its_code(isolated_home):
     with failing(configure(isolated_home), "import os\nos._exit(7)") as (proxy, log):
         assert not log and proxy.status() == tray.ProxyStatus(
-            "error", "Server exited with code 7. Run qwen-proxy serve in a terminal.")
+            "error", "Server exited with code 7. Run neura serve in a terminal.")
 
 
 @pytest.mark.parametrize("raised,name", [

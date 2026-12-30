@@ -261,7 +261,7 @@ test("Local tab rechecks an approved restore after waiting for a session and ref
   document.body.append(panel);
   const tab = createLocalInference(panel);
   t.after(() => { tab.hide(); panel.remove(); dialog()?.close(); });
-  const data = { settings: { mode: "off", preset: "custom", profile: "auto" }, state: "off", can_restore: true,
+  const data = { settings: { mode: "off", preset: "custom", profile: "auto", tuning: {} }, state: "off", can_restore: true,
     hardware: {}, presets: [{ id: "custom", name: "Custom" }], telemetry: { battery_percent: 51 } };
   const posts = [];
   let release;

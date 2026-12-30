@@ -13,6 +13,9 @@ const idOK = (id) => typeof id === "string" && id.length <= 64 && /^[a-z0-9]+(?:
 const join = (...items) => items.filter(Boolean).join(" · ");
 const units = (n, unit) => Number.isFinite(n) ? `${fmtInt(n)} ${unit}` : "";
 const label = ({ id, name, address }) => id === HERE ? "This proxy (here)" : join(`${name || id} (${id})`, address);
+const bound = (row) => row.id === HERE || (typeof row.binding === "string" && /^[0-9a-f]{64}$/.test(row.binding));
+const canManage = (row) => row?.allow_management === true && bound(row);
+const sameHost = (row, other) => row.id === other?.id && row.binding === other.binding && label(row) === label(other);
 const note = (text) => el("p", { class: "panel-sub", text });
 const option = (value, text) => el("option", { value, text });
 const select = (id, onchange) => el("select", { class: "select", id: `local-device-${id}`, autocomplete: "off", onchange });
@@ -89,6 +92,11 @@ function eligible({ online, allow_inference, snapshot, error }) {
     && snapshot.settings?.mode === "managed" && typeof id === "string" && id.length <= 70 && /^local\/[a-z0-9]+(?:[-.][a-z0-9]+)*$/.test(id);
 }
 
+function bindings(rows) {
+  const pairs = rows.filter((row) => row.id !== HERE).map((row) => `${row.id}:${row.binding}`);
+  return pairs.length ? { "X-Local-Bindings": pairs.join(",") } : {};
+}
+
 function deviceChat(active, refresh) {
   let ready = [];
   let busy = false;
@@ -120,13 +128,13 @@ function deviceChat(active, refresh) {
 
   function proposal() {
     const one = ready.find((row) => row.id === destination.value);
-    if (one) return { model: one.snapshot.model_id, targets: label(one), headers: { "X-Local-Device": one.id } };
+    if (one) return { model: one.snapshot.model_id, targets: label(one), headers: { "X-Local-Device": one.id, ...bindings([one]) } };
     if (!Object.hasOwn(ROUTES, route.value)) return null;
     const ids = [...allowed.querySelectorAll("input")].filter((input) => input.checked).map((input) => input.value);
     const rows = ready.filter((row) => ids.includes(row.id) && row.allow_automatic === true && row.snapshot.model_id === destination.value);
     if (!ids.length || ids.length > 32 || ids.length !== rows.length) return null;
     return { model: destination.value, targets: `${ROUTES[route.value]}: choose only from ${rows.map(label).join("; ")}`,
-      headers: { "X-Local-Route": route.value, "X-Local-Allow": ids.join(",") } };
+      headers: { "X-Local-Route": route.value, "X-Local-Allow": ids.join(","), ...bindings(rows) } };
   }
 
   function sync() {
@@ -139,8 +147,8 @@ function deviceChat(active, refresh) {
   }
 
   function update(devices) {
-    ready = devices.filter(eligible);
-    const key = JSON.stringify(ready.map((row) => [row.id, label(row), row.snapshot.model_id, row.allow_automatic]));
+    ready = devices.filter((row) => bound(row) && eligible(row));
+    const key = JSON.stringify(ready.map((row) => [row.id, row.binding, label(row), row.snapshot.model_id, row.allow_automatic]));
     if (shown === key) return;
     shown = key;
     const automatic = new Set(ready.filter((row) => row.allow_automatic === true).map((row) => row.snapshot.model_id));
@@ -200,6 +208,7 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
   const local = selected === HERE;
   const here = { id: HERE, name: "This proxy", address: globalThis.location?.host, allow_inference: true, allow_management: true, allow_automatic: true };
   let remotes = [];
+  let setupBinding;
   let pending;
   let revision = 0;
   let unavailable = false;
@@ -226,10 +235,10 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
     }
     const selectedRow = local ? here : current();
     const rows = [here, ...remotes];
-    const key = JSON.stringify(rows.map((row) => [row.id, label(row), row.allow_management]));
+    const key = JSON.stringify(rows.map((row) => [row.id, label(row), canManage(row)]));
     if (key !== previous) {
       previous = key;
-      fill(picker, rows.map((row) => el("option", { value: row.id, text: label(row), disabled: row.allow_management !== true })),
+      fill(picker, rows.map((row) => el("option", { value: row.id, text: label(row), disabled: !canManage(row) })),
         !selectedRow ? option(selected, "Unavailable device") : null);
       picker.value = selected;
       for (const [id, view] of views) {
@@ -246,6 +255,8 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
     cards.hidden = !remotes.length;
     setText(target, selectedRow ? `Target: ${label(selectedRow)}` : "Target unavailable. Switch back to this proxy.");
     setText(problem, unavailable ? "Could not refresh device status. Remote actions are unavailable."
+      : selectedRow && !bound(selectedRow) ? "Device identity unavailable. Refresh devices or switch back to this proxy."
+      : selectedRow && setupBinding && selectedRow.binding !== setupBinding ? "Device changed. Reload to review the new setup device."
       : selectedRow && selectedRow.allow_management !== true ? "Management disabled for this device."
       : !local && selectedRow && !selectedRow.online ? "Device offline. Switch devices or refresh to try again." : "");
     for (const row of rows) views.get(row.id).update(row);
@@ -257,13 +268,13 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
     const id = picker.value;
     picker.value = selected;
     const next = id === HERE ? here : remotes.find((row) => row.id === id);
-    if (!watch.active || switching || id === selected || next?.allow_management !== true || (id !== HERE && unavailable)) return;
+    if (!watch.active || switching || id === selected || !canManage(next) || (id !== HERE && unavailable)) return;
     switching = true;
     try {
       const warning = dirty() || chat.dirty() ? "You have unsaved changes. " : "";
       if (!await ask("Switch setup device?", `${warning}Reload the dashboard for ${label(next)}? Unsaved work in every tab will be lost.`, "Switch and reload")) return;
       if (!watch.active) return;
-      if (id !== HERE && (unavailable || !remotes.some((row) => row.id === id && row.allow_management === true && label(row) === label(next)))) {
+      if (id !== HERE && (unavailable || !remotes.some((row) => sameHost(row, next) && canManage(row)))) {
         setText(problem, "Device changed. Choose again.");
         return;
       }
@@ -290,9 +301,11 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
       const updated = current();
       remotes = devices.map((row) => {
         // A stop or save can finish while a slow peer is still reporting status.
-        const newer = before !== revision && row.online && updated?.id === row.id && label(row) === label(updated);
+        const newer = before !== revision && row.online && sameHost(row, updated);
         return { ...row, snapshot: newer ? updated.snapshot : row.snapshot };
       });
+      const row = current();
+      if (row && bound(row)) setupBinding ??= row.binding;
       unavailable = false;
     } catch {
       unavailable = true;
@@ -321,7 +334,8 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
     const target = initial || current();
     function available() {
       const row = current();
-      return watch.active && !unavailable && row?.online === true && !row.error && row.allow_management === true && label(row) === label(target);
+      return watch.active && !unavailable && row?.online === true && !row.error && canManage(row)
+        && row.binding === setupBinding && sameHost(row, target);
     }
     if (!available()) throw new Error("Selected device unavailable for management. Refresh devices or switch back to this proxy.");
     if (!/^\/local(?:\/[a-z0-9_-]+)*$/.test(path) || path === "/local/device" || path === "/local/devices") {
@@ -332,7 +346,7 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
       body = { ...body, settings: { ...body.settings } };
       delete body.settings.url;
     }
-    const response = await post("/local/device", { device: selected, path, method, body }, {
+    const response = await post("/local/device", { device: selected, binding: target.binding, path, method, body }, {
       timeout: 30000, ...options, retryToken: false,
       shouldSend: () => available() && (!options.shouldSend || options.shouldSend()),
     });

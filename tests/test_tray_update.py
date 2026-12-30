@@ -19,7 +19,7 @@ from qwen_proxy.tray_process import ProxyStatus
 OLD = "a" * 40
 NEW = "b" * 40
 OTHER = "c" * 40
-URL = "https://github.com/get2work/qwen-proxy"
+URL = "https://github.com/get2work/neura"
 SECRET = "SECRET-never-display"
 
 
@@ -218,9 +218,19 @@ def test_disabled_and_forks_are_never_offered(mac):
     denied(mac)  # status() now displays the official repo even though the check was for a fork
 
 
+@pytest.mark.parametrize("suffix", ["", ".git"])
+def test_legacy_install_is_check_only(mac, suffix):
+    mac.info["url"] = "https://github.com/get2work/qwen-proxy" + suffix
+    assert tray_update.candidate() is None and mac.checker.behind == 1
+    denied(mac)
+    mac.config = settings.Settings(update_repo=mac.info["url"])
+    assert tray_update.candidate() is None
+    denied(mac)
+
+
 @pytest.mark.parametrize("url", [URL + ".git/../other", URL + "?x=1", URL + "#branch", URL.replace("https", "http"),
                                  URL.replace("github.com", "github.com.evil"), URL.replace("github", "token@github"),
-                                 URL.replace("get2work", "fork"), "file:///tmp/local", "git@github.com:get2work/qwen-proxy"])
+                                 URL.replace("get2work", "fork"), "file:///tmp/local", "git@github.com:get2work/neura"])
 def test_never_install_from_other_origins(mac, url):
     mac.info["url"] = url
     assert tray_update.candidate() is None

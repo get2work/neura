@@ -19,7 +19,7 @@ from qwen_proxy.tray_process import ProxyStatus
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows venv and Job Objects")
 OLD, NEW = "a" * 40, "b" * 40
-URL = "https://github.com/get2work/qwen-proxy"
+URL = "https://github.com/get2work/neura"
 SECRET = "SECRET-never-display"
 
 # Record only the isolated command's environment, not the test runner's. Simulate pip
@@ -219,7 +219,7 @@ def test_check_only(win, monkeypatch, problem):
     assert not win.pip.exists() and not win.probes.exists()
 
 
-@pytest.mark.parametrize("problem", ["external", "stale", "missing Tk", "missing pystray", "locked console"])
+@pytest.mark.parametrize("problem", ["external", "stale", "missing Tk", "missing pystray", "qwen-proxy.exe", "neura.exe"])
 def test_refuse_before_stop(win, problem):
     assert tray_update.candidate() == NEW
     if problem == "external":
@@ -234,8 +234,9 @@ def test_refuse_before_stop(win, problem):
     else:
         import _winapi
 
-        console = win.python.with_name("qwen-proxy.exe")
-        console.touch()
+        console = win.python.with_name(problem)
+        win.python.with_name("neura.exe").touch()
+        win.python.with_name("qwen-proxy.exe").touch()
         handle = _winapi.CreateFile(str(console), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
     try:
         with pytest.raises(RuntimeError) as error:
@@ -243,7 +244,7 @@ def test_refuse_before_stop(win, problem):
         assert SECRET not in str(error.value) and not win.pip.exists()
         win.process.stop.assert_not_called()
     finally:
-        if problem == "locked console":
+        if problem.endswith(".exe"):
             _winapi.CloseHandle(handle)
 
 

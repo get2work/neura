@@ -255,7 +255,7 @@ test("an entry that is no account, group or move is left out", async (t) => {
   body.browser[1].limits = ["chat"];
   const { panel } = await page(t, body);
   assert.deepEqual(panel.querySelectorAll("h4").map((node) => node.textContent), ["default", "work", "home", "work code", "office", "private"]);
-  assert.match(panel.textContent, /None since qwen-proxy started/);
+  assert.match(panel.textContent, /None since Neura started/);
   assert.doesNotMatch(panel.textContent, /Not updated|null/);
 });
 
@@ -332,7 +332,7 @@ test("with one account: how to add a second, the terms, and nothing about groups
   const text = panel.textContent;
   assert.match(text, /One account is all you need/);
   assert.match(text, /may be against Qwen's terms, and Qwen could restrict or close any of them, the default one included/);
-  assert.match(text, /qwen-proxy accounts add browser work/);
+  assert.match(text, /neura accounts add browser work/);
   assert.doesNotMatch(text, /New group|Recent moves|Moving at a limit|always on/);
   const name = panel.querySelector("input");
   name.value = "my second";
@@ -346,7 +346,7 @@ test("with one account: how to add a second, the terms, and nothing about groups
 test("who never used Qwen Code is not asked to sign in to it", async (t) => {
   const body = { ...one(), code: [code("default", "default", { logged_in: false, linked_browser: "default" })] };
   assert.doesNotMatch((await page(t, body)).panel.textContent, /Qwen Code accounts|code login|needs sign-in/);
-  assert.match((await page(t, { ...three(), code: body.code })).panel.textContent, /not logged in.*Only needed to use Qwen Code through qwen-proxy:qwen-proxy code login/);
+  assert.match((await page(t, { ...three(), code: body.code })).panel.textContent, /not logged in.*Only needed to use Qwen Code through Neura:neura code login/);
 });
 
 test("groups, order, projects, the linked login and Qwen's own weekly figure are shown", async (t) => {
@@ -388,10 +388,10 @@ test("sign-in and removal give the exact command", async (t) => {
   body.code.push(code("default", "default", { logged_in: false }));
   const { panel, dialog } = await page(t, body);
   const commands = panel.querySelectorAll("code").map((node) => node.textContent);
-  assert.deepEqual(commands, ["qwen-proxy warmup", `qwen-proxy accounts login ${WORK}`, "qwen-proxy code login"]);
+  assert.deepEqual(commands, ["neura warmup", `neura accounts login ${WORK}`, "neura code login"]);
   named(panel, "Remove work code").click();
   assert.deepEqual(dialog().querySelectorAll("code").map((node) => node.textContent),
-    [`qwen-proxy accounts remove ${CODE}`, `qwen-proxy accounts remove ${CODE} --delete-credentials`]);
+    [`neura accounts remove ${CODE}`, `neura accounts remove ${CODE} --delete-credentials`]);
 });
 
 test("the order changes with buttons and the rest of the group is sent as it was", async (t) => {
@@ -557,7 +557,7 @@ test("an account no request has used yet offers its sign-in command", async (t) 
   Object.assign(body.browser[1], { running: null, signed_in: null });
   const { panel, dialog } = await page(t, body);
   named(panel, "Sign in to work").click();
-  assert.equal(dialog().querySelector("code").textContent, `qwen-proxy accounts login ${WORK}`);
+  assert.equal(dialog().querySelector("code").textContent, `neura accounts login ${WORK}`);
   assert.equal(named(panel, "Sign in to home"), undefined);
 });
 

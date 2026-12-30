@@ -46,7 +46,7 @@ class MacWindow:
         self.window = kit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             ((0, 0), (_WIDTH + 2 * _INSET, 1)), style, kit.NSBackingStoreBuffered, False)
         self.window.setReleasedWhenClosed_(False)
-        self.window.setTitle_("Qwen Proxy")
+        self.window.setTitle_("Neura")
 
         self.dot = self._text("●")
         self.state = self._text("")
@@ -227,8 +227,8 @@ class MacWindow:
     def relaunch_failed(self):
         # The menu loop is gone. Finder launches have no visible stderr.
         alert = self.kit.NSAlert.alloc().init()
-        alert.setMessageText_("Update installed, but Qwen Proxy could not relaunch.")
-        alert.setInformativeText_("Open Qwen Proxy again to start the server.")
+        alert.setMessageText_("Update installed, but Neura could not relaunch.")
+        alert.setInformativeText_("Open Neura again to start the server.")
         alert.runModal()
 
     def _pressed(self, action):
@@ -251,7 +251,7 @@ class MacWindow:
     def _confirm(self):
         view = self.controller.view
         alert = self.sheet = self.kit.NSAlert.alloc().init()
-        alert.setMessageText_(f"Install Qwen Proxy {view.target[:7]}?")
+        alert.setMessageText_(f"Install Neura {view.target[:7]}?")
         alert.setInformativeText_(
             f"Revision: {view.target}\n\nInstalling stops the proxy and interrupts active requests. "
             "The app will relaunch and start the proxy, even if it is stopped now.")

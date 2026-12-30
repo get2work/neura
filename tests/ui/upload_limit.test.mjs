@@ -39,7 +39,7 @@ test("the upload limit is shown with its approximate time", async (t) => {
 
 test("without a limit, or on an older server, it is not reached", async (t) => {
   const { row, label } = await shown(t, {});
-  assert.equal(row, "not reached in the files qwen-proxy sent");
+  assert.equal(row, "not reached in the files Neura sent");
   assert.doesNotMatch(label, /upload/);
 });
 

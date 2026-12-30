@@ -27,7 +27,7 @@ const FOUND_MS = 2500;
 const cardNames = (tab) => tab.groups.concat(tab.extra ?? []);
 const tabOf = (group) => SETTINGS_TABS.find((tab) => cardNames(tab).includes(group)) ?? OTHER;
 // The server's note on a saved value that waits, which the page says as its bar does.
-const AT_NEXT_START = "takes effect the next time qwen-proxy starts";
+const AT_NEXT_START = ["takes effect the next time Neura starts", "takes effect the next time qwen-proxy starts"];
 const isKey = (name) => /^QWEN_\w+$/i.test(name);
 
 // Sources that win over the config file the dashboard writes: [badge, note].
@@ -240,8 +240,8 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
     const s = row.setting;
     row.lockedValue = el("div", { class: "setting-locked-value mono" });
     if (s.locked_why === "expert") return row.lockedValue;
-    if (s.locked_why) return [row.lockedValue, el("p", { class: "inline-note setting-lock-note", text: "Only the computer with qwen-proxy or a device in its WireGuard network can change this." })];
-    const command = el("code", { class: "command mono", text: `qwen-proxy config set ${s.key} VALUE` });
+    if (s.locked_why) return [row.lockedValue, el("p", { class: "inline-note setting-lock-note", text: "Only the computer with Neura or a device in its WireGuard network can change this." })];
+    const command = el("code", { class: "command mono", text: `neura config set ${s.key} VALUE` });
     const copyNote = el("span", { class: "inline-note", "aria-live": "polite" });
     return [
       row.lockedValue,
@@ -258,7 +258,7 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
     const row = { setting, id, input: inputOf(setting), original: "", busy: false };
     row.message = el("div", { id: `${id}-msg`, class: "setting-msg", "aria-live": "polite" });
     row.sourceBadge = el("span", { class: "badge", hidden: true });
-    row.restart = el("span", { class: "badge badge-warn", text: "needs restart", title: "A change applies after qwen-proxy restarts", hidden: true });
+    row.restart = el("span", { class: "badge badge-warn", text: "needs restart", title: "A change applies after Neura restarts", hidden: true });
     row.restartNow = el("button", { class: "btn-link", type: "button", text: "Restart now", hidden: true, onclick: () => restart.ask() });
     row.note = el("p", { class: "inline-note setting-note", hidden: true });
     row.changedMark = el("span", { class: "setting-changed", text: "changed", hidden: true });
@@ -451,7 +451,7 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
       const live = result.applied !== false;
       row.message.className = `setting-msg ${live && !result.restart ? "inline-ok" : "inline-note"}`;
       const outcome = result.restart ? "It waits for a restart." : live ? "Applied." : null;
-      const note = result.note && result.note !== AT_NEXT_START ? `${String(result.note).charAt(0).toUpperCase()}${String(result.note).slice(1)}.`.replace(/\.\.$/, ".") : null;
+      const note = result.note && !AT_NEXT_START.includes(result.note) ? `${String(result.note).charAt(0).toUpperCase()}${String(result.note).slice(1)}.`.replace(/\.\.$/, ".") : null;
       const what = value === null ? (row.input === "secret" ? "Cleared." : "Back to the default.") : "Saved.";
       setText(row.message, [what, note ?? outcome].filter(Boolean).join(" "));
       if (row.input !== "toggle" && row.input !== "secret") row.original = row.field.value;

@@ -21,7 +21,7 @@ from . import __version__, settings, tray_process, updates
 
 __all__ = ["candidate", "install"]
 
-_REPO = "get2work/qwen-proxy"
+_REPO = "get2work/neura"
 _URL = "https://github.com/" + _REPO
 _SHA = re.compile(r"[0-9a-f]{40}")
 _CONFIRM_SECONDS = 300
@@ -39,7 +39,7 @@ _pending: _Offer | None = None
 
 
 def _windows_site(root: Path, python: Path) -> Path | None:
-    # A console launch can keep pip's qwen-proxy.exe locked. Only accept the Shell link's command.
+    # A console launch can keep either pip launcher locked. Only accept the Shell link's command.
     scripts = root / "Scripts"
     site = root / "Lib" / "site-packages"
     if (python != scripts / "pythonw.exe" or not sys.flags.isolated
@@ -54,8 +54,9 @@ def _windows_site(root: Path, python: Path) -> Path | None:
                  records[0] / "METADATA", records[0] / "direct_url.json"):
         if not path.is_file() or path.resolve() != path:
             return None
-    console = scripts / "qwen-proxy.exe"
-    if os.path.lexists(console):
+    for console in (scripts / "neura.exe", scripts / "qwen-proxy.exe"):
+        if not os.path.lexists(console):
+            continue
         if not console.is_file() or console.resolve() != console:
             return None
         # Another console may still be using the same venv. Don't change the file.

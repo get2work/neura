@@ -1,4 +1,4 @@
-// The restart from the page, which the Qwen Proxy app does: the bar that names the saved settings waiting for one, the
+// The restart from the page, which the Neura app does: the bar that names the saved settings waiting for one, the
 // button on the Overview, the wait until the server answers again, and what a failed start put back.
 
 import { get, post, session } from "./api.js";
@@ -15,7 +15,7 @@ const LOST_MS = 120000;
 // Longer than the server waits for the app's yes: one that still runs then was not restarted.
 const REFUSED_MS = 15000;
 
-const ICON_SAYS = "Look at the Qwen Proxy icon (menu bar on a Mac, notification area on Windows): it says why. Start there tries again.";
+const ICON_SAYS = "Look at the Neura icon (menu bar on a Mac, notification area on Windows): it says why. Start there tries again.";
 
 /** The server's sentence with its address as a link. */
 export function withLink({ url, message }) {
@@ -34,7 +34,7 @@ function putBackLine({ secret, refused, back, why }, spec) {
 function signInCost(labels) {
   if (!labels?.length) return null;
   const [many, it] = labels.length > 1 ? [`${labels.length} sign-ins are`, "them"] : ["A sign-in is", "it"];
-  return `${many} under way (${labels.join(", ")}). A restart cancels ${it} and closes every Chrome that qwen-proxy started. Sign in again afterwards.`;
+  return `${many} under way (${labels.join(", ")}). A restart cancels ${it} and closes every Chrome that Neura started. Sign in again afterwards.`;
 }
 
 // Stands among the names of what is lost when a tab could not say.
@@ -126,13 +126,13 @@ export function createRestart(slot, { openSettings, unsaved, cleaning, retitling
     reloadButton.hidden = phase !== "back";
     const title = (text) => [el("strong", { text }), " "];
     if (phase === "back") {
-      fill(progressText, title("qwen-proxy has restarted."), "Reload this page to go on.",
+      fill(progressText, title("Neura has restarted."), "Reload this page to go on.",
         lossText(names, "Not saved yet, and lost with the reload:").map((text) => ` ${text}`));
     } else if (phase === "waiting") {
       fill(progressText, title("Restarting…"), after?.moves ? withLink(after) : "This usually takes 5 to 15 seconds. The page then reloads by itself.");
     } else if (after?.moves) {
-      fill(progressText, title("qwen-proxy is no longer at this address."), withLink(after), after.url ? ` If that does not open: ${ICON_SAYS}` : null);
-    } else fill(progressText, title("qwen-proxy did not come back."), ICON_SAYS);
+      fill(progressText, title("Neura is no longer at this address."), withLink(after), after.url ? ` If that does not open: ${ICON_SAYS}` : null);
+    } else fill(progressText, title("Neura did not come back."), ICON_SAYS);
   }
 
   async function learn(rows) {
@@ -153,8 +153,8 @@ export function createRestart(slot, { openSettings, unsaved, cleaning, retitling
     const key = JSON.stringify([rows, Boolean(specs)]);
     if (putBack.dataset.key === key) return;
     putBack.dataset.key = key;
-    setText(putTitle, rows.length === 1 ? "qwen-proxy did not start with a new setting, so it was put back."
-      : "qwen-proxy did not start with new settings, so they were put back.");
+    setText(putTitle, rows.length === 1 ? "Neura did not start with a new setting, so it was put back."
+      : "Neura did not start with new settings, so they were put back.");
     setText(putNote, "");
     fill(putRows, rows.map((row) => el("li", {}, el("strong", { text: `${row.label}: ` }), putBackLine(row, specs?.get(row.key)), " ",
       el("span", { class: "banner-sub num", title: fmtFull(row.at), text: `(${fmtTime(row.at)})` }), " ",
@@ -194,7 +194,7 @@ export function createRestart(slot, { openSettings, unsaved, cleaning, retitling
       absent = true;
       data = null;
     } else {
-      if (!data) register({ id: "restart", group: "Server", label: "Restart qwen-proxy", iconName: "refresh", keywords: "reboot settings apply", run: fromPalette });
+      if (!data) register({ id: "restart", group: "Server", label: "Restart Neura", iconName: "refresh", keywords: "reboot settings apply", run: fromPalette });
       if (unreached || fresh.id !== data?.id) said = "";
       unreached = false;
       data = fresh;
@@ -255,7 +255,7 @@ export function createRestart(slot, { openSettings, unsaved, cleaning, retitling
     }
     if (!under()) return;
     if (fresh.id === data.id) {
-      if (!fresh.restart.under_way && Date.now() - since >= REFUSED_MS) stopWaiting("qwen-proxy was not restarted.");
+      if (!fresh.restart.under_way && Date.now() - since >= REFUSED_MS) stopWaiting("Neura was not restarted.");
       return;
     }
     try {
@@ -308,7 +308,7 @@ export function createRestart(slot, { openSettings, unsaved, cleaning, retitling
       const fresh = await get("/control");
       take(fresh);
       if (phase) return;
-      if (fresh.id !== known) said = "qwen-proxy was restarted since this page last looked.";
+      if (fresh.id !== known) said = "Neura was restarted since this page last looked.";
       if (!said && possible()) return confirm();
     } catch (error) {
       said = error.message;
@@ -343,7 +343,7 @@ export function createRestart(slot, { openSettings, unsaved, cleaning, retitling
       send();
       return;
     }
-    openDialog("Restart qwen-proxy?", (dlg) => {
+    openDialog("Restart Neura?", (dlg) => {
       question = dlg;
       dlg.dialog.addEventListener("close", () => { question = null; });
       const cancel = el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => dlg.close() });

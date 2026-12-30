@@ -1,5 +1,5 @@
 // Things that needed a terminal or another tab before: the routing switches, default and folder of a project, when to use
-// Qwen Code, the log as text, and what to do when qwen-proxy does not answer or is behind.
+// Qwen Code, the log as text, and what to do when Neura does not answer or is behind.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Event } from "./dom_stub.mjs";
@@ -279,7 +279,7 @@ test("Copy and Download give exactly the lines shown, both the same text", async
   t.mock.timers.tick(60000);
   t.mock.timers.reset();
   assert.equal(await blob.text(), expected);
-  assert.match(status.textContent, /Saved 3 lines as qwen-proxy-log-\d{4}-\d\d-\d\d-\d\d-\d\d\.txt\./);
+  assert.match(status.textContent, /Saved 3 lines as neura-log-\d{4}-\d\d-\d\d-\d\d-\d\d\.txt\./);
 });
 
 test("without the clipboard of a secure page it copies the older way, and says when that fails too", async (t) => {
@@ -316,9 +316,10 @@ test("not responding: the icon first, on another device WireGuard before it, the
     texts[hostname] = help.textContent;
     const fold = help.querySelector("details");
     assert.match(fold.textContent, /terminal/);
+    assert.equal(fold.querySelector("code").textContent, "neura");
     fold.remove();
     assert.doesNotMatch(help.textContent, /terminal/);
-    assert.match(help.textContent, /Qwen Proxy icon.*choose Start/);
+    assert.match(help.textContent, /Neura icon.*choose Start/);
     assert.match(help.textContent, /Show Window/);
   }
   t.after(() => delete globalThis.location);
@@ -357,5 +358,5 @@ test("the Overview's update check points to those steps in place of the command"
   status.update({ health: {}, server: {}, doctor: [{ id: "update", label: "Update", state: "warn", detail: "3 behind", fix: "python -m pip install X" },
     { id: "tools", label: "Tools", state: "warn", detail: "", fix: "do that" }] });
   assert.deepEqual(panel.querySelectorAll(".check-fix").map((node) => node.textContent),
-    ["Fix: see Update below to check and install with the Qwen Proxy app, or for steps without it.", "Fix: do that"]);
+    ["Fix: see Update below to check and install with the Neura app, or for steps without it.", "Fix: do that"]);
 });

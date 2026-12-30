@@ -106,7 +106,9 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
 
   panel.append(
     el("div", { class: "panel-head" },
-      el("h2", { text: "Overview" }), el("span", { class: "spacer" }), updated,
+      el("div", { class: "panel-title" }, el("h2", { text: "Overview" }),
+        el("p", { class: "panel-sub", text: "AI Inference & Model Management" })),
+      el("span", { class: "spacer" }), updated,
       el("a", { class: "btn-link verify-link", href: "#verify", text: "Verification" }), refreshButton),
     state.node,
     warning,
@@ -115,7 +117,7 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
     hero,
     content,
   );
-  state.loading("Reading the proxy status");
+  state.loading("Reading Neura status");
 
   let hasData = false;
   let stopCooldown = null;
@@ -173,7 +175,7 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
     const showFix = kind !== "ok" && Boolean(check.fix);
     node.fix.hidden = !showFix;
     // The server names the pip command here, and does not know whether it runs under the app, which does it without a terminal.
-    setText(node.fix, !showFix ? "" : id === "update" ? "Fix: see Update below to check and install with the Qwen Proxy app, or for steps without it." : `Fix: ${check.fix}`);
+    setText(node.fix, !showFix ? "" : id === "update" ? "Fix: see Update below to check and install with the Neura app, or for steps without it." : `Fix: ${check.fix}`);
     checks.append(node.li);
   }
 
@@ -330,7 +332,7 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
   function fail(error) {
     if (hasData) setText(updated, `Not updated: ${error.message}`);
     else state.error(error.message, () => {
-      state.loading("Reading the proxy status");
+      state.loading("Reading Neura status");
       refresh();
     });
   }

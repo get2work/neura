@@ -1,4 +1,4 @@
-// Chats tab: the chats qwen-proxy created; select, retitle, prune (typed confirmation) or forget. chats_clean.js deletes all old ones.
+// Chats tab: the chats Neura created; select, retitle, prune (typed confirmation) or forget. chats_clean.js deletes all old ones.
 
 import { get, post, query } from "./api.js";
 import { el, setText, stateBox, trunc, none, fmtAge, fmtTime, fmtFull, fmtInt, plural, fill } from "./dom.js";
@@ -28,7 +28,7 @@ export function createChats(panel) {
   const state = stateBox();
   const headCheck = el("input", { type: "checkbox", "aria-label": "Select all shown chats", onchange: () => selectAll(headCheck.checked) });
   const tbody = el("tbody");
-  const wrap = el("div", { class: "table-wrap", hidden: true }, el("table", { "aria-label": "Chats created by qwen-proxy" },
+  const wrap = el("div", { class: "table-wrap", hidden: true }, el("table", { "aria-label": "Chats created by Neura" },
     el("thead", {}, el("tr", {},
       el("th", { class: "cell-check", scope: "col" }, headCheck),
       el("th", { scope: "col", text: "Title" }),
@@ -47,7 +47,7 @@ export function createChats(panel) {
       el("div", { class: "toolbar" },
         el("label", { class: "check" }, "Older than", days, "days"),
         project, account, refresh)),
-    el("p", { class: "lead", text: "Only chats that qwen-proxy created are listed. Preview new titles before renaming them at Qwen. Deleting removes chats from your Qwen account; forgetting only drops them from the proxy's record." }),
+    el("p", { class: "lead", text: "Only chats that Neura created are listed. Preview new titles before renaming them at Qwen. Deleting removes chats from your Qwen account; forgetting only drops them from the proxy's record." }),
     stays,
     cleanup.node,
     el("div", { class: "toolbar toolbar-gap" }, selectShown, preview, pruneButton, forgetButton, clearButton, selectionText),
@@ -133,7 +133,7 @@ export function createChats(panel) {
     if (!chats.length) {
       wrap.hidden = true;
       if (filtered) state.empty("No chat matches", `Try fewer days${accounts.length > 1 ? ", all accounts" : ""} or all projects.`);
-      else state.empty("No chats yet", "qwen-proxy has not created any chats, or they were all deleted.");
+      else state.empty("No chats yet", "Neura has not created any chats, or they were all deleted.");
     } else {
       state.hide();
       wrap.hidden = false;
@@ -309,7 +309,7 @@ export function createChats(panel) {
         fill(body,
           !several ? el("p", {}, words(results[0]), help(results[0][2]))
             : el("ul", { class: "dialog-list" }, results.map((row) => el("li", {}, el("strong", { text: nameOf(row[0]) }), `: ${words(row)}`, help(row[2]))),
-              groups.filter(([owner]) => !asked.includes(owner.id)).map(([owner]) => el("li", {}, el("strong", { text: nameOf(owner) }), ": not asked, as qwen-proxy did not answer."))),
+              groups.filter(([owner]) => !asked.includes(owner.id)).map(([owner]) => el("li", {}, el("strong", { text: nameOf(owner) }), ": not asked, as Neura did not answer."))),
           failed.length ? el("ul", { class: "dialog-list inline-error" }, failed.map((text) => el("li", { text }))) : null);
         cancel.replaceWith(close);
         confirm.remove();
@@ -336,7 +336,7 @@ export function createChats(panel) {
       const cancel = el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => dlg.close() });
       const confirm = el("button", { class: "btn btn-primary", type: "button", text: "Forget locally" });
       const body = el("div", { class: "chat-choice" },
-        el("p", { text: "qwen-proxy removes these chats from its local record only. Nothing is deleted at Qwen." }),
+        el("p", { text: "Neura removes these chats from its local record only. Nothing is deleted at Qwen." }),
         inUse ? el("p", { class: "muted", text: `Not included: ${plural(inUse, "chat")} in use.` }) : null,
         available.length > BATCH ? el("p", { class: "muted", text: `At most ${BATCH} chats are forgotten at a time; run it again for the rest.` }) : null,
         titles(chosen), error);

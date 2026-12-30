@@ -163,7 +163,7 @@ test("Off leads to the setup in Settings, without a command, and a poll leaves t
   assert.deepEqual(opened, ["Local assistance"]);
   status.update(off);
   assert.ok(panel.contains(setup));
-  assert.doesNotMatch(panel.querySelector(".assistance").textContent, /qwen-proxy config|terminal/);
+  assert.doesNotMatch(panel.querySelector(".assistance").textContent, /(?:neura|qwen-proxy) config|terminal/);
   status.update({ health: { mlx }, server });
   assert.equal(setup.hidden, true);
 });
@@ -184,6 +184,7 @@ test("page heartbeat feeds both tabs; Settings opens at the locked mode of an ol
   const calls = await loadDashboard(t, responses);
   const $ = (id) => document.getElementById(id);
   assert.equal(calls.filter(([, path]) => path === "/ui/api/status").length, 1);
+  assert.equal($("panel-status").querySelector(".panel-sub").textContent, "AI Inference & Model Management");
   assert.match($("panel-status").querySelector(".assistance").textContent, /Tool calls returned36/);
   const incoming = $("panel-mcp").querySelector(".mcp-incoming");
   assert.ok(incoming.textContent.includes(mcp));
@@ -206,7 +207,7 @@ test("page heartbeat feeds both tabs; Settings opens at the locked mode of an ol
   const locked = settings.querySelector(".setting");
   assert.equal(locked.hidden, false);
   assert.equal(locked.querySelector("select, input"), null);
-  assert.ok(locked.textContent.includes(`qwen-proxy config set ${mode} VALUE`));
+  assert.ok(locked.textContent.includes(`neura config set ${mode} VALUE`));
   assert.equal(settings.querySelector(".setup"), null, "that server has no routes for the setup");
   search.value = "not found";
   search.dispatchEvent(new Event("input"));

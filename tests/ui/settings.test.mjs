@@ -220,7 +220,7 @@ test("a saved value that waits says so as the bar does, whoever saved it, and a 
   assert.equal(row(terminal.key).querySelector(".btn-link").hidden, true, "no button without a restart from the page");
   const answer = globalThis.fetch;
   globalThis.fetch = async (url, options) => (options.method !== "POST" ? answer(url, options)
-    : Response.json({ ok: true, applied: false, restart: true, note: "takes effect the next time qwen-proxy starts" }));
+    : Response.json({ ok: true, applied: false, restart: true, note: "takes effect the next time Neura starts" }));
   t.after(() => { globalThis.fetch = answer; });
   server.pending = "typed";
   input(field(server.key), "typed");

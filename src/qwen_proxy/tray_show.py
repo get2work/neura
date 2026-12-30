@@ -23,7 +23,7 @@ _NAME = re.compile(r"tray-show-(\d+)-[0-9a-f]+")
 _TIMEOUT = 6.0
 _CHECK = 0.2
 _INSTALL = ('python -m pip install --force-reinstall '
-            '"qwen-proxy[mcp,tray] @ git+https://github.com/get2work/qwen-proxy.git"')
+            '"qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"')
 # Arguments, not interpolation: the text must never become script.
 _ALERT = ("on run argv", "display alert (item 1 of argv) message (item 2 of argv) as critical", "end run")
 
@@ -102,7 +102,7 @@ def _terminal() -> bool:
 
 def _alert(title: str, text: str) -> None:
     if sys.platform != "darwin":
-        ctypes.windll.user32.MessageBoxW(None, f"{title}\n\n{text}", "Qwen Proxy", 0x30 | 0x10000)
+        ctypes.windll.user32.MessageBoxW(None, f"{title}\n\n{text}", "Neura", 0x30 | 0x10000)
         return
     try:
         import AppKit
@@ -130,22 +130,22 @@ def failed(title: str, text: str) -> None:
 
 def missing_package(exc: ImportError) -> tuple[str, str]:
     package = f": {exc.name.partition('.')[0]}" if exc.name else ""
-    return ("Qwen Proxy could not start.",
+    return ("Neura could not start.",
             f"A required package is missing or damaged{package}.\n\nTo repair it, open a terminal, activate the "
-            f"virtual environment you installed Qwen Proxy in and run:\n\n{_INSTALL}\n\nThen open Qwen Proxy again.")
+            f"virtual environment you installed Neura in and run:\n\n{_INSTALL}\n\nThen open Neura again.")
 
 
 def crashed(exc: Exception) -> tuple[str, str]:
     # Not its text, which can contain private values.
-    return ("Qwen Proxy had to close.",
-            f"Unexpected error: {type(exc).__name__}.\n\nOpen Qwen Proxy again. If this keeps happening, open a "
+    return ("Neura had to close.",
+            f"Unexpected error: {type(exc).__name__}.\n\nOpen Neura again. If this keeps happening, open a "
             "terminal, activate the virtual environment you installed it in and run this command to see the details:"
-            "\n\nqwen-proxy tray")
+            "\n\nneura tray")
 
 
 def not_responding() -> None:
     """Say how to quit the running tray. Never kill it: it can be in the middle of an update."""
-    title = "Qwen Proxy is not responding."
+    title = "Neura is not responding."
     try:
         pid = int(_pid_file().read_text(encoding="ascii"))
     except (OSError, ValueError):  # A version without this file.
@@ -153,8 +153,8 @@ def not_responding() -> None:
     if sys.platform == "darwin":
         command = f"kill {pid}" if pid else "pkill -f qwen.proxy.tray"
         _alert(title, "It is already running but did not answer. To quit it, open Terminal and run:\n\n"
-                      f"{command}\n\nThen open Qwen Proxy again.")
+                      f"{command}\n\nThen open Neura again.")
     else:
         process = f"pythonw.exe (PID {pid})" if pid else "pythonw.exe"
         _alert(title, "It is already running but did not answer. To quit it, open Task Manager, choose Details, "
-                      f"select {process} and choose End task.\n\nThen open Qwen Proxy again.")
+                      f"select {process} and choose End task.\n\nThen open Neura again.")

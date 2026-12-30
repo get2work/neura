@@ -141,7 +141,7 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
   const attachHint = el("p", { class: "muted" });
   const empty = el("div", { class: "chat-empty" },
     el("div", { class: "chat-empty-mark", "aria-hidden": "true" }, el("span", { class: "brand-mark" })),
-    el("h3", { text: "Ask the proxy's models directly" }),
+    el("h3", { text: "Welcome to Neura" }),
     attachHint,
     el("div", { class: "chat-suggestions" }, SUGGESTIONS.map((text) =>
       el("button", { class: "suggestion", type: "button", text, onclick: () => {
@@ -956,7 +956,7 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
       if (local && !reply.content && !reply.error) reply.error = { text: "The local model returned no answer. Check its output limit in Local settings." };
     } catch (error) {
       if (error?.name === "AbortError") reply.stopped = true;
-      else reply.error = { status: 0, code: null, text: error?.message === "Failed to fetch" ? "qwen-proxy is not responding." : String(error?.message ?? error), retryAfter: null };
+      else reply.error = { status: 0, code: null, text: error?.message === "Failed to fetch" ? "Neura is not responding." : String(error?.message ?? error), retryAfter: null };
     } finally {
       clearInterval(ticker);
       controller = null;

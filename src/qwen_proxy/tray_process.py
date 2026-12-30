@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
-from . import restarting, settings, tray_desktop
+from . import identity, restarting, settings, tray_desktop
 from .tray_worker import setting_key
 from .wireguard import interface
 
@@ -33,7 +33,7 @@ _CHECK_INTERVAL = 3.0
 _LINE_BYTES = 1 << 20
 
 # tray._line cuts a message at 72 characters.
-_TERMINAL = "Run qwen-proxy serve in a terminal."
+_TERMINAL = "Run neura serve in a terminal."
 _FALLBACK = "Server failed to start. " + _TERMINAL
 _FAILURES = {  # The worker's error: its fields, our sentence, and whether it can clear by itself.
     "port": (("port",), "Port {port} is in use. Quit the other app or change QWEN_PORT.", True),
@@ -41,9 +41,9 @@ _FAILURES = {  # The worker's error: its fields, our sentence, and whether it ca
     "tunnel": (("address",), "WireGuard address {address} is not available. Connect the tunnel.", True),
     "permission": (("port",), "Permission denied for port {port}. Choose another QWEN_PORT.", False),
     "setting": (("key",), "{key} is invalid. Fix it, then choose Start.", False),
-    "package": (("name",), "Python package {name} is missing. Reinstall Qwen Proxy.", False),
+    "package": (("name",), "Python package {name} is missing. Reinstall Neura.", False),
     "crash": (("type",), "Startup failed ({type}). " + _TERMINAL, False),
-    "crash_logged": (("type",), "Startup failed ({type}). See ~/.qwen-proxy/tray-error.log", False),
+    "crash_logged": (("type",), "Startup failed ({type}). See ~/{folder}/tray-error.log", False),
 }
 
 
@@ -86,6 +86,13 @@ class _StartFailed(Exception):
 
 
 _STOPPED = ProxyStatus("stopped", "Stopped")
+
+
+def child_env() -> dict[str, str]:
+    env = os.environ.copy()
+    if identity.is_neura():
+        env["NEURA_ENTRY"] = "neura"
+    return env
 
 
 def _command() -> list[str]:
@@ -257,6 +264,8 @@ def _ready(pipe: BinaryIO, expected: int, result: queue.Queue[bytes],
         names, sentence, retry = _FAILURES[kind]
         if reply.keys() != set(names) or not all(_field(name, reply[name], expected) for name in names):
             raise ValueError
+        if kind == "crash_logged":
+            sentence = sentence.replace("{folder}", settings.config_dir().name)
         raise _StartFailed(sentence.format(**reply), retry, restarting.failure(kind, **reply))
     if reply.keys() != {"port", "ui", "wireguard"}:
         raise ValueError
@@ -489,7 +498,11 @@ class ProxyProcess:
         message, retry = _FALLBACK, False
         try:
             # Pin the preflight address. In particular, the CLI mustn't search nearby ports.
-            env = dict(os.environ, QWEN_HOST=host, QWEN_PORT=str(port))
+            env = child_env()
+            env.update(QWEN_HOST=host, QWEN_PORT=str(port))
+            # An inherited alias would take precedence over the pinned address.
+            env.pop("NEURA_HOST", None)
+            env.pop("NEURA_PORT", None)
             # An older worker ignores its arguments. Without its source, a pinned value counts as set in the environment,
             # which is right for a port that the system picks and a host that is not written as here.
             pinned = [f"{key}={config.source_of(key)}" for key, same in
@@ -515,7 +528,7 @@ class ProxyProcess:
         except Exception as exc:
             if self._proc is None:
                 self._failure = restarting.failure("launch")
-                message = f"Cannot launch Python ({type(exc).__name__}). Reinstall Qwen Proxy."
+                message = f"Cannot launch Python ({type(exc).__name__}). Reinstall Neura."
         else:
             origin = _origin(host, actual)
             url = origin + "/ui" if ui else None

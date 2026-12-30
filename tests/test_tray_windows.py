@@ -34,7 +34,7 @@ def sandbox(monkeypatch):
         monkeypatch.setattr(win, "sys", SimpleNamespace(executable=str(target.with_name("python.exe"))))
 
         def image(state, size):
-            assert (state, size) == ("running", 1024)
+            assert (state, size) == (None, 1024)
 
             def save(stream, *, format):
                 assert format == "ICO"
@@ -44,8 +44,8 @@ def sandbox(monkeypatch):
 
         monkeypatch.setattr(tray_icon, "image", image)
         yield SimpleNamespace(target=target, cwd=folders[win._SYSTEM], local=folders[win._LOCAL_APP_DATA],
-                              program=folders[win._PROGRAMS] / "Qwen Proxy.lnk",
-                              startup=folders[win._STARTUP] / "Qwen Proxy.lnk")
+                              program=folders[win._PROGRAMS] / "Neura.lnk",
+                              startup=folders[win._STARTUP] / "Neura.lnk")
 
 
 def test_install_and_toggle(sandbox):
@@ -56,6 +56,8 @@ def test_install_and_toggle(sandbox):
     assert not win.login_enabled()
     link = win._read(s.program)
     assert link.target == s.target
+    assert link.description == "Neura notification area (qwen_proxy.tray)"
+    assert link.icon.parent == s.local / "Neura"
     assert link.arguments == "-I -m qwen_proxy.tray"
     assert link.cwd == s.cwd
     assert link.icon.is_relative_to(s.local) and link.icon.suffix == ".ico"
@@ -74,6 +76,22 @@ def test_install_and_toggle(sandbox):
     win.set_login(False)
     assert not win.login_enabled() and not s.startup.exists()
     assert s.program.read_bytes() == original and link.icon.exists()
+
+
+def test_neura_does_not_replace_existing_shortcuts(sandbox):
+    originals = {}
+    for path in (sandbox.program, sandbox.startup):
+        legacy = path.with_name("Qwen Proxy.lnk")
+        legacy.parent.mkdir()
+        win._Shortcut(sandbox.target, sandbox.cwd, sandbox.target,
+                      description="Qwen Proxy notification area (qwen_proxy.tray)").save(legacy)
+        originals[legacy] = legacy.read_bytes()
+    win.install()
+    assert not win.login_enabled()
+    win.set_login(True)
+    win.uninstall()
+    for path, original in originals.items():
+        assert path.read_bytes() == original
 
 
 def test_uninstall_without_interpreter_or_pillow(sandbox, monkeypatch, isolated_home):

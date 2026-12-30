@@ -1,4 +1,4 @@
-"""Native Qwen Proxy menu bar / notification area. main() runs on the main thread."""
+"""Native Neura menu bar / notification area. main() runs on the main thread."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from .tray_icon import image
 
 __all__ = ["main"]
 
-_NAME = "Qwen Proxy"
+_NAME = "Neura"
 _POLL = 2.0
 _LINK_RETRY = 30.0
 _START_RETRY = 5.0
@@ -31,7 +31,7 @@ _ASK_SECONDS = 8.0  # restarting.ANSWER_SECONDS is longer.
 _PROGRESS = {
     "start": "Starting…", "stop": "Stopping…", "restart": "Restarting…", "quit": "Quitting…",
     "open": "Opening dashboard…", "check": "Checking for updates…", "login": "Changing login setting…",
-    "install": "Installing update… Keep Qwen Proxy open until it relaunches.",
+    "install": "Installing update… Keep Neura open until it relaunches.",
 }
 
 
@@ -61,7 +61,7 @@ def _check_message(result: dict) -> str:
         return "Cannot compare updates: installed commit unknown"
     if behind:
         return f"Update available: {behind} commit{'s' if behind != 1 else ''} behind"
-    return "Qwen Proxy is up to date"
+    return "Neura is up to date"
 
 
 def _offer() -> tuple[str, str | None]:
@@ -74,9 +74,9 @@ def _offer() -> tuple[str, str | None]:
     message = _check_message(result)
     if not result["enabled"] or result["error"] or not result["behind"]:
         return message, None
-    # The foreground CLI can keep qwen-proxy.exe locked across pip's reinstall.
+    # The foreground CLI can keep its executable locked across pip's reinstall.
     if sys.platform == "win32" and Path(sys.executable).name.lower() != "pythonw.exe":
-        return "Update available. Quit, then open Qwen Proxy from the Start menu.", None
+        return "Update available. Quit, then open Neura from the Start menu.", None
     if not sha or sha != (result["latest"] or {}).get("sha"):
         return message + ". Update this installation manually.", None
     return message, sha
@@ -263,7 +263,7 @@ def _worker(commands: queue.Queue, results: queue.Queue, windowed: bool = False,
             except RuntimeError as exc:
                 notice = f"Update failed: {exc}"
             except Exception:
-                notice = "Update failed. Check for updates again or reinstall Qwen Proxy manually."
+                notice = "Update failed. Check for updates again or reinstall Neura manually."
             else:
                 results.put((action, None))
                 return
@@ -491,7 +491,7 @@ class _Tray:
             button("Check for Updates", "check"),
             button("Launch at Login", "login", checked=lambda _: self.view.login),
             menu.SEPARATOR,
-            button("Quit Qwen Proxy", "quit"),
+            button(f"Quit {_NAME}", "quit"),
         )
 
     def tick(self) -> None:
@@ -615,7 +615,7 @@ def _timer(tick, *, windowed=False):
 
 def _error(message: str) -> int:
     if sys.stderr is not None:  # pythonw.exe may have no standard streams.
-        print(f"Qwen Proxy: {message}", file=sys.stderr)
+        print(f"{_NAME}: {message}", file=sys.stderr)
     return 1
 
 
@@ -682,24 +682,25 @@ def main() -> int:
         if controller.relaunch:
             try:
                 if sys.platform == "darwin":
-                    os.execv(sys.executable, [sys.executable, "-I", "-m", "qwen_proxy.tray"])
+                    os.execve(sys.executable, [sys.executable, "-I", "-m", "qwen_proxy.tray"], tray_process.child_env())
                 else:
                     python = str(Path(sys.executable).with_name("pythonw.exe"))
                     subprocess.Popen([python, "-I", "-m", "qwen_proxy.tray"], creationflags=subprocess.CREATE_NO_WINDOW,
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     env=tray_process.child_env())
             except OSError:
                 if controller.reopening:
-                    return failed("could not open again after quitting. Open Qwen Proxy again.",
-                                  "Qwen Proxy has quit but could not open again.",
-                                  "Open Qwen Proxy again to start the server.")
-                message = "update installed, but relaunch failed. Open Qwen Proxy again."
+                    return failed("could not open again after quitting. Open Neura again.",
+                                  "Neura has quit but could not open again.",
+                                  "Open Neura again to start the server.")
+                message = "update installed, but relaunch failed. Open Neura again."
                 if not controller.window:
-                    return failed(message, "Update installed, but Qwen Proxy could not relaunch.",
-                                  "Open Qwen Proxy again to start the server.")
+                    return failed(message, "Update installed, but Neura could not relaunch.",
+                                  "Open Neura again to start the server.")
                 controller.window.relaunch_failed()
                 return _error(message)
     except ImportError as exc:
-        return failed(f'install the [tray] extra with pystray and Pillow ("qwen-proxy[tray]"): {exc}',
+        return failed(f'install the [tray] extra with pystray and Pillow from get2work/neura: {exc}',
                       *tray_show.missing_package(exc))
     except Exception as exc:
         return failed(f"could not run the tray: {exc}", *tray_show.crashed(exc))

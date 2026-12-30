@@ -1,4 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="9" fill="#4fcfe0"/>
-  <text x="16" y="22.5" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="20" font-weight="800" fill="#041417">Q</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Neura">
+<defs>
+<linearGradient id="current" gradientUnits="userSpaceOnUse" x1="21" y1="32" x2="112" y2="86">
+  <stop offset="0" stop-color="#996CFF"/>
+  <stop offset="0.21" stop-color="#8B5CF6"/>
+  <stop offset="0.66" stop-color="#6366F1"/>
+  <stop offset="1" stop-color="#638EFF"/>
+</linearGradient>
+<linearGradient id="left" gradientUnits="userSpaceOnUse" x1="31" y1="41" x2="18" y2="115">
+  <stop offset="0" stop-color="#42289C"/>
+  <stop offset="0.56" stop-color="#754EF2"/>
+  <stop offset="1" stop-color="#8B5CF6"/>
+</linearGradient>
+<linearGradient id="right" gradientUnits="userSpaceOnUse" x1="96" y1="89" x2="108" y2="12">
+  <stop offset="0" stop-color="#3735A3"/>
+  <stop offset="0.55" stop-color="#4F8FF8"/>
+  <stop offset="1" stop-color="#22D3EE"/>
+</linearGradient>
+</defs>
+<path fill="url(#left)" d="M8 118V60L16 25H38V87C38 105 25 118 8 118Z"/>
+<path fill="url(#right)" d="M120 10V68L112 103H90V41C90 23 103 10 120 10Z"/>
+<path fill="url(#current)" d="M8 76V44C8 24 19 10 36 10C53 10 61 25 73 49L90 83C94 91 98 94 103 94C114 94 120 75 120 52V84C120 104 109 118 92 118C75 118 67 103 55 79L38 45C34 37 30 34 25 34C14 34 8 53 8 76Z"/>
 </svg>

@@ -1,4 +1,4 @@
-// The local model on the Settings tab: off, a server of his own, or one that qwen-proxy installs and runs. One form and one save;
+// The local model on the Settings tab: off, a server of his own, or one that Neura installs and runs. One form and one save;
 // while it starts the page asks every two seconds how far it is, and not at all afterwards.
 
 import { get, post } from "./api.js";
@@ -117,7 +117,7 @@ export function createLocalModel({ changed, managed: allowManaged }) {
     modes.show([
       { value: "off", label: "Off", hints: "Don’t start or contact a local model." },
       { value: "external", label: "A server of my own", hints: "Use llama.cpp, MLX-VLM, LM Studio or another OpenAI-compatible server already running on this computer." },
-      canManage ? { value: "managed", label: "Managed on this Mac", hints: managed.installed ? "qwen-proxy runs it. Its packages are here already." : "qwen-proxy installs it and runs it. You are asked before anything is downloaded." } : null,
+      canManage ? { value: "managed", label: "Managed on this Mac", hints: managed.installed ? "Neura runs it. Its packages are here already." : "Neura installs it and runs it. You are asked before anything is downloaded." } : null,
     ].filter(Boolean), mode());
     setText(notHere, canManage ? "" : managed?.message ?? "");
     for (const name of Object.keys(lines)) {

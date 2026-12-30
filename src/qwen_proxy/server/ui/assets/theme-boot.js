@@ -7,13 +7,13 @@
 
   var KEY = "qwen-proxy.theme";
   var MODES = ["system", "light", "dark"];
-  // The rt_ui theme presets of the old dashboard, now accent hues (tokens.css).
-  var ACCENTS = ["Vermilion", "Basalt", "Slate", "Cinder", "Tundra", "Nebula"];
+  // Keep the old dashboard presets for saved accents.
+  var ACCENTS = ["Neura", "Vermilion", "Basalt", "Slate", "Cinder", "Tundra", "Nebula"];
   // --surface-2 of each mode: the least contrasting background accent text sits on.
-  var SURFACE = { dark: [27, 31, 36], light: [241, 243, 245] };
+  var SURFACE = { dark: [27, 27, 41], light: [242, 242, 250] };
   var root = document.documentElement;
   var media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
-  var DEFAULT_ACCENT = "Tundra";
+  var DEFAULT_ACCENT = "Neura";
   var state = { mode: "system", accent: DEFAULT_ACCENT, custom: null };
   var listeners = [];
 
@@ -73,7 +73,7 @@
     if (c) {
       // A fill needs 3:1 against the surface (a control); its label then takes black or white, whichever reads.
       var fill = readable(c, mode, 3);
-      var onFill = contrast(fill, [0, 0, 0]) >= contrast(fill, [255, 255, 255]) ? [12, 14, 17] : [255, 255, 255];
+      var onFill = contrast(fill, [0, 0, 0]) >= contrast(fill, [255, 255, 255]) ? [0, 0, 0] : [255, 255, 255];
       root.style.setProperty("--accent", toHex(fill));
       // Accent text also sits on the accent's own tint (--accent-soft, 9 % light / 14 % dark, over --surface-2).
       var share = mode === "light" ? 0.09 : 0.14;
@@ -82,7 +82,7 @@
       root.style.setProperty("--on-accent", toHex(onFill));
     }
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", mode === "dark" ? "#0d0f12" : "#f4f5f7");
+    if (meta) meta.setAttribute("content", mode === "dark" ? "#09090f" : "#f6f6fb");
     listeners.forEach(function (fn) { fn(); });
   }
 

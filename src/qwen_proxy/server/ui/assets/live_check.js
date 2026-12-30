@@ -13,7 +13,7 @@ const COST = {
   look: "Start here. Checks the setup without sending messages.",
   chrome: "No messages. Use another browser for this page: you’ll be asked to quit your everyday Chrome. Tests can bring windows forward and open example.com.",
   all: "Runs look, accounts, side-by-side and followup. Normally 6 short messages. Look in both Chrome windows to confirm which login got them.",
-  restart: "Starts a short conversation to test a restart. Only quit qwen-proxy if the check asks you to.",
+  restart: "Starts a short conversation to test a restart. Only quit Neura if the check asks you to.",
   "after-restart": "Only within an hour of the restart check. Choose the same account 2. Continues the conversation and tests whether Chrome reopens signed in.",
   move: "Normally 2 messages and 4 small uploads. Tests a move back to account 1 with a file, a picture and a project instruction.",
   alerts: "No messages to Qwen. Tests the captcha sound and, if set up, a test alert on your phone.",
@@ -28,7 +28,7 @@ const COST = {
 
 function guidance(name) {
   return [COST[name], ["move", "code", "summary"].includes(name)
-    ? "Close other programs that use qwen-proxy until you’ve put the settings back. Changes affect all conversations." : null].filter(Boolean).join(" ");
+    ? "Close other programs that use Neura until you’ve put the settings back. Changes affect all conversations." : null].filter(Boolean).join(" ");
 }
 
 const button = (text, onclick, style = "") => el("button", { type: "button", class: `btn ${style}`.trim(), text, onclick });
@@ -171,7 +171,7 @@ export function createLiveCheck(replacing = () => false) {
     try {
       const data = await get(PATH);
       if (began !== revision) return;
-      if (!valid(data)) throw new Error("Could not read the live check. Update qwen-proxy and reload this page.");
+      if (!valid(data)) throw new Error("Could not read the live check. Update Neura and reload this page.");
       const rows = active(data) ? null : await get("/accounts").catch(() => null);
       if (began !== revision) return;
       draw(data, rows);
@@ -180,7 +180,7 @@ export function createLiveCheck(replacing = () => false) {
       const retry = active(current) && problem.network;
       setText(note, retry ? "Reconnecting…" : "Unavailable");
       if (retry) return;
-      setText(error, problem.status === 404 ? "Update qwen-proxy and restart to use Live check."
+      setText(error, problem.status === 404 ? "Update Neura and restart to use Live check."
         : problem.status === 403 ? "Open this page on the proxy computer or a trusted WireGuard device." : problem.message);
       poll.stop();
       clear();
@@ -195,7 +195,7 @@ export function createLiveCheck(replacing = () => false) {
     revision++; // a poll from before the click cannot bring its question back
     poll.stop();
     setText(error, "");
-    setText(note, action === "cancel" ? "Stopping…" : "Waiting for qwen-proxy…");
+    setText(note, action === "cancel" ? "Stopping…" : "Waiting for Neura…");
     if (work.contains(document.activeElement)) title.focus();
     for (const item of work.querySelectorAll("button, select")) item.disabled = true;
     try {

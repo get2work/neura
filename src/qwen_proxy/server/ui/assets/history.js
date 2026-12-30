@@ -1,5 +1,5 @@
-// The Usage history dialog: what qwen-proxy sent per account and model, and the limits it met (GET /usage/history).
-// Only qwen-proxy's own record; nothing is asked of Qwen.
+// The Usage history dialog: what Neura sent per account and model, and the limits it met (GET /usage/history).
+// Only Neura's own record; nothing is asked of Qwen.
 
 import { get, query } from "./api.js";
 import { el, fill, setText, stateBox, badge, fmtInt, fmtTokens, fmtBytes, fmtFull, fmtDate, plural } from "./dom.js";
@@ -143,7 +143,7 @@ export function openHistory() {
     load();
     return {
       body: [
-        el("p", { class: "muted small", text: "What went to Qwen through qwen-proxy, times and amounts only. Chats you have on Qwen's own page or app are not in it." }),
+        el("p", { class: "muted small", text: "What went to Qwen through Neura, times and amounts only. Chats you have on Qwen's own page or app are not in it." }),
         el("div", { class: "toolbar toolbar-gap" }, days, note), state.node, body],
       actions: [el("button", { class: "btn btn-primary", type: "button", text: "Close", onclick: () => dlg.close() })],
       focus: days,

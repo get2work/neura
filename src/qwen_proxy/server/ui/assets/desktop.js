@@ -1,4 +1,4 @@
-// The Qwen Proxy app. Read on opening Overview, Logs or the update notice, not on the status heartbeat:
+// The Neura app. Read on opening Overview, Logs or the update notice, not on the status heartbeat:
 // even a read talks to the app. Only the app can make an install offer, never the background update reporter.
 
 import { get, post } from "./api.js";
@@ -30,7 +30,7 @@ export function createDesktop(restart) {
   const refresh = () => el("button", { class: "btn btn-small", type: "button", text: "Refresh app status", onclick: () => read() });
   const refreshStatus = refresh();
   const section = el("section", { class: "section card" },
-    el("div", { class: "section-head" }, el("h3", { text: "Qwen Proxy app" }), el("span", { class: "spacer" }), refreshStatus),
+    el("div", { class: "section-head" }, el("h3", { text: "Neura app" }), el("span", { class: "spacer" }), refreshStatus),
     el("div", { class: "route-switch" }, launch, el("div", {}, el("label", { for: launch.id, text: "Launch at Login" }), hint, result)));
 
   const refreshCrash = refresh();
@@ -43,8 +43,8 @@ export function createDesktop(restart) {
     launch.disabled = !known || typeof login.revision !== "string" || !login.revision || blocked();
     launch.checked = known && login.enabled;
     refreshStatus.disabled = refreshCrash.disabled = blocked();
-    const reason = data?.message || problem || (busy ? "Reading the app status…" : "App status unavailable. Choose Show Window from the Qwen Proxy icon.");
-    setText(hint, known ? (login.enabled ? "On. The app starts" : "Off. The app won’t start") + " when you next log in on the computer running qwen-proxy."
+    const reason = data?.message || problem || (busy ? "Reading the app status…" : "App status unavailable. Choose Show Window from the Neura icon.");
+    setText(hint, known ? (login.enabled ? "On. The app starts" : "Off. The app won’t start") + " when you next log in on the computer running Neura."
       : `Unknown. ${login?.message || reason}`);
     setText(result, busy === "login" ? "Saving…" : problem && known ? problem : "");
     const error = data?.crash;
@@ -65,8 +65,8 @@ export function createDesktop(restart) {
       data = await get("/desktop");
     } catch (error) {
       data = null;
-      problem ||= error.status === 404 ? "This server has no app controls. Use the Qwen Proxy icon."
-        : error.status === 403 ? "App controls are not available to this device." : "No answer from the app. Choose Show Window from the Qwen Proxy icon.";
+      problem ||= error.status === 404 ? "This server has no app controls. Use the Neura icon."
+        : error.status === 403 ? "App controls are not available to this device." : "No answer from the app. Choose Show Window from the Neura icon.";
     } finally {
       busy = "";
       draw();

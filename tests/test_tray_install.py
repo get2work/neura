@@ -41,7 +41,7 @@ def test_optional_dependencies_checked_before_install_only(monkeypatch, isolated
     assert cli.main(["tray", "install"]) == 1
     assert "[tray]" in capsys.readouterr().err
     assert not tray_install.login_enabled()
-    assert tray_install.uninstall() == isolated_home / "Applications/Qwen Proxy.app"
+    assert tray_install.uninstall() == isolated_home / "Applications/Neura.app"
     assert not (isolated_home / "Applications").exists()
     assert not (isolated_home / "Library").exists()
     run.assert_called_once()

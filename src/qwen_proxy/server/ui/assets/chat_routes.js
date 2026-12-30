@@ -146,7 +146,7 @@ export function chatRoutes({ auth, kept, clear, changed }) {
       return true;
     } catch (error) {
       if (read !== generation) return;
-      report(error.message === "Failed to fetch" ? "qwen-proxy is not responding" : error.message, true);
+      report(error.message === "Failed to fetch" ? "Neura is not responding" : error.message, true);
     }
   }
 

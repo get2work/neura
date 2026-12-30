@@ -52,7 +52,7 @@ test("#verify shares the heartbeat and manual banner controls, without dashboard
   const health = { captcha: { pending: false }, project: { name: "Private project" } };
   const tick = async (ms = 5000) => { clock.tick(ms); await idle(); };
 
-  assert.equal(document.title, "Verification · qwen-proxy");
+  assert.equal(document.title, "Verification · Neura");
   assert.ok(visible(page) && !visible($("dashboard")) && !visible($("banner-captcha")));
   assert.ok(visible(alerts));
   assert.equal(alerts.href, "#settings/phone");

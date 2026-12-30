@@ -1,8 +1,10 @@
-/* qwen-proxy design tokens: type, space, radius, motion, and the light and dark palettes.
+/* Neura design tokens: type, space, radius, motion, and the light and dark palettes.
    theme-boot.js sets data-mode (light|dark) and data-accent on <html> before the first paint; a custom accent
    arrives as inline custom properties computed there (contrast-checked), so it wins over the presets below. */
 
 :root {
+  --brand-line: color-mix(in srgb, #6366f1 22%, transparent);
+
   /* type */
   --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -59,66 +61,68 @@
 :root,
 :root[data-mode="dark"] {
   color-scheme: dark;
-  --bg: #0d0f12;
-  --bg-elev: #111418;
-  --surface: #15181c;
-  --surface-2: #1b1f24;
-  --surface-3: #232830;
-  --hover: #20252b;
-  --border: #272c33;
-  --border-strong: #3a414a;
-  --text: #e8ebef;
-  --text-muted: #a3acb7;
-  --text-faint: #8a939e;
+  --bg: #09090f;
+  --bg-elev: #0e0e16;
+  --surface: #12121c;
+  --surface-2: #1b1b29;
+  --surface-3: #242436;
+  --hover: #202031;
+  --border: #29293c;
+  --border-strong: #45455b;
+  --text: #f4f4f8;
+  --text-muted: #b4b4c8;
+  --text-faint: #9999b2;
   --ok: #5ccf8c;
   --warn: #f0b54a;
   --bad: #ff7b72;
-  --info: #72b4ff;
+  --info: #22d3ee;
   --ok-soft: rgb(92 207 140 / 0.13);
   --warn-soft: rgb(240 181 74 / 0.13);
   --bad-soft: rgb(255 123 114 / 0.13);
-  --info-soft: rgb(114 180 255 / 0.13);
+  --info-soft: rgb(34 211 238 / 0.12);
   --shadow-1: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow-2: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 8px 24px rgb(0 0 0 / 0.45);
   --shadow-3: 0 24px 64px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.06);
-  --scrim: rgb(5 6 8 / 0.62);
-  --code-bg: #0f1215;
+  --scrim: rgb(5 5 11 / 0.65);
+  --code-bg: #0c0c14;
   --mark: rgb(240 181 74 / 0.32);
-  --track: #262b32;
+  --track: #2c2c41;
 }
 
 :root[data-mode="light"] {
   color-scheme: light;
-  --bg: #f4f5f7;
-  --bg-elev: #fafbfc;
+  --bg: #f6f6fb;
+  --bg-elev: #fbfbfe;
   --surface: #ffffff;
-  --surface-2: #f1f3f5;
-  --surface-3: #e8ebef;
-  --hover: #eef0f3;
-  --border: #e1e4e9;
-  --border-strong: #c9ced6;
-  --text: #15181d;
-  --text-muted: #535c67;
-  --text-faint: #5b6470;
+  --surface-2: #f2f2fa;
+  --surface-3: #e9e9f4;
+  --hover: #efeff8;
+  --border: #dedeea;
+  --border-strong: #c2c2d5;
+  --text: #191927;
+  --text-muted: #525269;
+  --text-faint: #5d5d74;
   --ok: #126c37;
   --warn: #975400;
   --bad: #c0302b;
-  --info: #1d5fc2;
+  --info: #086478;
   --ok-soft: rgb(18 108 55 / 0.09);
   --warn-soft: rgb(151 84 0 / 0.09);
   --bad-soft: rgb(192 48 43 / 0.08);
-  --info-soft: rgb(29 95 194 / 0.08);
+  --info-soft: rgb(8 100 120 / 0.08);
   --shadow-1: 0 1px 2px rgb(16 24 40 / 0.06), 0 0 0 1px rgb(16 24 40 / 0.02);
   --shadow-2: 0 4px 16px rgb(16 24 40 / 0.08), 0 1px 3px rgb(16 24 40 / 0.06);
   --shadow-3: 0 24px 64px rgb(16 24 40 / 0.18), 0 0 0 1px rgb(16 24 40 / 0.06);
   --scrim: rgb(20 24 30 / 0.36);
-  --code-bg: #f6f7f9;
+  --code-bg: #f7f7fc;
   --mark: rgb(240 181 74 / 0.42);
-  --track: #e4e7ec;
+  --track: #e4e4ef;
 }
 
 /* ---- accents: --accent fills (buttons, meters), --accent-ink is text on surfaces, --on-accent text on a fill.
-   The six names are the old rt_ui presets, kept as accent hues; each pair measured >= 4.5:1 (shots/contrast.txt). ---- */
+   Keep all six older presets for saved preferences. ---- */
+:root, :root[data-accent="Neura"] { --accent: #8b5cf6; --accent-ink: #c2abff; --on-accent: #09090f; }
+:root[data-mode="light"], :root[data-mode="light"][data-accent="Neura"] { --accent: #6346d4; --accent-ink: #5635ae; --on-accent: #ffffff; }
 :root[data-accent="Vermilion"] { --accent: #ef6b5e; --accent-ink: #ff8b7f; --on-accent: #16090a; }
 :root[data-mode="light"][data-accent="Vermilion"] { --accent: #c2372c; --accent-ink: #b2302a; --on-accent: #ffffff; }
 :root[data-accent="Basalt"] { --accent: #d4d8de; --accent-ink: #e2e6eb; --on-accent: #111418; }
@@ -127,9 +131,8 @@
 :root[data-mode="light"][data-accent="Slate"] { --accent: #2c60d2; --accent-ink: #2552b8; --on-accent: #ffffff; }
 :root[data-accent="Cinder"] { --accent: #f0a060; --accent-ink: #f6b07a; --on-accent: #1a0e04; }
 :root[data-mode="light"][data-accent="Cinder"] { --accent: #a9500e; --accent-ink: #8c430b; --on-accent: #ffffff; }
-/* Tundra is the default: a red or green accent would read as the bad or ok status on every meter. */
-:root, :root[data-accent="Tundra"] { --accent: #4fcfe0; --accent-ink: #6ad9e7; --on-accent: #041417; }
-:root[data-mode="light"], :root[data-mode="light"][data-accent="Tundra"] { --accent: #0a7685; --accent-ink: #075f6b; --on-accent: #ffffff; }
+:root[data-accent="Tundra"] { --accent: #4fcfe0; --accent-ink: #6ad9e7; --on-accent: #041417; }
+:root[data-mode="light"][data-accent="Tundra"] { --accent: #0a7685; --accent-ink: #075f6b; --on-accent: #ffffff; }
 :root[data-accent="Nebula"] { --accent: #5ccf9f; --accent-ink: #72dbaf; --on-accent: #04140d; }
 :root[data-mode="light"][data-accent="Nebula"] { --accent: #13785a; --accent-ink: #116d51; --on-accent: #ffffff; }
 

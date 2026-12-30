@@ -134,7 +134,7 @@ def test_not_responding_says_how_to_quit(isolated_home, monkeypatch, platform, k
         tray_show.not_responding()
         text = box.MessageBoxW.call_args.args[1]
         assert "Task Manager" in text and (f"PID {os.getpid()}" in text) == known and "pythonw.exe" in text
-    assert "not responding" in text and "open Qwen Proxy again" in text
+    assert "not responding" in text and "open Neura again" in text
 
 
 @pytest.mark.parametrize("platform", ["darwin", "win32"])
@@ -154,12 +154,13 @@ def test_launch_failure_is_shown_once_without_a_terminal(desktop, monkeypatch, c
     if terminal:
         return
     title, text = desktop.alert.call_args.args
-    assert "PRIVATE" not in title + text and "Qwen Proxy" in title
+    assert "PRIVATE" not in title + text and "Neura" in title
     if failure == "crash":
-        assert "RuntimeError" in text and "qwen-proxy tray" in text
+        assert "RuntimeError" in text and "neura tray" in text
     else:
         assert failure in text and "pip install" in text and "[mcp,tray]" in text
-    assert "open qwen proxy again" in text.lower()
+        assert "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git" in text
+    assert "open neura again" in text.lower()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="pythonw")
@@ -287,7 +288,7 @@ def test_open_again_reaches_the_real_entrypoint(desktop, monkeypatch, ask):
         pump(lambda: tick(None), lambda: child.poll() is not None and desktop.calls == ["start", "start"])
         pump(lambda: tick(None), lambda: icon.icon == "running")
         assert window.show.call_count == 3
-        icon.click("Quit Qwen Proxy")
+        icon.click("Quit Neura")
         pump(lambda: tick(None), lambda: icon.stopped)
 
     monkeypatch.setattr(Icon, "run", run, raising=False)

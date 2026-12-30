@@ -67,7 +67,7 @@ async function send(path, { method = "GET", body, timeout = 15000, signal, shoul
   } catch (error) {
     if (signal?.aborted) throw error;
     setOnline(false);
-    const message = controller.signal.aborted ? "qwen-proxy did not answer in time" : "qwen-proxy is not responding";
+    const message = controller.signal.aborted ? "Neura did not answer in time" : "Neura is not responding";
     throw new ApiError(message, { network: true });
   } finally {
     clearTimeout(timer);

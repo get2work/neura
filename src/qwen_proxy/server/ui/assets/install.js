@@ -6,7 +6,7 @@ import { openDialog } from "./dialog.js";
 import { withLink } from "./restart.js";
 import { onThisComputer } from "./offline.js";
 
-const HELP = "Choose Show Window from the Qwen Proxy icon to check the result.";
+const HELP = "Choose Show Window from the Neura icon to check the result.";
 const WAIT_MS = 8 * 60000;
 
 export function createInstall(restart, once, finished) {
@@ -67,7 +67,7 @@ export function createInstall(restart, once, finished) {
     }
     if (!job.delayed && Date.now() - job.since >= WAIT_MS) {
       job.delayed = true;
-      progress("Still waiting for qwen-proxy.", true);
+      progress("Still waiting for Neura.", true);
     }
   }
   const looking = poller(look, () => job?.delayed ? 15000 : 5000);
@@ -82,7 +82,7 @@ export function createInstall(restart, once, finished) {
     job = { id, sha: bid.sha, after, since: Date.now(), sending: true };
     restart.installing(true);
     draw();
-    progress("Asking the Qwen Proxy app…");
+    progress("Asking the Neura app…");
     banner.scrollIntoView({ block: "center" });
     try {
       const accepted = await once("install", { id, offer: bid.offer, sha: bid.sha, confirm: true }, 15000);
@@ -139,7 +139,9 @@ export function createInstall(restart, once, finished) {
         });
       }).catch(() => refuse("Could not check the server. Cancel and try again when it answers."));
       return { body: [
-        el("p", { class: "restart-cost", text: "The Qwen Proxy app will replace qwen-proxy in its virtual environment with this exact commit from the official get2work/qwen-proxy repository on GitHub." }),
+        el("p", { class: "restart-cost" }, "Neura will replace the installed package in its virtual environment with this exact commit from the official ",
+          el("a", { href: "https://github.com/get2work/neura", target: "_blank", rel: "noopener noreferrer" }, "get2work/neura",
+            el("span", { class: "visually-hidden", text: " (new tab)" })), " repository on GitHub."),
         el("dl", { class: "kv" }, el("dt", { text: "Installed" }), el("dd", { class: "mono", text: bid.installed }),
           el("dt", { text: "Install" }), el("dd", { class: "mono", text: bid.sha }),
           el("dt", { text: "Offer expires" }), el("dd", { text: fmtFull(bid.expires) })),

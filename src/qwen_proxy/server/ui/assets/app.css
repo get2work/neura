@@ -1,4 +1,4 @@
-/* qwen-proxy dashboard. Tokens (colour, type, space, motion) live in tokens.css; this file only uses them.
+/* Neura dashboard. Tokens (colour, type, space, motion) live in tokens.css; this file only uses them.
    Untrusted text is always set as textContent by the scripts; nothing here depends on markup from the server. */
 
 /* ---- base ---- */
@@ -110,31 +110,16 @@ mark { padding: 0 1px; border-radius: 2px; background: var(--mark); color: inher
 
 .brand { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-1) var(--s-2) var(--s-2); }
 .brand-mark {
-  position: relative;
   display: block;
   flex: none;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), var(--shadow-1);
-}
-/* A Q monogram in the accent's own text colour (the old ring-and-handle read as a search button). */
-.brand-mark::before {
-  content: "Q";
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  color: var(--on-accent);
-  font-family: var(--font-display);
-  font-size: 19px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: -0.02em;
+  width: 36px;
+  height: 36px;
+  background: url("./icon.svg") center / contain no-repeat;
 }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
-.brand-name { font-family: var(--font-display); font-size: var(--text-md); font-weight: var(--weight-strong); letter-spacing: -0.01em; }
+.brand-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--s-2); }
+.brand-name { font: var(--weight-strong) var(--text-xl) / var(--leading-tight) var(--font-display); letter-spacing: -0.025em; }
+.brand-line .num { color: var(--text-faint); font-size: var(--text-2xs); overflow-wrap: anywhere; }
 .brand-sub { color: var(--text-muted); font-size: var(--text-xs); }
 
 .nav { display: flex; flex-direction: column; gap: 2px; }
@@ -1276,7 +1261,7 @@ rect.seg-wait { fill: none; stroke: var(--text-muted); stroke-width: 1.5px; vect
 .account-check { align-items: flex-start; }
 .account-check input { margin-top: 2px; }
 
-/* the Usage dialog: qwen-proxy's own estimate, hatched so it does not read as one of Qwen's meters */
+/* the Usage dialog: Neura's own estimate, hatched so it does not read as one of Qwen's meters */
 .estimates { margin-bottom: var(--s-5); }
 .estimate { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; overflow-wrap: anywhere; padding: var(--s-3); border: 1px dashed var(--border-strong); border-radius: var(--r-md); font-size: var(--text-sm); }
 .estimate-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
@@ -1418,12 +1403,14 @@ dialog.dialog-wide { width: min(820px, calc(100vw - 32px)); }
 .swatches .seg-btn { padding: 4px; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); }
 .swatches .seg-btn[aria-checked="true"] { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
 .swatch-dot { display: block; width: 26px; height: 26px; border-radius: 50%; }
+[data-accent-preview="Neura"] { background: #8b5cf6; }
 [data-accent-preview="Vermilion"] { background: #ef6b5e; }
 [data-accent-preview="Basalt"] { background: #d4d8de; }
 [data-accent-preview="Slate"] { background: #78acff; }
 [data-accent-preview="Cinder"] { background: #f0a060; }
 [data-accent-preview="Tundra"] { background: #4fcfe0; }
 [data-accent-preview="Nebula"] { background: #5ccf9f; }
+:root[data-mode="light"] [data-accent-preview="Neura"] { background: #6346d4; }
 :root[data-mode="light"] [data-accent-preview="Vermilion"] { background: #c2372c; }
 :root[data-mode="light"] [data-accent-preview="Basalt"] { background: #262b33; }
 :root[data-mode="light"] [data-accent-preview="Slate"] { background: #2c60d2; }
@@ -1528,7 +1515,7 @@ body[data-tab="chat"] main { display: flex; flex-direction: column; min-height: 
 .chat-scroll:has(> .chat-empty:not([hidden])) { display: flex; }
 .chat-empty { display: flex; flex-direction: column; align-items: center; gap: var(--s-3); max-width: 620px; margin: auto; padding: var(--s-6) 0; text-align: center; }
 .chat-empty h3 { font-size: var(--text-xl); }
-.chat-empty-mark { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 16px; background: var(--accent-soft); color: var(--accent-ink); }
+.chat-empty-mark { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 16px; background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--brand-line); }
 .chat-suggestions { display: grid; gap: var(--s-2); width: 100%; margin-top: var(--s-3); }
 .suggestion {
   padding: var(--s-3) var(--s-4);
@@ -1558,8 +1545,7 @@ body[data-tab="chat"] main { display: flex; flex-direction: column; min-height: 
 .msg-tools { display: flex; gap: var(--s-1); opacity: 0; transition: opacity var(--t-fast) var(--ease); }
 .msg:hover .msg-tools, .msg-tools:focus-within { opacity: 1; }
 .msg-avatar { flex: none; margin-top: 2px; }
-.brand-mark.is-small { width: 26px; height: 26px; border-radius: 8px; }
-.brand-mark.is-small::before { font-size: 16px; }
+.brand-mark.is-small { width: 26px; height: 26px; }
 .msg-main { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--s-2); min-width: 0; }
 .msg-head { display: flex; align-items: center; gap: var(--s-2); min-height: 22px; }
 .msg-model { color: var(--text-muted); font-size: var(--text-xs); }
@@ -1908,6 +1894,7 @@ body[data-tab="chat"] main { display: flex; flex-direction: column; min-height: 
     overflow: visible;
   }
   .brand { padding: 0; }
+  .brand-mark { width: 30px; height: 30px; }
   .brand-text { display: none; }
   .nav { flex: 1 1 auto; flex-direction: row; min-width: 0; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent); }
   .nav::-webkit-scrollbar { display: none; }

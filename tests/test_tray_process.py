@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -62,7 +63,13 @@ with single_instance() as acquired:
         assert again is True
 
 
-def test_default_command_and_launch_failure(monkeypatch):
+@pytest.mark.parametrize("entry", ["qwen-proxy", "neura", "neura.exe", "qwen_proxy/tray.py"])
+def test_default_command_and_launch_failure(monkeypatch, entry):
+    monkeypatch.setattr(sys, "argv", [entry])
+    monkeypatch.delenv("NEURA_ENTRY", raising=False)
+    if entry == "neura":
+        monkeypatch.setenv("NEURA_HOST", "127.0.0.1")
+        monkeypatch.setenv("NEURA_PORT", "0")
     calls = []
 
     def unavailable(command, **kwargs):
@@ -73,8 +80,10 @@ def test_default_command_and_launch_failure(monkeypatch):
     controller = tray.ProxyProcess()
     controller.start()
     status = controller.status()
-    assert status == tray.ProxyStatus("error", "Cannot launch Python (OSError). Reinstall Qwen Proxy.")
+    assert status == tray.ProxyStatus("error", "Cannot launch Python (OSError). Reinstall Neura.")
     (command, options), = calls
+    assert "NEURA_ENTRY" not in os.environ
+    assert options["env"].get("NEURA_ENTRY") == (None if entry == "qwen-proxy" else "neura")
     python = Path(sys.executable)
     if sys.platform == "win32":
         python = python.with_name("pythonw.exe")
@@ -82,6 +91,10 @@ def test_default_command_and_launch_failure(monkeypatch):
     else:
         assert options["start_new_session"]
     assert command == [str(python), "-I", "-u", "-m", "qwen_proxy.tray_worker", "--app", "--desktop", "QWEN_HOST=env"]
+    assert options["env"]["QWEN_HOST"] == "127.0.0.1" and options["env"]["QWEN_PORT"] == "0"
+    assert "NEURA_HOST" not in options["env"] and "NEURA_PORT" not in options["env"]
+    if entry == "neura":
+        assert os.environ["NEURA_HOST"] == "127.0.0.1" and os.environ["NEURA_PORT"] == "0"
     assert options["stdin"] == options["stdout"] == subprocess.PIPE
     assert options["stderr"] == subprocess.DEVNULL
 
@@ -211,7 +224,7 @@ def test_dead_or_stuck_worker_is_reaped(controller, monkeypatch, mode):
             sock.bind(("127.0.0.1", port))
     else:
         message = ("Server startup timed out. Choose Start to try again." if mode == "hang" else
-                   "Server exited with code 1. Run qwen-proxy serve in a terminal.")
+                   "Server exited with code 1. Run neura serve in a terminal.")
         assert controller.status() == tray.ProxyStatus("error", message, retry=mode == "hang")
     assert time.monotonic() - before < 6
     assert controller._proc is None
@@ -233,8 +246,8 @@ def test_retry_is_the_last_field_and_off_by_default():
     ('{"error":"permission","port":65535}', "Permission denied for port 65535. Choose another QWEN_PORT.", False),
     ('{"error":"setting","key":"QWEN_PROXY_FALLBACK_MODELS"}',
      "QWEN_PROXY_FALLBACK_MODELS is invalid. Fix it, then choose Start.", False),
-    ('{"error":"package","name":"fastapi"}', "Python package fastapi is missing. Reinstall Qwen Proxy.", False),
-    ('{"error":"crash","type":"RuntimeError"}', "Startup failed (RuntimeError). Run qwen-proxy serve in a terminal.", False),
+    ('{"error":"package","name":"fastapi"}', "Python package fastapi is missing. Reinstall Neura.", False),
+    ('{"error":"crash","type":"RuntimeError"}', "Startup failed (RuntimeError). Run neura serve in a terminal.", False),
     ('{"error":"crash_logged","type":"RuntimeError"}',
      "Startup failed (RuntimeError). See ~/.qwen-proxy/tray-error.log", False),
 ])
@@ -245,6 +258,14 @@ def test_reported_failures_become_our_own_sentences(controller, monkeypatch, rep
     assert controller.status() == tray.ProxyStatus("error", message, retry=retry)
     assert len(message) <= 72  # tray._line cuts the rest.
     assert events() == ["start", "stop"]
+
+
+def test_neura_crash_path_matches_the_selected_data_dir(controller, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["neura", "tray"])
+    monkeypatch.setenv("MODE", "reply")
+    monkeypatch.setenv("REPLY", '{"error":"crash_logged","type":"RuntimeError"}')
+    controller.start()
+    assert controller.status() == tray.ProxyStatus("error", "Startup failed (RuntimeError). See ~/.neura/tray-error.log")
 
 
 def test_reported_port_must_be_the_one_we_pinned(controller, monkeypatch):

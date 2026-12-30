@@ -76,15 +76,15 @@ test("when only the least is known it says at least, with the server's reason an
 
 test("each answer the server gives is shown as it says", async (t) => {
   const limit = { sends: [115, 190], prompt_tokens: null };
-  const counted = "Counted from what went through qwen-proxy since 09:10, compared with 3 earlier times this limit was reached. Use on Qwen's website is not included, and the figure assumes that Qwen has not changed the limit.";
+  const counted = "Counted from what went through Neura since 09:10, compared with 3 earlier times this limit was reached. Use on Qwen's website is not included, and the figure assumes that Qwen has not changed the limit.";
   const cases = [
     [{ limit, used_pct: [44, 74], at_least: false, confidence: "low", reason: counted }, "44% to 74%"],
     [{ limit, used_pct: [0, 74], at_least: false, confidence: "low", reason: `${counted} A new period can have begun since then, so the real share can be lower.` }, "0% to 74%"],
-    [{ limit, used_pct: [32, 100], at_least: true, confidence: "low", reason: `${counted} qwen-proxy recorded nothing from 10:05 to 12:15, so more can be used.` }, "at least 32%"],
-    [{ limit, used_pct: null, at_least: false, confidence: "none", reason: "qwen-proxy recorded nothing from 23 Dec 23:10 to 08:20. A new period can have begun unseen since the last limit, so the share is not known." }, null],
+    [{ limit, used_pct: [32, 100], at_least: true, confidence: "low", reason: `${counted} Neura recorded nothing from 10:05 to 12:15, so more can be used.` }, "at least 32%"],
+    [{ limit, used_pct: null, at_least: false, confidence: "none", reason: "Neura recorded nothing from 23 Dec 23:10 to 08:20. A new period can have begun unseen since the last limit, so the share is not known." }, null],
     [{ limit, used_pct: null, at_least: false, confidence: "low", period_start: null, sends: 0, reason: "The limit is reached now." }, null],
-    [{ limit: null, used_pct: null, at_least: false, confidence: "none", reason: "qwen-proxy learns this limit from how much was sent from one time it was reached to the next. It could count that 2 times so far and needs 3." }, null],
-    [{ limit: null, used_pct: null, at_least: false, confidence: "none", reason: "More went through qwen-proxy since 09:10 than Qwen allowed before, so what it learned about this limit is out of date. It can show a share again after the limit was reached a few more times." }, null],
+    [{ limit: null, used_pct: null, at_least: false, confidence: "none", reason: "Neura learns this limit from how much was sent from one time it was reached to the next. It could count that 2 times so far and needs 3." }, null],
+    [{ limit: null, used_pct: null, at_least: false, confidence: "none", reason: "More went through Neura since 09:10 than Qwen allowed before, so what it learned about this limit is out of date. It can show a share again after the limit was reached a few more times." }, null],
   ];
   for (const [answer, share] of cases) {
     const node = await estimate(t, { recording: true, rows: [row(answer)] });

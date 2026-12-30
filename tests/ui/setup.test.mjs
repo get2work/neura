@@ -10,7 +10,7 @@ const { createSettings } = await load("settings.js");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 const flush = async () => { for (let n = 0; n < 12; n++) await new Promise((resolve) => setImmediate(resolve)); };
-const NOTE = "Only for experts, not changeable here. `qwen-proxy config set` changes them.";
+const NOTE = "Only for experts, not changeable here. `neura config set` changes them.";
 const TOPIC = "qwen-Secret_Topic-123";
 const SUBSCRIBE = { topic: TOPIC, server: "https://ntfy.sh", web: `https://ntfy.sh/${TOPIC}`, app: `ntfy://ntfy.sh/${TOPIC}` };
 const NASTY = '<img src=x onerror="alert(1)"> goes to <b>PyPI</b>';
@@ -107,7 +107,7 @@ test("the 11 rows for experts are one folded line, the phone has a sub-tab, and 
   const p = await open(t);
   const fold = p.card("Only for experts").querySelector("details");
   assert.equal(fold.open, false);
-  assert.equal(fold.querySelector("summary").textContent, "Only for experts, not changeable here. qwen-proxy config set changes them. (11)");
+  assert.equal(fold.querySelector("summary").textContent, "Only for experts, not changeable here. neura config set changes them. (11)");
   assert.deepEqual(fold.querySelectorAll(".setting").map((node) => node.dataset.key), EXPERTS);
   assert.equal(fold.querySelector("input"), null);
   assert.equal(p.card("MCP"), undefined, "nothing else is in that group here");
@@ -163,7 +163,7 @@ test("a visitor who is not trusted sees the values outside the folds, no inputs 
   }
   assert.deepEqual(p.keys(), ["QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET", "QWEN_PROXY_WIREGUARD"]);
   assert.ok(p.card("Phone alerts").textContent.includes(says));
-  assert.match(p.row("QWEN_PROXY_WIREGUARD").textContent, /Only the computer with qwen-proxy or a device in its WireGuard network/);
+  assert.match(p.row("QWEN_PROXY_WIREGUARD").textContent, /Only the computer with Neura or a device in its WireGuard network/);
   assert.equal(p.shown(p.card("WireGuard").querySelector(".setup-state")), false, "off or not told: the page does not know");
   assert.equal(p.shown(p.card("WireGuard").querySelector(".setup-how")), false, "there is no field to fill in");
   p.page.go("models");
@@ -548,7 +548,7 @@ test("an older server's settings stay as they were, with their commands, and it 
   assert.deepEqual(p.calls, [["GET", "/settings"]]);
   assert.equal(p.card("Phone alerts"), undefined);
   assert.equal(p.panel.querySelector(".setup, .setting-fold"), null);
-  assert.ok(p.row("QWEN_PROXY_WIREGUARD").textContent.includes("qwen-proxy config set QWEN_PROXY_WIREGUARD VALUE"));
+  assert.ok(p.row("QWEN_PROXY_WIREGUARD").textContent.includes("neura config set QWEN_PROXY_WIREGUARD VALUE"));
 });
 
 test("a yes returns focus to the setting after Save becomes disabled", async (t) => {

@@ -23,7 +23,7 @@ export function trouble(result, owner) {
   const errors = Array.isArray(result.errors) ? result.errors.map(String) : [];
   const stopped = errors.find((text) => text.startsWith("stopped: "));
   const message = stopped ? stopped.slice("stopped: ".length) : errors[0];
-  return message?.replace("Chrome window of qwen-proxy", () => `Chrome window for ${nameOf(owner)}`) || "Qwen did not delete all of them";
+  return message?.replace(/Chrome window of (?:Neura|qwen-proxy)/, () => `Chrome window for ${nameOf(owner)}`) || "Qwen did not delete all of them";
 }
 
 const ASKED = "as you asked";
@@ -33,7 +33,7 @@ export const sentence = (text) => text.replace(/([^.!?])$/, "$1.");
 async function whoseChats() {
   const rows = ((await get("/settings")).groups ?? []).flatMap((group) => group.settings ?? []);
   return rows.some((row) => (row.key === "QWEN_API_KEY" || row.key === "QWEN_TOKEN") && row.value)
-    ? ["of your QWEN_API_KEY", ""] : ["default", ", the one qwen-proxy's Chrome is signed in to"];
+    ? ["of your QWEN_API_KEY", ""] : ["default", ", the one Neura's Chrome is signed in to"];
 }
 
 /**
@@ -163,7 +163,7 @@ export function createCleanup({ project, account = () => ALL, onChange, onBusy, 
             groups.length > 1 ? null : el("strong", { text: name }), `${groups.length > 1 ? "" : which}. They are then gone on chat.qwen.ai too, and nobody can bring them back.`),
           groups.length > 1 ? el("ul", { class: "dialog-list" }, groups.map(([owner, own]) => el("li", {}, el("strong", { text: nameOf(owner) }), `: ${plural(own.length, "chat")}`))) : null,
           stay.length ? el("div", { class: "callout clean-stay" }, "Not included:", el("ul", {}, stay)) : null,
-          el("p", { class: "muted", text: `Only chats that qwen-proxy made, ${where ? `in the project ${where}` : "in all projects"}. One that is used again before its turn stays.` }),
+          el("p", { class: "muted", text: `Only chats that Neura made, ${where ? `in the project ${where}` : "in all projects"}. One that is used again before its turn stays.` }),
           total > BATCH ? el("p", { class: "muted", text: `They go ${BATCH} at a time; you can stop in between.` }) : null,
           el("ul", { class: "dialog-list" }, targets.slice(0, LISTED).map(line)),
           rest.length ? el("details", { class: "fold" }, el("summary", { text: `Show the other ${fmtInt(rest.length)}` }), el("ul", { class: "dialog-list" }, rest.map(line))) : null,
@@ -204,7 +204,7 @@ export function createCleanup({ project, account = () => ALL, onChange, onBusy, 
     stopButton.focus();
 
     for (const state of states) {
-      if (stopping || lost) state.why = lost ? "qwen-proxy did not answer before its turn" : ASKED;
+      if (stopping || lost) state.why = lost ? "Neura did not answer before its turn" : ASKED;
       else await clean(state);
     }
 

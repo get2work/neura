@@ -18,7 +18,7 @@ export function createTunnel() {
     el("p", {}, "Enter this computer’s WireGuard address and the network prefix, for example ", el("code", { class: "mono", text: "10.77.0.5/24" }), "."),
     el("details", { class: "fold" }, el("summary", { text: "Where do I find it?" }),
       el("p", { text: "In the WireGuard app on this computer, open your tunnel and look at Addresses. If it ends in /32, write the size of your whole network instead, often /24, or no other device gets in." }),
-      el("p", { text: "qwen-proxy does not set WireGuard up. It has to run on this computer and on the phone already." })));
+      el("p", { text: "Neura does not set WireGuard up. It has to run on this computer and on the phone already." })));
   const node = el("div", { class: "setup" }, el("div", { class: "setup-body" }, line, link,
     el("p", { class: "callout setup-callout" }, el("strong", { text: "Every device in that network can do everything here:" }),
       " use your Qwen account, change settings, and add MCP servers, which are programs that run on this computer. Use a network whose devices are all yours."), how));

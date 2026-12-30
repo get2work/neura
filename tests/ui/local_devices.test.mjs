@@ -4,9 +4,11 @@ import { Event } from "./dom_stub.mjs";
 import { load } from "./assets.mjs";
 
 const { createLocalDevices } = await load("local_devices.js");
-const { get, post } = await load("api.js");
+const { get, post, session } = await load("api.js");
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 const control = (id) => document.getElementById(`local-device-${id}`);
+const labBinding = "a".repeat(64);
+const denBinding = "b".repeat(64);
 const model = "local/muse-glimmer-1.5-30b";
 const snapshot = () => ({
   settings: { mode: "managed", context: 8192 }, state: "ready", verified: true, model_id: model,
@@ -15,7 +17,7 @@ const snapshot = () => ({
   active: 1, queued: 2, samples: [{ model, ok: true, duration_ms: 2000, first_ms: 120, completion: 42 }],
 });
 const remote = (id = "lab", props = {}) => ({ id, name: `Desk ${id}`, address: "https://10.0.0.3:8000", online: true,
-  allow_inference: true, allow_management: true, allow_automatic: true, latency_ms: 17, snapshot: snapshot(), ...props });
+  binding: id === "den" ? denBinding : labBinding, allow_inference: true, allow_management: true, allow_automatic: true, latency_ms: 17, snapshot: snapshot(), ...props });
 
 function choose(id, value) {
   const item = control(id);
@@ -42,7 +44,7 @@ async function setup(t, devices = [remote()], selected = null) {
       data.chats.push(init);
       return data.reply ?? Response.json({ model, choices: [{ message: { content: "<b>reply</b>" } }] });
     }
-    if (url === "/ui/api/session") return Response.json({ token: "dashboard-token" });
+    if (url === "/ui/api/session") return data.session ?? Response.json({ token: "dashboard-token" });
     data.calls.push([init.method, url, init.body && JSON.parse(init.body)]);
     if (url === "/ui/api/local/devices") return data.failed ? Response.json({}, { status: 503 }) : Response.json({ devices: data.devices });
     if (url === "/ui/api/local/device") return data.action ?? Response.json(data.devices[0].snapshot);
@@ -142,9 +144,9 @@ test("a remote target wraps reads, plans and writes; action failure never submit
   await assert.rejects(ui.post("/local/check", { url: "localhost" }), /managed/);
   await assert.rejects(ui.post("/settings", {}), /Unsupported/);
   assert.deepEqual(ui.calls.slice(2), [
-    ["POST", "/ui/api/local/device", { device: "lab", method: "GET", path: "/local", body: {} }],
-    ["POST", "/ui/api/local/device", { device: "lab", method: "POST", path: "/local/plan", body: { settings: { mode: "managed" } } }],
-    ["POST", "/ui/api/local/device", { device: "lab", method: "POST", path: "/local/stop", body: {} }],
+    ["POST", "/ui/api/local/device", { device: "lab", binding: labBinding, method: "GET", path: "/local", body: {} }],
+    ["POST", "/ui/api/local/device", { device: "lab", binding: labBinding, method: "POST", path: "/local/plan", body: { settings: { mode: "managed" } } }],
+    ["POST", "/ui/api/local/device", { device: "lab", binding: labBinding, method: "POST", path: "/local/stop", body: {} }],
   ]);
 });
 
@@ -183,7 +185,7 @@ test("single-turn device chat works with the hub off; uses only its prompt and e
   assert.equal(init.credentials, "omit");
   assert.equal(init.redirect, "error");
   assert.equal(init.mode, "same-origin");
-  assert.deepEqual(init.headers, { "Content-Type": "application/json", "X-Local-Device": "lab" });
+  assert.deepEqual(init.headers, { "Content-Type": "application/json", "X-Local-Device": "lab", "X-Local-Bindings": `lab:${labBinding}` });
   assert.deepEqual(JSON.parse(init.body), { model, messages: [{ role: "user", content: "Draft" }], stream: false });
   assert.equal(ui.node.querySelector(".device-answer").textContent, "<b>reply</b>");
   assert.equal(ui.node.querySelector("b"), null);
@@ -197,6 +199,7 @@ test("single-turn device chat works with the hub off; uses only its prompt and e
   await answer("Send prompt");
   assert.equal(ui.chats.length, 2);
   assert.equal(ui.chats[1].headers["X-Local-Device"], "here");
+  assert.ok(!Object.hasOwn(ui.chats[1].headers, "X-Local-Bindings"));
   assert.deepEqual(JSON.parse(ui.chats[1].body).messages, [{ role: "user", content: "Next" }]);
   assert.match(ui.node.textContent, /HTTP 403/);
   assert.doesNotMatch(ui.node.textContent, /private details/);
@@ -226,10 +229,107 @@ test("automatic placement is per-model and per-prompt; only checked, authorized 
   assert.doesNotMatch(confirmation, /manual|here|other/);
   await answer("Send prompt");
   assert.equal(ui.chats.length, 1);
-  assert.deepEqual(ui.chats[0].headers, { "Content-Type": "application/json", "X-Local-Route": "power", "X-Local-Allow": "lab,den" });
+  assert.deepEqual(ui.chats[0].headers, { "Content-Type": "application/json", "X-Local-Route": "power", "X-Local-Allow": "lab,den",
+    "X-Local-Bindings": `lab:${labBinding},den:${denBinding}` });
   choose("prompt", "Second request");
   assert.ok(checks().every((input) => !input.checked));
   assert.ok(control("send").disabled);
+});
+
+test("automatic chat binds only the selected remotes and never displays their bindings", async (t) => {
+  const ui = await setup(t, [remote(), remote("den")]);
+  choose("destination", model);
+  choose("prompt", "One request");
+  for (const input of ui.node.querySelectorAll('input[type="checkbox"]')) {
+    input.checked = input.value !== "lab";
+    input.dispatchEvent(new Event("change"));
+  }
+  control("send").click();
+  assert.doesNotMatch(document.body.textContent, /[a-f0-9]{64}/);
+  await answer("Send prompt");
+  assert.deepEqual(ui.chats[0].headers, { "Content-Type": "application/json", "X-Local-Route": "auto", "X-Local-Allow": "here,den",
+    "X-Local-Bindings": `den:${denBinding}` });
+  assert.doesNotMatch(ui.chats[0].body, /[a-f0-9]{64}/);
+  assert.doesNotMatch(ui.node.textContent, /[a-f0-9]{64}/);
+  assert.equal(ui.storage.size, 0);
+});
+
+test("missing or malformed bindings never authorize chat, switching or setup", async (t) => {
+  const invalid = [undefined, "", "A".repeat(64), "a".repeat(63), "a".repeat(65), "g".repeat(64), [labBinding]];
+  const rows = invalid.map((binding, i) => remote(`bad-${i}`, { binding }));
+  const ui = await setup(t, [...rows, remote()], "bad-0");
+  assert.deepEqual(control("destination").options.map((opt) => opt.value), ["", "here", "lab", model]);
+  assert.ok(control("picker").options.filter((opt) => opt.value.startsWith("bad-")).every((opt) => opt.disabled));
+  await assert.rejects(ui.post("/local/stop"), /unavailable/);
+  assert.ok(ui.calls.every(([method]) => method === "GET"));
+});
+
+test("a binding change resets the destination before review and cancels automatic consent during review", async (t) => {
+  const ui = await setup(t);
+  choose("destination", "lab");
+  choose("prompt", "Sensitive");
+  ui.devices[0].binding = denBinding;
+  t.mock.timers.tick(15000);
+  await idle();
+  assert.equal(control("destination").value, "");
+  assert.ok(control("send").disabled);
+  choose("destination", model);
+  const check = ui.node.querySelectorAll('input[type="checkbox"]').find((input) => input.value === "lab");
+  check.checked = true;
+  check.dispatchEvent(new Event("change"));
+  control("send").click();
+  ui.devices[0].binding = labBinding;
+  t.mock.timers.tick(15000);
+  await idle();
+  await answer("Send prompt");
+  assert.deepEqual(ui.chats, []);
+  assert.equal(control("prompt").value, "Sensitive");
+  assert.match(ui.node.textContent, /changed/);
+});
+
+test("a replacement at the same address cannot inherit a pending setup switch", async (t) => {
+  const ui = await setup(t);
+  choose("picker", "lab");
+  ui.devices[0].binding = denBinding;
+  t.mock.timers.tick(15000);
+  await idle();
+  await answer("Switch and reload");
+  assert.equal(ui.storage.size, 0);
+  assert.equal(ui.reloads, 0);
+  assert.match(ui.node.textContent, /changed/);
+});
+
+test("a binding change while waiting for a dashboard token prevents the POST", async (t) => {
+  const ui = await setup(t, [remote()], "lab");
+  const { promise, resolve } = Promise.withResolvers();
+  ui.session = promise;
+  const token = session(true);
+  const request = ui.post("/local/stop");
+  await idle();
+  ui.devices[0].binding = denBinding;
+  t.mock.timers.tick(15000);
+  await idle();
+  resolve(Response.json({ token: "dashboard-token" }));
+  await token;
+  await assert.rejects(request, /Device changed/);
+  assert.ok(ui.calls.every(([method]) => method === "GET"));
+});
+
+test("a replacement cannot receive a draft or return a pending management reply", async (t) => {
+  const ui = await setup(t, [remote()], "lab");
+  const { promise, resolve } = Promise.withResolvers();
+  ui.action = promise;
+  const request = ui.get("/local");
+  await idle();
+  ui.devices[0].binding = denBinding;
+  t.mock.timers.tick(15000);
+  await idle();
+  resolve(Response.json(snapshot()));
+  await assert.rejects(request, /Device changed/);
+  await assert.rejects(ui.post("/local/start", { confirm: true }), /unavailable|changed/);
+  assert.equal(ui.calls.filter(([method]) => method === "POST").length, 1);
+  assert.match(ui.node.textContent, /changed.*reload/i);
+  assert.doesNotMatch(ui.node.textContent, /[a-f0-9]{64}/);
 });
 
 test("a destination or permission change during confirmation never silently transfers the prompt", async (t) => {
@@ -281,7 +381,7 @@ test("opening Local models on a failed remote read keeps the switcher reachable 
   assert.ok(panel.querySelector(".local-layout").hidden);
   assert.equal(panel.querySelector(".local-devices").hidden, false);
   assert.deepEqual(ui.calls.filter(([method]) => method === "POST"), [
-    ["POST", "/ui/api/local/device", { device: "lab", method: "GET", path: "/local", body: {} }],
+    ["POST", "/ui/api/local/device", { device: "lab", binding: labBinding, method: "GET", path: "/local", body: {} }],
   ]);
   choose("picker", "here");
   await answer("Switch and reload");

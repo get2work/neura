@@ -215,15 +215,15 @@ export function createUsage(slot) {
           : none("unknown")),
         el("dt", { text: "Chat limit" }), el("dd", {}, chat.exhausted
           ? badge(`reached${chat.recovers_at ? `, back at ${fmtAt(chat.recovers_at)}` : ""}`, "bad")
-          : el("span", { class: "muted", text: "not reached in the chats qwen-proxy sent" })),
+          : el("span", { class: "muted", text: "not reached in the chats Neura sent" })),
         el("dt", { text: "Upload limit" }), el("dd", {}, uploads.exhausted
           ? [badge(`reached${uploads.recovers_at ? `, back at about ${fmtAt(uploads.recovers_at)}` : ""}`, "bad"),
             el("div", { class: "inline-note", text: "Text goes into the prompt meanwhile; images, PDFs and Office files of a new message are refused." })]
-          : el("span", { class: "muted", text: "not reached in the files qwen-proxy sent" })),
+          : el("span", { class: "muted", text: "not reached in the files Neura sent" })),
         el("dt", { text: "Model limits" }), el("dd", {}, limits.length
           ? [el("ul", { class: "limit-list" }, limits.map(limitItem)),
             el("div", { class: "inline-note", text: "Only these models are refused until then; the other models and the chat limit are not affected." })]
-          : el("span", { class: "muted", text: "none reached in the chats qwen-proxy sent" })),
+          : el("span", { class: "muted", text: "none reached in the chats Neura sent" })),
         el("dt", { text: "Read at" }), el("dd", {}, data.updated_at ? fmtFull(data.updated_at) : none("never")),
       );
 

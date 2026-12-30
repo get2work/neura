@@ -55,7 +55,7 @@ export function openAppearance() {
         theme.setAccent(value);
         sync();
       }, "swatches");
-    const color = el("input", { type: "color", class: "color-input", id: "theme-custom", value: theme.custom ?? "#ef6b5e" });
+    const color = el("input", { type: "color", class: "color-input", id: "theme-custom", value: theme.custom ?? "#8b5cf6" });
     const reset = el("button", { class: "btn btn-sm", type: "button", text: "Use the named accent", hidden: !theme.custom });
     const accentName = el("span", { class: "muted" });
     function sync() {

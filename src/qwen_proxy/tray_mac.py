@@ -17,10 +17,10 @@ from . import __version__
 
 __all__ = ["install", "uninstall", "login_enabled", "set_login"]
 
-_NAME = "Qwen Proxy"
-_ID = "io.github.get2work.qwen-proxy.tray"
-_EXEC = "qwen-proxy"
-_ICON = "QwenProxy.icns"
+_NAME = "Neura"
+_ID = "io.github.get2work.neura.tray"
+_EXEC = "neura"
+_ICON = "Neura.icns"
 _MARKER = ".qwen-proxy-launcher"
 _FILES = ("Info.plist", f"MacOS/{_EXEC}", f"Resources/{_ICON}")
 
@@ -96,9 +96,9 @@ def _icon() -> bytes:
 
     data = io.BytesIO()
     try:
-        image("running", 1024).save(data, format="ICNS")
+        image(None, 1024).save(data, format="ICNS")
     except (ImportError, KeyError) as exc:
-        raise RuntimeError('ICNS support requires Pillow. Install "qwen-proxy[tray]" in this environment.') from exc
+        raise RuntimeError("ICNS support requires Pillow. Install Neura with the [tray] extra in this environment.") from exc
     return data.getvalue()
 
 
@@ -116,7 +116,7 @@ def install() -> Path:
     # Resolving a venv's python symlink would launch the base interpreter instead.
     script = f"#!/bin/sh\ncd / || exit 1\nexec {shlex.quote(sys.executable)} -I -m qwen_proxy.tray\n"
     app.parent.mkdir(mode=0o700, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(dir=app.parent, prefix=".qwen-proxy-"))
+    tmp = Path(tempfile.mkdtemp(dir=app.parent, prefix=".neura-"))
     staged, previous = tmp / app.name, tmp / "previous"
     try:
         contents = staged / "Contents"
@@ -170,7 +170,7 @@ def set_login(enabled: bool) -> None:
     if not enabled:
         return
     if not _check_app(_app()):
-        raise RuntimeError("Install the Qwen Proxy launcher before enabling Launch at Login.")
+        raise RuntimeError("Install the Neura launcher before enabling Launch at Login.")
     if not _parents_safe(agent) or _mode(agent):
         raise RuntimeError(f"Refusing to replace an existing file or follow a link: {agent}")
     agent.parent.mkdir(parents=True, mode=0o700, exist_ok=True)

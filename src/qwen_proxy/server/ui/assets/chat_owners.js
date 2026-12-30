@@ -17,8 +17,8 @@ const REASONS = {
   invalid: ["the chat id is not one of Qwen's", null, "Not a Qwen chat id"],
   unreadable: ["the file with the accounts cannot be read right now", null],
   off: ["it is switched off", "Switch it on on the Accounts page"],
-  removed: ["it was removed from qwen-proxy, so its chats can only be forgotten here", null],
-  no_login: ["qwen-proxy has no login to delete with: without a browser it needs QWEN_API_KEY", null],
+  removed: ["it was removed from Neura, so its chats can only be forgotten here", null],
+  no_login: ["Neura has no login to delete with: without a browser it needs QWEN_API_KEY", null],
 };
 
 /** Older servers have no account field on either route. */

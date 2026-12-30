@@ -170,7 +170,7 @@ export function createProjects(panel) {
       : el("div", { class: "state", text: "No project has been used since the proxy started." });
 
     fill(content, 
-      data.restart ? el("div", { class: "callout", role: "note", text: "Saved. Restart qwen-proxy for the project changes to take effect." }) : null,
+      data.restart ? el("div", { class: "callout", role: "note", text: "Saved. Restart Neura for the project changes to take effect." }) : null,
       data.warning ? el("div", { class: "callout", role: "note", text: data.warning }) : null,
       el("div", { class: "section" }, el("h3", { text: "Projects" }), entriesSection()),
       el("div", { class: "section" }, el("h3", { text: "Routing: how a request gets its project" }),

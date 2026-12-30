@@ -90,7 +90,12 @@ function question(action, config, stopping, plan, fallback) {
 }
 
 const target = ({ engine, accelerator, repo }) => [ENGINES[engine] || engine, ACCELERATORS[accelerator] || accelerator, repo].filter(Boolean).join(" · ");
-const gib = (value, label) => Number.isFinite(value) ? `${value} GiB ${label}` : "";
+
+function gib(value, label) {
+  if (!Number.isFinite(value)) return "";
+  const amount = value > 0 && value < 0.01 ? "<0.01" : +value.toFixed(2);
+  return `${amount} GiB ${label}`;
+}
 
 function architecture(info) {
   if (!info) return "";

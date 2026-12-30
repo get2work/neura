@@ -13,7 +13,7 @@ const REASONS = {
   titles_off: "titles are off in Settings (QWEN_PROXY_CHAT_TITLE)",
   invalid_id: "not a Qwen chat id",
   changed: "the record or proposed title changed; preview again",
-  no_login: "without a browser, qwen-proxy needs QWEN_API_KEY to rename chats",
+  no_login: "without a browser, Neura needs QWEN_API_KEY to rename chats",
   refused: "Qwen refused the rename",
   unconfirmed: "no confirmation from Qwen",
   stopped: "stopped before this chat",

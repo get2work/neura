@@ -74,6 +74,7 @@ def confirm(ui):
 
 def test_network_buttons_and_hidden_copy(ui):
     root, app = ui.root, ui.controller
+    assert root.title() == "Neura"
     assert root.state() == "withdrawn"
     assert ui.state["text"] == "Running · Port 8134"
     assert ui.version["text"] == "Version 1.2.3 · 7071170"
@@ -254,4 +255,4 @@ def test_pump_reentry_thread_and_teardown(ui, monkeypatch):
     alert = Mock()
     monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", alert)
     ui.relaunch_failed()
-    assert "Open Qwen Proxy again" in alert.call_args.args[1]
+    assert "Open Neura again" in alert.call_args.args[1]

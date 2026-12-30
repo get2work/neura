@@ -90,7 +90,7 @@ export function createMcp(panel) {
     c.server = server;
     fill(c.badges, 
       badge(server.transport ?? "unknown", "outline"),
-      server.is_self ? badge("this proxy", "accent", "qwen-proxy's own MCP server") : null);
+      server.is_self ? badge("this proxy", "accent", "Neura's own MCP server") : null);
     setText(c.target, server.target ?? "");
     c.target.title = server.target ?? "";
     setText(c.timeout, server.timeout ? `timeout ${server.timeout} s` : "");

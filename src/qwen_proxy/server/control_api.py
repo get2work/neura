@@ -32,19 +32,18 @@ log = logging.getLogger("qwen_proxy.server")
 
 ID = secrets.token_hex(8)  # of this start of the server
 _WHY_NOT = {
-    "not_allowed": "Only this computer or a trusted WireGuard peer can restart qwen-proxy.",
-    "old_app": "The Qwen Proxy app is older than this server. Quit the app once and open it again; then this page can restart "
-               "qwen-proxy.",
-    "terminal": "qwen-proxy was started with a command, so it can only be restarted where that was done.",
-    "no_app": "The Qwen Proxy app does not run this server, so nothing would start it again.",
+    "not_allowed": "Only this computer or a trusted WireGuard peer can restart Neura.",
+    "old_app": "The Neura app is older than this server. Quit the app once and open it again; then this page can restart Neura.",
+    "terminal": "Neura was started with a command, so it can only be restarted where that was done.",
+    "no_app": "The Neura app does not run this server, so nothing would start it again.",
 }
-_OPEN_THE_APP = " Started from the Qwen Proxy app, it can be restarted here."
+_OPEN_THE_APP = " Started from the Neura app, it can be restarted here."
 _NOT_NOW = {
-    "update": "The Qwen Proxy app is installing an update, which restarts qwen-proxy by itself.",
-    "stopping": "qwen-proxy is already being stopped.",
-    "busy": "The Qwen Proxy app is busy with something else. Try again in a moment.",
-    "no_answer": "The Qwen Proxy app did not answer. Close its menu if it is open and try again, or choose Restart from its icon.",
-    "other_start": "qwen-proxy was restarted since this page last looked.",
+    "update": "Neura is installing an update and will restart automatically.",
+    "stopping": "Neura is already being stopped.",
+    "busy": "The Neura app is busy with something else. Try again in a moment.",
+    "no_answer": "The Neura app did not answer. Close its menu if it is open and try again, or choose Restart from its icon.",
+    "other_start": "Neura was restarted since this page last looked.",
 }
 
 
@@ -138,7 +137,7 @@ def _after(request: Request, settings: Settings, waiting: Sequence[tuple[Setting
     # The app hands the port over in the environment: 0 there means a new one each time.
     if port == 0 or ("QWEN_PORT" not in saved and os.environ.get("QWEN_PORT", "").strip() == "0"):
         return {"url": None, "moves": True, "message": "The system picks a new port at each start (QWEN_PORT is 0). After a "
-                                                       "restart, open the dashboard from the Qwen Proxy app."}
+                                                       "restart, open the dashboard from the Neura app."}
     url = f"http://{f'[{host}]' if ':' in host else host}:{port}/ui"
     moves = (host, port) != (here.hostname, here.port or 80)
     return {"url": url, "moves": moves,

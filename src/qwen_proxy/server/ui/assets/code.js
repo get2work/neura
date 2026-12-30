@@ -98,7 +98,7 @@ export function createCode({ openSettings = null } = {}) {
         : null;
       flow.className = "code-login";
       fill(flow,
-        el("strong", { text: where ? `Approve the login in ${where}.` : "qwen-proxy could not open the page. Open Qwen's approval page and approve the login there." }),
+        el("strong", { text: where ? `Approve the login in ${where}.` : "Neura could not open the page. Open Qwen's approval page and approve the login there." }),
         el("div", { class: "code-line" }, el("span", { class: "muted", text: "Code" }),
           el("span", { class: "code-user mono", text: login.user_code ?? "" }), left),
         url ? null : el("div", { class: "inline-error", text: "The approval address is not on chat.qwen.ai, so it is not offered as a link. Cancel and try again." }),
@@ -207,7 +207,7 @@ export function createCode({ openSettings = null } = {}) {
       el("dt", { text: "Turns" }), el("dd", {}, `${plural(data.requests ?? 0, "turn")} through Qwen Code, `,
         `${fmtInt(data.fallbacks ?? 0)} moved to the web chat`),
       prompt > 0 ? [el("dt", { text: "Cached input" }), el("dd", {}, `${Math.round((cached / prompt) * 100)}% of ${plural(prompt, "token")}`,
-        el("span", { class: "muted", text: ": served from Qwen's prompt cache, since qwen-proxy started" }))] : null,
+        el("span", { class: "muted", text: ": served from Qwen's prompt cache, since Neura started" }))] : null,
       history > 0 ? [el("dt", { text: "Repeated tool results" }), el("dd", {},
         `${Math.round((repeated / history) * 100)}% of history (${fmtInt(repeated)} of ${plural(history, "character")})`,
         removed > 0 ? `, removed: ${plural(removed, "character")}` : null,
@@ -327,7 +327,7 @@ export function createCode({ openSettings = null } = {}) {
         }
       });
       return {
-        body: [el("p", { text: "qwen-proxy forgets its Qwen Code login. Turns go to the web chat until you log in again." }), error],
+        body: [el("p", { text: "Neura forgets its Qwen Code login. Turns go to the web chat until you log in again." }), error],
         actions: [cancelButton, confirm],
         focus: cancelButton,
       };

@@ -77,7 +77,7 @@ test("the button says how many chats there are and asks before anything is delet
   const dialog = await ask();
   const text = dialog.textContent;
   assert.match(text, /Delete 2 chats at Qwen/);
-  assert.match(text, /at Qwen, for good, from the account default, the one qwen-proxy's Chrome is signed in to/);
+  assert.match(text, /at Qwen, for good, from the account default, the one Neura's Chrome is signed in to/);
   assert.match(text, /nobody can bring them back/);
   assert.match(text, /Chat 1.*Chat 2/);
   assert.doesNotMatch(text, /Chat 3|Chat 4/);
@@ -172,7 +172,7 @@ test("no answer: it stops, and does not say that the batch stayed or went", asyn
   await confirm("DELETE 250");
   await settle(200);
   assert.equal(server.batches.length, 1);
-  assert.match(outcome.textContent, /^Stopped: qwen-proxy is not responding\. Deleted 0 of 250 chats\. Whether the last 200 chats went is not known/);
+  assert.match(outcome.textContent, /^Stopped: Neura is not responding\. Deleted 0 of 250 chats\. Whether the last 200 chats went is not known/);
 });
 
 test("a double click opens one question and starts one run", async (t) => {

@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -190,12 +191,13 @@ def test_mac_entrypoint_main_thread_and_quit(monkeypatch, desktop, no_real_tabs)
         callback = schedule.call_args.args[-1]
         pump(lambda: callback(None), lambda: icon.icon == "running")
         assert icon.visible and "8134" in icon.title
+        assert icon.name == "Neura" and icon.title == "Neura · Running · Port 8134"
         assert icon.labels() == [icon.title, "Show Window", "Open Dashboard", "Start", "Stop", "Restart",
-                                 "Check for Updates", "Launch at Login", "Quit Qwen Proxy"]
+                                 "Check for Updates", "Launch at Login", "Quit Neura"]
         window.show.assert_called_once()
         icon.click("Show Window")
         assert window.show.call_count == 2
-        icon.click("Quit Qwen Proxy")
+        icon.click("Quit Neura")
         pump(lambda: callback(None), lambda: icon.stopped)
 
     monkeypatch.setattr(Icon, "run", run, raising=False)
@@ -233,7 +235,7 @@ def test_windows_menu_tracking_and_loop_exit(monkeypatch, desktop):
         pump(callback, lambda: icon.icon == "running")
         assert "Show Window" not in icon.labels()
         assert any("Tcl/Tk" in label for label in icon.labels())
-        assert icon["Stop"].enabled and icon["Quit Qwen Proxy"].enabled
+        assert icon["Stop"].enabled and icon["Quit Neura"].enabled
         # An unexpected event-loop exit must also close the owned process.
 
     monkeypatch.setattr(Icon, "run", run, raising=False)
@@ -273,7 +275,7 @@ def test_actions_and_debounce(app, desktop, no_real_tabs, monkeypatch):
     assert no_real_tabs == [URL] and not app.busy
     assert any("Could not open" in s for s in icon.labels())
     icon.click("Restart")
-    assert not icon["Stop"].enabled and icon["Quit Qwen Proxy"].enabled
+    assert not icon["Stop"].enabled and icon["Quit Neura"].enabled
     icon.click("Stop")
     settle(app)
     icon.click("Stop")
@@ -292,8 +294,8 @@ def test_slow_start_keeps_quit_responsive_and_serial(app, desktop):
     app.tick()
     assert desktop.entered.wait(1) and app.icon.visible and app.icon.icon == "starting"
     app.icon.click("Restart")
-    app.icon.click("Quit Qwen Proxy")
-    app.icon.click("Quit Qwen Proxy")
+    app.icon.click("Quit Neura")
+    app.icon.click("Quit Neura")
     app.tick()
     assert app.icon.icon == "stopping" and desktop.calls == ["start"]
     desktop.gate.set()
@@ -313,7 +315,7 @@ def test_external_is_read_only(app, desktop, monkeypatch):
     app.icon.click("Open Dashboard")
     settle(app)
     opened.assert_called_once_with(URL)
-    app.icon.click("Quit Qwen Proxy")
+    app.icon.click("Quit Neura")
     pump(app.tick, lambda: app.icon.stopped)
     assert desktop.snapshot == EXTERNAL and desktop.calls == ["start", "close"]
 
@@ -386,10 +388,10 @@ def test_start_and_close_failure_can_retry(app, desktop, monkeypatch):
     assert app.icon.icon == "running"
     with monkeypatch.context() as patch:
         patch.setattr(desktop, "close", Mock(side_effect=OSError("shutdown failed")))
-        app.icon.click("Quit Qwen Proxy")
+        app.icon.click("Quit Neura")
         settle(app)
         assert any("shutdown failed" in s for s in app.icon.labels()) and not app.icon.stopped
-    app.icon.click("Quit Qwen Proxy")
+    app.icon.click("Quit Neura")
     pump(app.tick, lambda: app.icon.stopped)
 
 
@@ -426,10 +428,10 @@ def test_close_reporting_failure_in_status_can_retry(app, desktop, monkeypatch, 
     settle(app)
     with monkeypatch.context() as patch:
         patch.setattr(desktop, "stop", failed_stop)
-        app.icon.click("Quit Qwen Proxy")
+        app.icon.click("Quit Neura")
         pump(app.tick, lambda: not app.busy or app.icon.stopped)
         assert not app.icon.stopped and "Server did not stop" in app.icon.labels()
-    assert app.icon.icon == "error" and app.icon["Quit Qwen Proxy"].enabled
+    assert app.icon.icon == "error" and app.icon["Quit Neura"].enabled
     assert any("try Quit again" in s for s in app.icon.labels())
     assert "Try Stop again." not in app.icon.labels()
     for label in ("Start", "Restart", "Stop"):
@@ -437,7 +439,7 @@ def test_close_reporting_failure_in_status_can_retry(app, desktop, monkeypatch, 
         app.icon.click(label)
     if failure.state == "error":
         desktop.snapshot = RUNNING
-    app.icon.click("Quit Qwen Proxy")
+    app.icon.click("Quit Neura")
     pump(app.tick, lambda: app.icon.stopped)
     assert desktop.calls == ["start", "close", "stop", "close", "stop"]
     assert desktop.snapshot == STOPPED
@@ -543,7 +545,7 @@ def test_restart_retries_and_stop_cancels(app, desktop, monkeypatch, clock):
     assert desktop.calls == ["start", "restart", "stop"] and app.icon.icon == "stopped"
 
 
-@pytest.mark.parametrize("action", ["Start", "Stop", "Quit Qwen Proxy"])
+@pytest.mark.parametrize("action", ["Start", "Stop", "Quit Neura"])
 def test_action_during_a_retry_that_succeeds(app, desktop, monkeypatch, clock, action):
     """The menu still shows the failure while the worker is inside start()."""
     refuse(desktop, monkeypatch, BUSY)
@@ -594,7 +596,7 @@ def hung(desktop, monkeypatch):
     return state
 
 
-@pytest.mark.parametrize("action", ["Start", "Stop", "Quit Qwen Proxy"])
+@pytest.mark.parametrize("action", ["Start", "Stop", "Quit Neura"])
 def test_action_interrupts_a_hung_retry(app, desktop, monkeypatch, clock, hung, action):
     refuse(desktop, monkeypatch, BUSY)
     settle(app)
@@ -627,7 +629,7 @@ def test_quit_interrupts_a_hung_launch(app, desktop, monkeypatch, hung):
     monkeypatch.setattr(desktop, "start", hung.start)
     app.tick()
     assert hung.entered.wait(1)
-    app.icon.click("Quit Qwen Proxy")
+    app.icon.click("Quit Neura")
     pump(app.tick, lambda: app.icon.stopped)
     assert desktop.calls == ["start", "close"] and hung.cancels
 
@@ -648,7 +650,7 @@ def test_unexpected_loop_exit_interrupts_a_hung_launch(app, desktop, monkeypatch
 
 def test_checking_for_updates_keeps_retrying(app, desktop, monkeypatch, clock):
     refuse(desktop, monkeypatch, BUSY)
-    monkeypatch.setattr(tray, "_check", lambda: "Qwen Proxy is up to date")
+    monkeypatch.setattr(tray, "_check", lambda: "Neura is up to date")
     settle(app)
     app.icon.click("Check for Updates")
     settle(app)
@@ -656,7 +658,7 @@ def test_checking_for_updates_keeps_retrying(app, desktop, monkeypatch, clock):
     clock.value += 5
     pump(app.tick, lambda: desktop.calls == ["start"] * 2)
     idle(app)
-    assert "Qwen Proxy is up to date" in app.icon.labels()
+    assert "Neura is up to date" in app.icon.labels()
 
 
 def test_opening_again_restarts_only_a_failed_server(app, desktop, monkeypatch, clock):
@@ -712,13 +714,13 @@ def test_opening_again_while_quitting(app, desktop, monkeypatch, quit_works):
         close()
 
     monkeypatch.setattr(desktop, "close", slow_close)
-    app.icon.click("Quit Qwen Proxy")
+    app.icon.click("Quit Neura")
     app.reopen()
     app.tick()
     gate.set()
     if not quit_works:
         settle(app)
-        app.icon.click("Quit Qwen Proxy")  # Quit again: the earlier request no longer applies.
+        app.icon.click("Quit Neura")  # Quit again: the earlier request no longer applies.
     pump(app.tick, lambda: app.icon.stopped)
     assert app.relaunch == quit_works and desktop.calls[0] == "start" and desktop.calls.count("start") == 1
 
@@ -779,8 +781,13 @@ def test_icon_sizes_states_and_launcher_formats():
         assert small.getpixel((0, 0))[3] < 20 and small.getpixel((8, 8))[3] == 255
         marks.add(small.tobytes())
     assert len(marks) == 6
-    assert tray_icon.image().getpixel((32, 6)) == (79, 207, 224, 255)
-    large = tray_icon.image("running", 1024)
+    assert tray_icon.image().getpixel((52, 12)) == (79, 207, 224, 255)
+    assert tray_icon.image("stopped").getpixel((52, 12)) == (162, 175, 183, 255)
+    assert tray_icon.image("error").getpixel((52, 12)) == (4, 20, 23, 255)
+    large = tray_icon.image(None, 1024)
+    with pillow.open(Path(tray_icon.__file__).with_name("neura-icon.png")) as source:
+        expected = source.convert("RGBA").resize((1024, 1024), pillow.Resampling.LANCZOS)
+        assert large.tobytes() == expected.tobytes()
     for fmt in ("ICO", "ICNS"):
         stream = io.BytesIO()
         large.save(stream, format=fmt)

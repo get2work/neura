@@ -81,7 +81,7 @@ export function openServerForm(server, onSaved) {
     const commandLine = el("pre", { class: "rules mono" });
     const stdio = el("div", {}, f.command.node, f.args.node, f.env.node,
       el("div", { class: "field" }, el("span", { text: "Command line that will run" }), commandLine,
-        el("div", { class: "callout", role: "note", text: "qwen-proxy will start this program on your machine when Qwen's tools are used." })));
+        el("div", { class: "callout", role: "note", text: "Neura will start this program on your machine when Qwen's tools are used." })));
     const remote = el("div", {}, f.url.node, f.headers.node);
     const formError = el("div", { class: "inline-error", role: "alert" });
     const save = el("button", { class: "btn btn-primary", type: "button", text: editing ? "Save" : "Add server" });
@@ -223,7 +223,7 @@ export function openServerDelete(server, onDone) {
 
     return {
       body: el("div", {},
-        el("p", { text: "This removes the server from qwen-proxy's MCP config. The program or service itself is not touched." }),
+        el("p", { text: "This removes the server from Neura's MCP config. The program or service itself is not touched." }),
         el("div", { class: "field" }, el("label", { for: "mcp-delete-confirm" }, "Type ", el("strong", { class: "mono", text: server.name }), " to confirm"), input, error)),
       actions: [cancel, confirm],
       focus: input,
@@ -305,7 +305,7 @@ export function openImport(onDone) {
 
     return {
       body: el("div", {},
-        el("p", { class: "lead", text: "Only servers that are new to qwen-proxy can be imported. Each runs on your machine when Qwen's tools are used." }),
+        el("p", { class: "lead", text: "Only servers that are new to Neura can be imported. Each runs on your machine when Qwen's tools are used." }),
         state.node, list, summary),
       actions: [cancel, confirm],
       focus: cancel,

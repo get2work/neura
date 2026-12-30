@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from contextlib import contextmanager
@@ -92,6 +93,7 @@ def app(kit, desktop):
     assert not controller.worker.is_alive()
     assert desktop.threads == {controller.worker}
     tray.os.execv.assert_not_called()
+    tray.os.execve.assert_not_called()
 
 
 def enabled(button):
@@ -113,6 +115,7 @@ def confirm(ui):
 
 def test_window_links_copy_and_ownership(app, desktop, kit, no_real_tabs):
     ui = app.window
+    ui.window.setTitle_.assert_called_once_with("Neura")
     ui.window.setReleasedWhenClosed_.assert_called_once_with(False)
     ui.window.makeKeyAndOrderFront_.assert_called_once_with(None)
     assert "Running" in text(ui.state) and "8134" in text(ui.state)
@@ -347,7 +350,7 @@ def test_success_runs_exclusively_and_execs_only_after_cleanup(kit, monkeypatch,
             for button in ui.buttons.values():
                 assert not enabled(button)
                 button.click()
-            for label in ("Check for Updates", "Quit Qwen Proxy", "Stop", "Launch at Login"):
+            for label in ("Check for Updates", "Quit Neura", "Stop", "Launch at Login"):
                 assert not icon[label].enabled
                 icon.click(label)
             assert ui.controller.commands.empty() and not icon.stopped
@@ -373,10 +376,14 @@ def test_success_runs_exclusively_and_execs_only_after_cleanup(kit, monkeypatch,
     monkeypatch.setattr(tray_process, "single_instance", lock)
     monkeypatch.setattr(tray_update, "install", install)
     monkeypatch.setattr(Icon, "run", run, raising=False)
-    tray.os.execv.side_effect = execute
+    monkeypatch.setattr(sys, "argv", ["neura", "tray"])
+    monkeypatch.delenv("NEURA_ENTRY", raising=False)
+    tray.os.execve.side_effect = execute
     assert tray.main() == int(exec_fails)
     assert kit.NSAlert.alloc().init().runModal.call_count == int(exec_fails)
     desktop.alert.assert_not_called()
     assert events == ["loop ended", "unlocked", "exec"]
     assert desktop.threads == {windows[0].controller.worker}
-    tray.os.execv.assert_called_once_with("/venv/bin/python", ["/venv/bin/python", "-I", "-m", "qwen_proxy.tray"])
+    assert "NEURA_ENTRY" not in os.environ
+    tray.os.execve.assert_called_once_with("/venv/bin/python", ["/venv/bin/python", "-I", "-m", "qwen_proxy.tray"],
+                                         dict(os.environ, NEURA_ENTRY="neura"))

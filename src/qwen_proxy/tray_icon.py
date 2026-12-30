@@ -1,7 +1,9 @@
-"""Qwen Proxy's menu and launcher artwork. image() needs Pillow, importing this module does not."""
+"""Neura's menu and launcher artwork. image() needs Pillow, importing this module does not."""
 
 from __future__ import annotations
 
+from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -20,23 +22,30 @@ _COLORS = {
 }
 
 
-def image(state: str = "running", size: int = 64) -> Image:
-    """Draw the dashboard Q without relying on an installed font."""
+@lru_cache(maxsize=1)
+def _artwork() -> Image:
+    from PIL import Image
+
+    with Image.open(Path(__file__).with_name("neura-icon.png")) as source:
+        return source.convert("RGBA")
+
+
+def image(state: str | None = "running", size: int = 64) -> Image:
+    """Use the bare mark for launchers and a status badge for the tray."""
     from PIL import Image, ImageDraw
 
-    color = _COLORS.get(state, _COLORS["running"])
-    # Supersample the 32-unit mark, including when exporting a 1024px launcher.
-    scale = max(8, (size * 2 + 31) // 32)
+    if state is None:
+        return _artwork().resize((size, size), Image.Resampling.LANCZOS)
+
+    # Keep the outline a pixel wide even on a 16px tray.
+    scale = max(4, (size * 4 + 31) // 32)
     side = 32 * scale
-    icon = Image.new("RGBA", (side, side))
+    icon = _artwork().resize((side, side), Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(icon)
-    draw.rounded_rectangle((0, 0, side - 1, side - 1), 9 * scale, fill=color)
-    draw.ellipse((7 * scale, 6 * scale, 25 * scale - 1, 25 * scale - 1), fill=_INK)
-    draw.ellipse((12 * scale, 10 * scale, 20 * scale - 1, 21 * scale - 1), fill=color)
-    draw.polygon([(x * scale, y * scale) for x, y in ((15, 18), (20, 18), (27, 27), (21, 27))], fill=_INK)
-    if state in ("stopped", "error"):
-        # A square and a warning dot also distinguish these without colour.
-        badge = (22 * scale, scale, 31 * scale - 1, 10 * scale - 1)
-        draw.rounded_rectangle(badge, (1 if state == "stopped" else 5) * scale, fill=_INK,
-                               outline=color, width=scale)
-    return icon.resize((size, size), Image.Resampling.LANCZOS)
+    badge = (20 * scale, 0, side - 1, 12 * scale - 1)
+    color = _COLORS.get(state, _COLORS["running"])
+    radius = (2 if state == "stopped" else 6) * scale
+    draw.rounded_rectangle(badge, radius, fill=color, outline=_INK, width=2 * scale)
+    if state == "error":
+        draw.ellipse((24 * scale, 4 * scale, 28 * scale - 1, 8 * scale - 1), fill=_INK)
+    return icon.resize((size, size), Image.Resampling.BOX)

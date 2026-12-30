@@ -21,6 +21,7 @@ SHA = "abc12345" * 5
 
 @pytest.fixture
 def win(monkeypatch, desktop, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["neura.exe", "tray"])
     python = tmp_path / "My venv" / "Scripts" / "pythonw.exe"
     platform = SimpleNamespace(platform="win32", stderr=sys.stderr, executable=str(python))
     monkeypatch.setattr(tray, "sys", platform)
@@ -133,7 +134,7 @@ def test_menu_window_and_timer(win, desktop):
         pump(tick, lambda: app.view.state == "unconfirmed")
         assert icon.icon == "error" and "Port is busy" in icon.labels()
         assert not icon["Start"].enabled and not icon["Stop"].enabled
-        icon.click("Quit Qwen Proxy")
+        icon.click("Quit Neura")
         pump(tick, lambda: icon.stopped)
         pumps = window.pump.call_count
         tick()  # WM_STOP is posted, not synchronous. Leave WM_QUIT for GetMessage.
@@ -199,7 +200,7 @@ def test_open_again_while_quitting_relaunches_after_unlock(win, desktop, monkeyp
     def loop(icon, tick):
         app = win.window.controller
         pump(tick, lambda: not app.busy)
-        icon.click("Quit Qwen Proxy")
+        icon.click("Quit Neura")
         (settings.config_dir() / f"tray-show-{time.time_ns()}-0badcafe").touch()
         pump(tick, lambda: win.window.show.call_count == 2)
         gate.set()
@@ -210,6 +211,7 @@ def test_open_again_while_quitting_relaunches_after_unlock(win, desktop, monkeyp
     win.child.Popen.side_effect = launch
     assert tray.main() == int(fails)
     win.child.Popen.assert_called_once()
+    assert win.child.Popen.call_args.kwargs["env"]["NEURA_ENTRY"] == "neura"
     win.window.relaunch_failed.assert_not_called()  # Its text is about an update.
     assert desktop.alert.call_count == int(fails)
 
@@ -238,8 +240,8 @@ def test_relaunch_after_worker_and_lock(win, desktop, monkeypatch, fails, window
         app.submit("install")
         assert not app.busy
         app.submit("install", confirmed=app.view)
-        assert app.busy == "install" and not icon["Quit Qwen Proxy"].enabled
-        icon.click("Quit Qwen Proxy")
+        assert app.busy == "install" and not icon["Quit Neura"].enabled
+        icon.click("Quit Neura")
         pump(tick, lambda: icon.stopped)
         if not window:
             app.window = None
@@ -249,6 +251,7 @@ def test_relaunch_after_worker_and_lock(win, desktop, monkeypatch, fails, window
     win.child.Popen.side_effect = launch
     assert tray.main() == int(fails)
     win.child.Popen.assert_called_once()
+    assert win.child.Popen.call_args.kwargs["env"]["NEURA_ENTRY"] == "neura"
     args, options = win.child.Popen.call_args
     assert args[0] == [str(win.python), "-I", "-m", "qwen_proxy.tray"]
     assert options["creationflags"] & win.child.CREATE_NO_WINDOW
@@ -258,4 +261,4 @@ def test_relaunch_after_worker_and_lock(win, desktop, monkeypatch, fails, window
     else:
         desktop.alert.assert_called_once()
         text = " ".join(desktop.alert.call_args.args)
-        assert "Update installed" in text and "could not relaunch" in text and "Open Qwen Proxy again" in text
+        assert "Update installed" in text and "could not relaunch" in text and "Open Neura again" in text

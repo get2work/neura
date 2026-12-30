@@ -18,7 +18,7 @@ const MOVE_KEPT_MS = 600000; // a request that ended this long ago and is not in
 const LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,38}[A-Za-z0-9._-])?$/;
 const LABEL_RULE = "1 to 40 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit.";
 const TERMS = "Using several accounts may be against Qwen's terms, and Qwen could restrict or close any of them, the default one included. "
-  + "qwen-proxy cannot tell you whether it is allowed for you.";
+  + "Neura cannot tell you whether it is allowed for you.";
 
 const KINDS = ["browser", "code"];
 const ORDER_TITLE = { browser: "Web chats, in order of use", code: "Qwen Code, in order of use" };
@@ -118,10 +118,10 @@ function addSteps() {
     const code = quoted(`${label.slice(0, 35)}-code`);
     fill(steps,
       el("p", { text: "Opens a new Chrome window. Sign in there to the other Qwen account:" }),
-      command(`qwen-proxy accounts add browser ${quoted(label)}`),
+      command(`neura accounts add browser ${quoted(label)}`),
       el("p", { text: "Only if you also want Qwen Code on that account:" }),
-      command(`qwen-proxy accounts add code ${code} --link ${quoted(label)}`),
-      command(`qwen-proxy accounts login ${code}`));
+      command(`neura accounts add code ${code} --link ${quoted(label)}`),
+      command(`neura accounts login ${code}`));
   }
   name.addEventListener("input", update);
   update();
@@ -199,11 +199,11 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     if (words === "needs sign-in") {
       return ask(kind === "code" ? "It is not logged in to Qwen Code." : "It is used again once you are signed in to Qwen in its Chrome.", start("Sign in", { primary: true }));
     }
-    if (words === "not logged in") return ask("Only needed to use Qwen Code through qwen-proxy.", start("Log in to Qwen Code"));
+    if (words === "not logged in") return ask("Only needed to use Qwen Code through Neura.", start("Log in to Qwen Code"));
     if (words === "sign-in not confirmed") return ask("You can also check it now.", start("Open its Chrome and check"));
     if (words === "Chrome not running") return ask("It opens by itself when a request needs it.", start("Open Chrome"));
     if (account.signin?.state === "confirmed") {
-      return [el("p", { class: "signin-ok" }, icon("check", { size: 16 }), kind === "code" ? "Logged in to Qwen Code." : "Signed in. Leave its Chrome window open: qwen-proxy works through it."),
+      return [el("p", { class: "signin-ok" }, icon("check", { size: 16 }), kind === "code" ? "Logged in to Qwen Code." : "Signed in. Leave its Chrome window open: Neura works through it."),
         account.signin.message ? el("p", { text: account.signin.message }) : null];
     }
     return null;
@@ -227,19 +227,19 @@ export function createAccounts(panel, { openSettings = null } = {}) {
 
   function todo(kind, account) {
     const [words] = accountState(account);
-    if (untrusted()) return words === "needs sign-in" ? [el("p", { text: "Sign in from the computer where qwen-proxy runs." })] : null;
+    if (untrusted()) return words === "needs sign-in" ? [el("p", { text: "Sign in from the computer where Neura runs." })] : null;
     if (byButton()) {
       const parts = [signinPart(kind, account), kind === "browser" && !isWaiting(account) ? joinPart(account) : null].filter(Boolean);
       return parts.length ? parts : null;
     }
     if (words === "needs sign-in") {
       return [el("p", { text: "Sign in from a terminal:" }),
-        command(account.default ? "qwen-proxy warmup" : `qwen-proxy accounts login ${account.id}`)];
+        command(account.default ? "neura warmup" : `neura accounts login ${account.id}`)];
     }
-    if (words === "not logged in") return [el("p", { text: "Only needed to use Qwen Code through qwen-proxy:" }), command("qwen-proxy code login")];
+    if (words === "not logged in") return [el("p", { text: "Only needed to use Qwen Code through Neura:" }), command("neura code login")];
     if (words === "Chrome not running") {
       return [el("p", { text: "To open it from a terminal:" }),
-        command(account.default ? "qwen-proxy warmup" : `qwen-proxy accounts login ${account.id}`)];
+        command(account.default ? "neura warmup" : `neura accounts login ${account.id}`)];
     }
     return null;
   }
@@ -379,15 +379,15 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       return [el("div", { class: "state state-error", role: "alert" },
         el("div", { class: "state-title" }, icon("alert", { size: 16 }), " accounts.json cannot be used"),
         el("div", { class: "state-text", text: data.error }),
-        el("div", { class: "state-text", text: "Fix the file, or delete it and restart qwen-proxy to go on without added accounts. Nothing can be changed here until then." })),
+        el("div", { class: "state-text", text: "Fix the file, or delete it and restart Neura to go on without added accounts. Nothing can be changed here until then." })),
       columns()];
     }
     const moves = rowsOf(data.moves);
     add.hidden = alone();
-    const terminal = byButton() ? el("p", { class: "muted small section" }, "If you prefer a terminal, ", el("code", { text: "qwen-proxy accounts --help" }), " lists the same as commands.") : null;
+    const terminal = byButton() ? el("p", { class: "muted small section" }, "If you prefer a terminal, ", el("code", { text: "neura accounts --help" }), " lists the same as commands.") : null;
     const recent = moves.length || !alone() ? el("section", { class: "section", "aria-labelledby": "account-moves" },
       el("h3", { id: "account-moves", text: "Recent moves" }),
-      moves.length ? el("ul", { class: "move-list card" }, moves.map(moveItem)) : el("p", { class: "muted small", text: "None since qwen-proxy started." })) : null;
+      moves.length ? el("ul", { class: "move-list card" }, moves.map(moveItem)) : el("p", { class: "muted small", text: "None since Neura started." })) : null;
     if (alone()) return [columns(), solo(), recent, terminal];
     return [rotationLine(), columns(),
       el("section", { class: "section", "aria-labelledby": "account-groups" },
@@ -495,7 +495,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       if (old()) return;
       if (data) setText(updated, `Not updated: ${error.message}`);
       else if (error.status === 404) {
-        state.empty("Accounts are not available yet", "The running qwen-proxy is older than this page. Restart it to finish the update.");
+        state.empty("Accounts are not available yet", "The running version of Neura is older than this page. Restart it to finish the update.");
       } else state.error(error.message, () => load());
     } finally {
       refresh.disabled = false;
@@ -577,7 +577,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
   function setMoving(on) {
     direct("rotate", "rotate", async () => {
       const saved = await post("/settings", { key: ROTATE, value: on ? "true" : "false" });
-      if (saved.applied === false) throw new Error(saved.note ?? "the running qwen-proxy did not take it.");
+      if (saved.applied === false) throw new Error(saved.note ?? "Neura did not apply it.");
       return get("/accounts");
     }, on ? "A turn now moves at a limit." : "Nothing moves at a limit any more.");
   }
@@ -739,7 +739,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       fName.node,
       several ? field("Stands in for the accounts of", pick, "The projects of that group may then use this account too, after the ones that are in it.").node
         : option(takesOver, `Let it take over when ${others(home)} meets a limit`, "Work goes on with this account until the other one is free again."),
-      option(wants, "Also use Qwen Code with it", "Only if you use Qwen Code through qwen-proxy. It asks for one more approval after the sign-in."),
+      option(wants, "Also use Qwen Code with it", "Only if you use Qwen Code through Neura. It asks for one more approval after the sign-in."),
       el("p", { class: "callout", role: "note", text: TERMS }), error.node);
     const filled = () => JSON.stringify([name.value, takesOver.checked, pick.value, wants.checked]);
     const offered = filled();
@@ -831,7 +831,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       return {
         body: el("div", { class: "account-steps" },
           el("p", { text: "Whether it is signed in shows here after its first request. This opens its Chrome, where you can look or sign in:" }),
-          command(`qwen-proxy accounts login ${account.id}`)),
+          command(`neura accounts login ${account.id}`)),
         actions: [close],
         focus: close,
       };
@@ -852,7 +852,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       // `deletable` false: the person chose that folder or file, and it is never deleted for them.
       const choices = (kind === "code" ? [["delete_credentials", "Its Qwen Code login", account.deletable !== false]]
         : [["delete_profile", "Its Chrome profile, which is signed in to Qwen", account.deletable !== false],
-          ["forget_chats", `qwen-proxy's list of its ${account.chats > 0 ? plural(account.chats, "chat") : "chats"}`, account.chats !== 0]]).filter(([, , offered]) => offered);
+          ["forget_chats", `Neura's list of its ${account.chats > 0 ? plural(account.chats, "chat") : "chats"}`, account.chats !== 0]]).filter(([, , offered]) => offered);
       const boxes = choices.map(([key]) => [key, el("input", { type: "checkbox", checked: true })]);
       const code = kind === "browser" ? twinOf(account) : null;
       const group = groups().find((item) => item.name === account.group);
@@ -890,7 +890,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       onEnter(input, submit);
       return {
         body: el("div", { class: "account-remove" },
-          el("p", { text: `qwen-proxy ${does.length > 1 ? `${does.slice(0, -1).join(", ")} and ${does.at(-1)}` : does[0]}. At Qwen nothing is deleted: the login, its chats and its projects stay on chat.qwen.ai.` }),
+          el("p", { text: `Neura ${does.length > 1 ? `${does.slice(0, -1).join(", ")} and ${does.at(-1)}` : does[0]}. At Qwen nothing is deleted: the login, its chats and its projects stay on chat.qwen.ai.` }),
           group && listOf(group[kind]).length === 2 ? el("p", { text: `Group ${group.name} then has one ${kind === "code" ? "Qwen Code" : "browser"} account left, so nothing takes over at its limits.` }) : null,
           boxes.length || code ? el("div", { class: "field", role: "group", "aria-label": "Also delete on the computer" }, el("span", { class: "field-label", text: "Also delete on the computer" }),
             boxes.map(([, box], index) => el("label", { class: "check account-check" }, box, choices[index][1])),
@@ -907,7 +907,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     const name = account.label ?? account.id;
     openDialog(`Remove ${name}`, (dlg) => {
       const close = el("button", { class: "btn btn-primary", type: "button", text: "Close", onclick: () => dlg.close() });
-      const base = `qwen-proxy accounts remove ${account.id}`;
+      const base = `neura accounts remove ${account.id}`;
       return {
         body: el("div", { class: "account-steps" },
           el("p", { text: "Removing is done from a terminal. It forgets the account and takes it out of its group; its chats stay at Qwen." }),

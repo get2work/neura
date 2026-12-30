@@ -1,4 +1,4 @@
-// The Usage dialog's estimate of the web chats' usage: qwen-proxy's own count against the limits it met before, so always
+// The Usage dialog's estimate of the web chats' usage: Neura's own count against the limits it met before, so always
 // a range. Qwen reports a percentage only for the weekly Agent limit (usage.js).
 
 import { get } from "./api.js";
@@ -80,7 +80,7 @@ export function createEstimate() {
   const body = el("div", { "aria-live": "polite" });
   const node = el("section", { class: "estimates", "aria-label": "Chat usage, estimated", hidden: true },
     el("div", { class: "subhead", text: "Chat usage, estimated" }),
-    el("p", { class: "inline-note", text: "Counted by qwen-proxy from what it sent. Qwen does not say how much of the chat limit is left; chats you have in the browser are not counted." }),
+    el("p", { class: "inline-note", text: "Counted by Neura from what it sent. Qwen does not say how much of the chat limit is left; chats you have in the browser are not counted." }),
     body);
 
   let reads = 0;
