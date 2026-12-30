@@ -1396,7 +1396,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         ending.process_ends(END_SECONDS)
 
     title = product()
-    description = "All your AI. One place. AI Inference & Model Management." if title == "Neura" else ""
+    description = "Centralized Intelligence Network" if title == "Neura" else ""
     app = FastAPI(title=title, description=description, lifespan=lifespan)
     app.state.backend = None
     install_handlers(app)

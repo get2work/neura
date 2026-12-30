@@ -2,7 +2,7 @@
 
 Paths under `~/.neura` assume a new installation. See [Migration](MIGRATION.md) for existing data and custom paths.
 
-Check server status, copy connection links and control the proxy without keeping a terminal open. For Qwen web, [sign in first](../README.md#first-run). [Local models](../README.md#local-models) need no Qwen login. If you already have the window, try [updating without a terminal](#subsequent-updates). On Windows, these controls require a version with **Show Window** in the notification area menu.
+Check server status, copy connection links and control the proxy without keeping a terminal open. For Qwen web, [sign in first](GUIDE.md#first-run). [Local models](GUIDE.md#local-models) need no Qwen login. If you already have the window, try [updating without a terminal](#subsequent-updates). On Windows, these controls require a version with **Show Window** in the notification area menu.
 
 ## Update an existing installation once
 
@@ -26,7 +26,7 @@ For the first switch from the legacy installation, follow [Migration](MIGRATION.
 - **Restart from the dashboard.** **Restart now** is in the bar above every tab while saved settings wait for a restart, and always on **Overview** beside **Health**. It asks the app for the same **Restart**, also from another device over WireGuard. Replies still running get 2 seconds, then they are cut off. A sign-in in progress ends, and every Chrome that Neura started closes; the dashboard asks first.
   - If the dashboard doesn't come back within two minutes, look at the app's icon: it says why, and **Start** tries again.
   - After an update installed from a terminal, quit the app and open it again once. Until then the dashboard can't restart the server.
-- **WireGuard may be connected later.** If this computer doesn't have the saved [WireGuard address](../README.md#wireguard) yet, the server starts anyway, for this computer. It answers on the WireGuard address a few seconds after you connect the tunnel. The dashboard says that it is waiting.
+- **WireGuard may be connected later.** If this computer doesn't have the saved [WireGuard address](GUIDE.md#wireguard) yet, the server starts anyway, for this computer. It answers on the WireGuard address a few seconds after you connect the tunnel. The dashboard says that it is waiting.
 - **If the server doesn't start with new settings,** the app puts back the ones that can be the cause and starts it again. The window or menu says so, and the dashboard lists what was put back and why. This applies to **Restart** and **Start**, from the app or the dashboard, and also to settings you edited in `config.env` yourself.
   - Only settings that differ from the last start that worked go back, and nothing you change while the app is trying. A busy port undoes only the port. After a failure that names no setting, the new ones that are only read at a start go back; a restart from the dashboard puts back everything that was waiting for it.
   - If the server doesn't start with the old settings either, they were not the cause. Then `config.env` holds your new ones again, and the app shows the error itself. Only a setting that is certainly wrong, such as a port that another program uses, stays put back.
@@ -57,7 +57,7 @@ While the proxy is running, you can **Copy** any URL in **Connections**. Only th
 
 The other URLs are copy-only. Use **API base** (`/v1`) as the base URL in your OpenAI client. **Chat** (`/v1/chat/completions`) is the full endpoint, not the base URL. **MCP** (`/mcp`) appears when the app detects the Streamable HTTP endpoint.
 
-If the app started the proxy with a [WireGuard listener](../README.md#wireguard), switch between **Local** and **WireGuard** for the same Open and Copy options. Use local URLs on the computer running the proxy and WireGuard URLs only on trusted peers.
+If the app started the proxy with a [WireGuard listener](GUIDE.md#wireguard), switch between **Local** and **WireGuard** for the same Open and Copy options. Use local URLs on the computer running the proxy and WireGuard URLs only on trusted peers.
 
 ## Subsequent updates
 
@@ -85,6 +85,6 @@ These dashboard controls work only for the app's own server, from the same compu
 
 **Last app error** on **Logs** is a time and a short description of the latest unexpected server error the app recorded, not a live health check. It can be old or missing. The dashboard doesn't show the private log, paths, traceback or exception text. When the server is down, check the app window for the current startup problem.
 
-The app reads your [saved settings](../README.md#configuration) (`~/.neura/config.env` by default). Change them on the dashboard's **Settings** tab, or with `neura config set KEY VALUE` and a restart, rather than relying on shell variables or one-off flags.
+The app reads your [saved settings](GUIDE.md#configuration) (`~/.neura/config.env` by default). Change them on the dashboard's **Settings** tab, or with `neura config set KEY VALUE` and a restart, rather than relying on shell variables or one-off flags.
 
 The app can start before the WireGuard tunnel is ready at login: the server runs at once and uses the tunnel when it is up.

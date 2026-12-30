@@ -1,6 +1,6 @@
-> **Neura · Historical specification.** The original names, paths and commands below describe the qwen-proxy rewrite. For current defaults see [Configuration](../README.md#configuration) and [Migration](MIGRATION.md).
+> **Neura · Historical specification.** The original names, paths and commands below describe the qwen-proxy rewrite. For current defaults see [Configuration](GUIDE.md#configuration) and [Migration](MIGRATION.md).
 >
-> This is the behaviour spec the qwen-proxy implementation was built from (2026-12-17); where it and the code differ, the code and the README are current.
+> This is the behaviour spec the qwen-proxy implementation was built from (2026-12-17); where it and the code differ, the code and the [user guide](GUIDE.md) are current.
 
 # qwen-proxy: specification for a from-scratch, headless rewrite of qwen-portal
 
@@ -245,7 +245,7 @@ See [local requests](PROVIDERS.md#local-requests). The Qwen-specific options bel
 
 `/mcp` (§10) serves Streamable HTTP on the actual `serve` port (default `http://127.0.0.1:8090/mcp`). It requires the optional `[mcp]` extra and a loopback bind, works independently of `/ui` and accepts only local clients by default.
 
-**Optional [WireGuard listener](../README.md#wireguard).** Substitute the proxy machine's actual WireGuard address and the prefix for your trusted subnet. In this example, `10.77.0.5/24` keeps `127.0.0.1` and binds the private interface address `10.77.0.5` on the same actual port. The prefix permits source addresses in `10.77.0.0/24` on the second listener. Peers get `/v1`, `/mcp` with the SDK and `/ui` when enabled, including dashboard administration. The [dashboard's same-origin and token checks](DASHBOARD.md#tokens-and-origins) still apply.
+**Optional [WireGuard listener](GUIDE.md#wireguard).** Substitute the proxy machine's actual WireGuard address and the prefix for your trusted subnet. In this example, `10.77.0.5/24` keeps `127.0.0.1` and binds the private interface address `10.77.0.5` on the same actual port. The prefix permits source addresses in `10.77.0.0/24` on the second listener. Peers get `/v1`, `/mcp` with the SDK and `/ui` when enabled, including dashboard administration. The [dashboard's same-origin and token checks](DASHBOARD.md#tokens-and-origins) still apply.
 
 As built (`tunnel.py`): a private address that this computer does not have at the start is no failure. `serve` runs on loopback at once; `TUNNEL` tries the address every 3 s from uvicorn's main loop on, and adds a listener on exactly that address and port to the running server. A listener that is open stays open when the tunnel goes down (the system accepts there again once the address is back); one that the system closed is opened anew. `GET /ui/api/status` and the log say which it is. While the address is missing, `RequestGuard` keeps the tunnel's `Host` reserved as ever.
 
@@ -486,7 +486,7 @@ What it does for a user is in [ACCOUNTS.md](ACCOUNTS.md). The rules it must keep
 | QWEN_PROXY_REASONING (as built) | bool | 1; `off` drops reasoning from /v1/chat/completions responses |
 | QWEN_REUSE_MAX_CHARS | int | 1500000; 0 or more |
 | QWEN_PROXY_ROLLOVER (as built) | str, soft | summary; summary or full |
-| QWEN_PROXY_ROTATE, _ROTATE_ON, _ROTATE_CAPTCHA, _ROTATE_ORDER, _ROTATE_RETURN, _ROTATE_RESERVE (as built) | soft | on (`1`; a bad value is `0`) for the first, the others in the README's *Accounts* table (§4.1) |
+| QWEN_PROXY_ROTATE, _ROTATE_ON, _ROTATE_CAPTCHA, _ROTATE_ORDER, _ROTATE_RETURN, _ROTATE_RESERVE (as built) | soft | on (`1`; a bad value is `0`) for the first, the others in the [user guide](GUIDE.md#all-settings) under *Accounts* (§4.1) |
 | QWEN_PROXY_HANDOFF (as built) | str, soft | auto; auto, summarize or off (§4) |
 | QWEN_CODE_MODE (as built) | str, soft | off; `off`, `explicit`, `prefer` or `fallback`: the Qwen Code route (`code/router.py`), decided in `app._code_turn` before the web login and project lookup. A streamed Qwen Code turn commits to SSE at the gateway's first event (a failure before it still goes to the web route as a plain turn), then relays reasoning live with `: keep-alive` every `HEARTBEAT_SECONDS` of silence, as on the web route. An empty reply (no content, no tool call) is asked again once, except after `finish_reason: length`; after that an automatic turn runs on the web route inside the same response (one `[DONE]`, one role chunk, the gateway's `id`/`model`) |
 | QWEN_CODE_RESERVE (as built) | int, soft | 20; % of the weekly Agent limit kept for the user (0-100) |
@@ -495,7 +495,7 @@ What it does for a user is in [ACCOUNTS.md](ACCOUNTS.md). The rules it must keep
 | QWEN_CODE_DEDUPE (as built) | bool, soft | 0; `on` sends a `tool` message whose text (a string, or a list of plain text parts) is identical to an earlier tool result's in the same request and at least `DEDUPE_MIN` (2000) characters long as `[Same output as the earlier result of tool call ID (NAME), N characters, unchanged.]`, naming the first copy, only when the messages before it name that copy unambiguously (`_pointer`): its `tool_call_id` is on no other message before the repeat, exactly one assistant tool call before the first copy has that id (NAME is that call's), and ID and NAME are 1-120 characters of `[A-Za-z0-9_.:-]`; otherwise the repeat goes up whole (counted in `duplicate_chars`, not `deduped_chars`). `code/backend.py dedupe_tool_results`, run once per turn in `CodeRoute._dedupe` before the cache markers; the retry after an empty reply sends the same body. Only later copies change, and only from the messages before them, so every turn extends the last turn's messages exactly. `off` sends everything as before; both count `/health.code` `history_chars`, `duplicate_chars`, `deduped_chars` and the request record's `history`, for turns the gateway answered and that did not then go to the web route. A scan that fails (a bug) sends the turn as it came, uncounted, with one WARNING per process naming the exception type |
 | QWEN_CODE_USER_AGENT (as built) | str | empty = `qwen-proxy/<version> (QwenCode-compatible; <platform>; <arch>)` |
 | QWEN_PROXY_CAPTCHA_SOUND / _FOCUS | bool | 1 |
-| QWEN_PROXY_NTFY_URL | secret | empty (disabled); full HTTPS topic URL for [ntfy alerts](../README.md#mobile-alerts-with-ntfy) when manual web verification is pending |
+| QWEN_PROXY_NTFY_URL | secret | empty (disabled); full HTTPS topic URL for [ntfy alerts](GUIDE.md#mobile-alerts-with-ntfy) when manual web verification is pending |
 | QWEN_PROXY_NTFY_DEVICE | str | empty (unchanged titles); optional label for captcha, login and test alerts, up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores |
 | QWEN_PROXY_SHARE_VERIFICATION | bool | 0; share whether a captcha needs a person with every hub paired in the app, independently of ntfy |
 | QWEN_PROXY_NTFY_TARGET | str | `verify` (link to `/ui#verify`, or `/ui#verify/<account id>` for an added account, only with WireGuard, UI enabled and known port), `jump` (Jump Desktop web) or `none` (text only) |
@@ -520,7 +520,7 @@ What it does for a user is in [ACCOUNTS.md](ACCOUNTS.md). The rules it must keep
 | QWEN_BROWSER_PROFILE | path | `~/.qwen/browser-profile`; relative paths use `config_dir()` (§2.7) |
 
 - **Local inference**: separate `local_inference.json` in the configuration directory. Missing or invalid settings leave the route off. Trusted [dashboard changes](DASHBOARD.md#local-inference-api) apply without a proxy restart. Managed setup requires a confirmed action or previously authorized autostart. Optional [private devices](LOCAL.md#private-devices) combine direct loopback dashboard pairings with the manual administrator roster and environment. Pairing grants status by default; the host separately authorizes inference, automatic placement (requires inference) and management. Pairing does not expose the dashboard or public API on the dedicated TLS listener. `ready` requires a live worker that passed the local inference smoke test. Automatic runtime updates are a separate opt-in, checked on worker start at most weekly.
-- **Local assistance** (§5): a change on the dashboard, by this computer or a trusted WireGuard peer, is used at once (`MLX.follow`); one with `config set` at the next start. `QWEN_PROXY_MLX_MODE=managed` authorizes qwen-proxy to install MLX-VLM in a private virtual environment and download and load the selected weights, at once and at each start, without modifying the existing install; the dashboard asks first. `external` leaves installation, startup and updates to the operator. An explicit URL overrides `QWEN_PROXY_MLX_PORT` and selects the standard OpenAI Chat Completions request body without MLX's `enable_thinking` field. No endpoint credentials are sent. See [setup](../README.md#local-assistance).
+- **Local assistance** (§5): a change on the dashboard, by this computer or a trusted WireGuard peer, is used at once (`MLX.follow`); one with `config set` at the next start. `QWEN_PROXY_MLX_MODE=managed` authorizes qwen-proxy to install MLX-VLM in a private virtual environment and download and load the selected weights, at once and at each start, without modifying the existing install; the dashboard asks first. `external` leaves installation, startup and updates to the operator. An explicit URL overrides `QWEN_PROXY_MLX_PORT` and selects the standard OpenAI Chat Completions request body without MLX's `enable_thinking` field. No endpoint credentials are sent. See [setup](GUIDE.md#local-assistance).
 - **Validation**:
   - Keys are uppercased and must match `[A-Z_][A-Z0-9_]*`. Values are one line.
   - Unknown keys are refused without `--force`.
@@ -779,7 +779,7 @@ The integration pass (one agent, after all lanes): wire C↔A/B/D, F↔C/E, run 
 | `QWEN_PORTAL_*` (CONFIG, DUMP_SSE, CAPTCHA_SOUND, CAPTCHA_FOCUS, MCP_CONFIG, URL, MCP_MODEL, MCP_TIMEOUT, MCP_LOG_LEVEL) | `QWEN_PROXY_*`, same suffix |
 | `QWEN_*` (API_KEY, TOKEN, PORT, HOST, BROWSER*, PROJECT*, REUSE_*, CHROME, BROWSER_PROFILE) | unchanged |
 | `qwen-portal --headless` | `qwen-proxy` |
-| `qwen-portal-mcp` | [Streamable HTTP at `/mcp`](../README.md#use-qwen-from-other-agents) |
+| `qwen-portal-mcp` | [Streamable HTTP at `/mcp`](GUIDE.md#use-qwen-from-other-agents) |
 | `qwen-portal-warmup` | `qwen-proxy warmup` |
 | Default Chrome profile `~/.qwen/browser-profile` | unchanged; see §2.7 for relative paths |
 

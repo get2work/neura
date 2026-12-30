@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="320" viewBox="0 0 1120 320" role="img" aria-labelledby="title desc" font-family="'Segoe UI', -apple-system, Arial, system-ui, sans-serif" font-size="24" font-weight="550" fill="#F4F4F8">
+<title id="title">Choose where Neura sends a chat request</title>
+<desc id="desc">An OpenAI-compatible client sends a request to Neura. The user chooses this computer, a paired private device, or Qwen. In this example the paired device is selected. Local requests do not fall back to Qwen.</desc>
+<defs>
+<linearGradient id="current" gradientUnits="userSpaceOnUse" x1="21" y1="32" x2="112" y2="86">
+  <stop offset="0" stop-color="#996CFF"/>
+  <stop offset="0.21" stop-color="#8B5CF6"/>
+  <stop offset="0.66" stop-color="#6366F1"/>
+  <stop offset="1" stop-color="#638EFF"/>
+</linearGradient>
+<linearGradient id="left" gradientUnits="userSpaceOnUse" x1="31" y1="41" x2="18" y2="115">
+  <stop offset="0" stop-color="#42289C"/>
+  <stop offset="0.56" stop-color="#754EF2"/>
+  <stop offset="1" stop-color="#8B5CF6"/>
+</linearGradient>
+<linearGradient id="right" gradientUnits="userSpaceOnUse" x1="96" y1="89" x2="108" y2="12">
+  <stop offset="0" stop-color="#3735A3"/>
+  <stop offset="0.55" stop-color="#4F8FF8"/>
+  <stop offset="1" stop-color="#22D3EE"/>
+</linearGradient>
+  <radialGradient id="field">
+    <stop stop-color="#33256C"/>
+    <stop offset=".64" stop-color="#171337"/>
+    <stop offset="1" stop-color="#09090F"/>
+  </radialGradient>
+  <linearGradient id="ring" x2="1" y2=".3">
+    <stop stop-color="#9566FF"/>
+    <stop offset=".56" stop-color="#5345AE"/>
+    <stop offset="1" stop-color="#22D3EE"/>
+  </linearGradient>
+  <linearGradient id="signal" gradientUnits="userSpaceOnUse" x1="220" x2="315">
+    <stop stop-color="#734CEE"/>
+    <stop offset="1" stop-color="#D1B3FF"/>
+  </linearGradient>
+  <linearGradient id="highlight">
+    <stop stop-color="#22D3EE" stop-opacity=".14"/>
+    <stop offset="1" stop-color="#22D3EE" stop-opacity=".03"/>
+  </linearGradient>
+</defs>
+<rect width="1120" height="320" rx="19" fill="#09090F"/>
+<rect x="97" y="1" width="716" height="318" fill="url(#field)"/>
+<g stroke-linejoin="round" stroke-linecap="round" fill="none">
+  <g stroke="#C1A2FF" stroke-width="3.5" transform="translate(94 108)">
+    <rect width="94" height="72" rx="10" fill="#1A1434"/>
+    <path d="M0 19H94M14 10h.5M23 10h.5M32 10h.5"/>
+    <path d="M17 34l11 11-11 11m20-1h11" stroke="#F0E9FF"/>
+    <path d="M67 44H102Q111 44 111 53V72Q111 81 102 81H94V92L79 81H67Q58 81 58 72V53Q58 44 67 44Z" fill="#301C60"/>
+    <path d="M72 58H96M72 67H87" stroke="#F0E9FF"/>
+  </g>
+  <g stroke="url(#signal)" stroke-width="1.1">
+    <path d="M220 163C252 163 275 163 315 163"/>
+    <path d="M220 163C252 157 275 169 315 163"/>
+    <path d="M220 163C252 151 275 175 315 163"/>
+    <path d="M220 163C252 145 275 181 315 163"/>
+    <path d="M220 163C252 139 275 187 315 163"/>
+    <path d="M220 163C252 133 275 193 315 163"/>
+    <path d="M220 163C252 127 275 199 315 163"/>
+    <path d="M220 163C252 121 275 205 315 163"/>
+    <path d="M220 163C252 115 275 211 315 163"/>
+    <path d="M220 163C252 109 275 217 315 163"/>
+    <path d="M220 163C252 103 275 223 315 163"/>
+    <path d="M220 163C252 97 275 229 315 163"/>
+    <path d="M220 163C252 91 275 235 315 163"/>
+  </g>
+  <path d="M311 163H336M326 153L336 163L326 173" stroke="#D1B3FF" stroke-width="3.5"/>
+  <circle cx="455" cy="163" r="106" fill="#101021" stroke="url(#ring)" stroke-width="2.4"/>
+  <circle cx="455" cy="163" r="120" stroke="#A99DFF" opacity=".48" stroke-width="2" stroke-dasharray="1 10.09"/>
+  <path d="M360 89A120 120 0 0 1 416 49M550 237A120 120 0 0 1 494 277" stroke="#A99DFF" stroke-width="3"/>
+  <path d="M615 163C655 163 625 81 683 81H703M615 163C655 163 625 245 683 245H703" stroke="#696D9D" stroke-width="2.5" stroke-dasharray="6 8"/>
+  <path d="M699 73L707 81L699 89M699 237L707 245L699 253" stroke="#A9ABCE" stroke-width="3"/>
+  <path d="M561 163H707M697 153L707 163L697 173" stroke="#22D3EE" stroke-width="3.5"/>
+  <circle cx="615" cy="163" r="7" fill="#09090F" stroke="#22D3EE" stroke-width="3"/>
+  <g stroke="#BBBFE6" stroke-width="3">
+    <rect x="743" y="64" width="46" height="31" rx="4" fill="#15152A"/>
+    <path d="M736 95H796L792 100H740ZM761 95H771"/>
+    <path d="M755 78L751 82L755 86M777 78L781 82L777 86M769 74L763 89" stroke-width="2.5"/>
+    <path d="M751 261a13 13 0 0 1-2-26a18 18 0 0 1 35 4a11 11 0 0 1-1 22Z" fill="#15152A"/>
+    <path d="M756 248H756.5M766 248H766.5M776 248H776.5" stroke-width="4"/>
+  </g>
+  <g stroke="#46E2F5">
+    <rect x="724" y="128" width="371" height="70" rx="14" fill="url(#highlight)" stroke-opacity=".55" stroke-width="1.5"/>
+    <g stroke-width="3">
+      <rect x="741" y="144" width="46" height="32" rx="4"/>
+      <path d="M764 176V183M754 183H774"/>
+      <path d="M772 162V158a7 7 0 0 1 14 0V162" stroke="#0A1521" stroke-width="8"/>
+      <path d="M772 162V158a7 7 0 0 1 14 0V162"/>
+      <rect x="768" y="162" width="22" height="18" rx="4" fill="#0A1521"/>
+      <path d="M779 170V173"/>
+    </g>
+    <circle cx="1066" cy="163" r="12" fill="#46E2F5"/>
+    <path d="M1060 163l4 4 8-9" stroke="#061922" stroke-width="2.8"/>
+  </g>
+</g>
+<g transform="translate(391.52 98) scale(.345)">
+<g transform="translate(56 -4) scale(2)">
+<path fill="url(#left)" d="M8 118V60L16 25H38V87C38 105 25 118 8 118Z"/>
+<path fill="url(#right)" d="M120 10V68L112 103H90V41C90 23 103 10 120 10Z"/>
+<path fill="url(#current)" d="M8 76V44C8 24 19 10 36 10C53 10 61 25 73 49L90 83C94 91 98 94 103 94C114 94 120 75 120 52V84C120 104 109 118 92 118C75 118 67 103 55 79L38 45C34 37 30 34 25 34C14 34 8 53 8 76Z"/>
+</g>
+<g transform="translate(4 270) scale(1)">
+<g fill="#F4F4F8" fill-rule="evenodd">
+  <path d="M0 88V9C0 3 4 0 10 0H16L59 61V0H76V79C76 85 72 88 66 88H60L17 27V88Z"/>
+  <path d="M155 60H105C106.7 70 114 76 124 76C132 76 137 73 141 68L153 75C147 84 137 90 123 90C102.2 90 88 75.6 88 55C88 35 102.6 20 122 20C142 20 155 34 155 55ZM105 49H139C138 40 131 34 122 34C113 34 107 40 105 49Z"/>
+  <path d="M166 22H182V58C182 69.5 187.2 75 197 75C206.8 75 212 69.5 212 58V22H228V59C228 78 216 90 197 90C178 90 166 78 166 59Z"/>
+  <path d="M243 88V22H258.5V33C263 24 270 20 283 21V37H280C266 37 259 44 259 59V88Z"/>
+  <path transform="translate(3)" d="M342 22H358V88H342V80C337 86.5 329 90 319 90C301 90 287 75 287 55C287 35 301 20 319 20C329 20 337 23.5 342 30ZM303 55C303 66.5 311.3 75 322.5 75C333.7 75 342 66.5 342 55C342 43.5 333.7 35 322.5 35C311.3 35 303 43.5 303 55Z"/>
+</g>
+</g>
+</g>
+<g text-anchor="middle">
+  <text x="148" y="235">OpenAI-compatible</text>
+  <text x="148" y="264">client</text>
+</g>
+<text x="736" y="35" font-size="19" fill="#B8B8D0">Choose a destination</text>
+<path d="M974 29H1083" stroke="#393956" stroke-width="1.5"/>
+<text x="813" y="89">This computer</text>
+<text x="813" y="171" font-size="21" font-weight="600" letter-spacing="-.35" fill="#82EEFD">Paired private device</text>
+<text x="813" y="253">Qwen</text>
+</svg>

@@ -1,18 +1,18 @@
 # Neura API: Qwen and local routes
 
-For Qwen follow the [quick start](../README.md#quick-start) to sign in. For [local inference](#local-inference) no Qwen login is needed. Only allow trusted clients and [WireGuard peers](../README.md#wireguard). Prompts, history, tool descriptions and results can reach Qwen. Agent and project IDs are not credentials.
+For Qwen follow the [quick start](GUIDE.md#quick-start) to sign in. For [local inference](#local-inference) no Qwen login is needed. Only allow trusted clients and [WireGuard peers](GUIDE.md#wireguard). Prompts, history, tool descriptions and results can reach Qwen. Agent and project IDs are not credentials.
 
 ## Choose a route
 
-Use `GET /v1/models` to list available models. `qwen4-max` and its explicit alias `qwen/qwen4-max` request the same model. See [model suffixes](../README.md#models) for variants and [Qwen Projects](../README.md#qwen-projects) for `@project` names.
+Use `GET /v1/models` to list available models. `qwen4-max` and its explicit alias `qwen/qwen4-max` request the same model. See [model suffixes](GUIDE.md#models) for variants and [Qwen Projects](GUIDE.md#qwen-projects) for `@project` names.
 
-Use `code/` to request the [Qwen Code route](../README.md#qwen-code-route) explicitly. For bare IDs the configured Code policy can also route eligible turns to Code.
+Use `code/` to request the [Qwen Code route](GUIDE.md#qwen-code-route) explicitly. For bare IDs the configured Code policy can also route eligible turns to Code.
 
 ## Local inference
 
-Open **Local models** (`/ui#local`) on the [running proxy](../README.md#local-models). Choose one target. **Providers** controls Qwen concurrency; **Local assistance** in Settings helps repair and review web answers. Neither enables local chat.
+Open **Local models** (`/ui#local`) on the [running proxy](GUIDE.md#local-models). Choose one target. **Providers** controls Qwen concurrency; **Local assistance** in Settings helps repair and review web answers. Neither enables local chat.
 
-Run **one Neura instance per inference host**. To use a managed model on a second computer, [pair the apps](LOCAL.md#pair-in-the-app) and choose its **Remote** model in **Chat → Local**. For independent hosts, point the client at the desired proxy. To open the full remote dashboard, use a [trusted WireGuard peer](../README.md#wireguard) or forward the proxy's loopback port over SSH. For example, with port 8090 free locally, run `ssh -N -L 127.0.0.1:8090:127.0.0.1:8090 user@host` and open `http://127.0.0.1:8090/ui#local` while connected. Substitute your SSH destination and the printed port. Forward the proxy, not the engine. Hardware readings and setup actions belong to that host. Give access only to people you trust to install software there.
+Run **one Neura instance per inference host**. To use a managed model on a second computer, [pair the apps](LOCAL.md#pair-in-the-app) and choose its **Remote** model in **Chat → Local**. For independent hosts, point the client at the desired proxy. To open the full remote dashboard, use a [trusted WireGuard peer](GUIDE.md#wireguard) or forward the proxy's loopback port over SSH. For example, with port 8090 free locally, run `ssh -N -L 127.0.0.1:8090:127.0.0.1:8090 user@host` and open `http://127.0.0.1:8090/ui#local` while connected. Substitute your SSH destination and the printed port. Forward the proxy, not the engine. Hardware readings and setup actions belong to that host. Give access only to people you trust to install software there.
 
 For a shared dashboard, see [private device setup and routing headers](LOCAL.md#private-devices). The usual local catalog describes this proxy, not all peers.
 
@@ -102,7 +102,7 @@ Read through `[DONE]`; an error can follow HTTP 200. Keep your transcript and se
 
 Under **Advanced tuning**, **Allow tool calls** defaults on. For native [function tools](#function-tools-and-mcp), wait for a complete validated batch before acting. **Allow structured JSON output** defaults off. Enable it to request `"response_format": {"type":"json_object"}` or a [strict named schema](SPEC.md#local-inference). Ask explicitly for JSON. Don't combine structured output with tools or tool history. These options permit requests but don't guarantee server support.
 
-With [MCP](../README.md#use-qwen-from-other-agents), call `list_qwen_models` and pass the exact ID to `ask_qwen`, e.g. `{"model":"local/desk","prompt":"Name a garden."}`. For approved tools use `qwen_agent`, e.g. `{"model":"local/desk","task":"Summarize the available tools.","max_steps":3}`. Omit `search` and `thinking`. Tools themselves may send data outside the computer.
+With [MCP](GUIDE.md#use-qwen-from-other-agents), call `list_qwen_models` and pass the exact ID to `ask_qwen`, e.g. `{"model":"local/desk","prompt":"Name a garden."}`. For approved tools use `qwen_agent`, e.g. `{"model":"local/desk","task":"Summarize the available tools.","max_steps":3}`. Omit `search` and `thinking`. Tools themselves may send data outside the computer.
 
 To check budgeting, repeat the first example with `curl -i`, a fresh key and `max_tokens` one above your configured output cap (1025 at defaults). Expect HTTP 400 `local_context` on the ordinary local route. Restore 64 for normal use. See [device chat examples](LOCAL.md#select-a-device) for explicit per-request placement.
 
@@ -147,8 +147,8 @@ For `stream: true`, read through `[DONE]` and check for an error frame even afte
 
 ## Keep conversations apart
 
-- Give each independent agent a distinct, stable `agent_id` (`X-Agent-Id`). Optionally add `project_id` (`X-Project-Id`). Use nonempty printable strings of up to 256 characters without outer whitespace. If sent both ways, values must match. A local project ID does **not** select or create a [Qwen Project](../README.md#qwen-projects).
-- Either scope field opts into scoped reuse and tool checks; omit both for legacy behavior. Reuse also depends on the account, native project, model, mode, instructions and tools. Keep system/developer messages stable. To continue a web chat explicitly, send its `conversation_id` and latest `parent_id`. A scoped chat must still be known and idle with a matching scope and current parent if supplied. Prefer [full-history reuse](../README.md#chat-reuse) for rotation and rollover. A local project shared without an agent does not separate callers.
+- Give each independent agent a distinct, stable `agent_id` (`X-Agent-Id`). Optionally add `project_id` (`X-Project-Id`). Use nonempty printable strings of up to 256 characters without outer whitespace. If sent both ways, values must match. A local project ID does **not** select or create a [Qwen Project](GUIDE.md#qwen-projects).
+- Either scope field opts into scoped reuse and tool checks; omit both for legacy behavior. Reuse also depends on the account, native project, model, mode, instructions and tools. Keep system/developer messages stable. To continue a web chat explicitly, send its `conversation_id` and latest `parent_id`. A scoped chat must still be known and idle with a matching scope and current parent if supplied. Prefer [full-history reuse](GUIDE.md#chat-reuse) for rotation and rollover. A local project shared without an agent does not separate callers.
 
 Keep your own transcript for [account handoff](ACCOUNTS.md) and recovery.
 
@@ -183,8 +183,8 @@ Check the entire batch, decode `arguments` as a JSON object and authorize each o
 Continue until `stop` or your step limit. Track executed IDs yourself: a repeated answer is not permission to run its tools again.
 
 - Use unique names (1–64 letters A–Z, a–z, digits, `_` or `-`) and object JSON Schemas (draft 7, 2019-09 or 2020-12, local references only). For `strict: true` require every property and set `additionalProperties: false` on each object. Scoped Qwen checks declarations and generated arguments.
-- Normal installs include `jsonschema>=4.23` and `referencing>=0.35`. If validation is unavailable after a tray update (`--no-deps`), quit the app and repeat the [installation](../README.md#menu-bar-and-notification-area) with dependencies in the same environment. For a terminal install use `python -m pip install "jsonschema>=4.23" "referencing>=0.35"` there, then restart.
-- For a managed loop, [connect over MCP](../README.md#use-qwen-from-other-agents) with the `[mcp]` extra. `list_qwen_models` lists models; use `ask_qwen` for one question or `qwen_agent` for a task. `qwen_agent` uses a fresh agent ID per run, returns tool results to the selected model and repeats up to `max_steps` (default 10, range 1–50). `servers` narrows the selection. Within a run, replayed calls can reuse a result; a new turn with new IDs can run a successful operation again. Only runnable tools approved in advance (`autoApprove`) are offered; `allowedTools` alone does not grant approval. Tools run with your permissions. Review what each can read, send or change before approving it.
+- Normal installs include `jsonschema>=4.23` and `referencing>=0.35`. If validation is unavailable after a tray update (`--no-deps`), quit the app and repeat the [installation](GUIDE.md#menu-bar-and-notification-area) with dependencies in the same environment. For a terminal install use `python -m pip install "jsonschema>=4.23" "referencing>=0.35"` there, then restart.
+- For a managed loop, [connect over MCP](GUIDE.md#use-qwen-from-other-agents) with the `[mcp]` extra. `list_qwen_models` lists models; use `ask_qwen` for one question or `qwen_agent` for a task. `qwen_agent` uses a fresh agent ID per run, returns tool results to the selected model and repeats up to `max_steps` (default 10, range 1–50). `servers` narrows the selection. Within a run, replayed calls can reuse a result; a new turn with new IDs can run a successful operation again. Only runnable tools approved in advance (`autoApprove`) are offered; `allowedTools` alone does not grant approval. Tools run with your permissions. Review what each can read, send or change before approving it.
 
 ## Retries and recovery
 

@@ -3,7 +3,7 @@
 Paths under `~/.neura` assume a new installation. See [Migration](MIGRATION.md) for existing data and custom paths.
 
 Neura ships as the `qwen-proxy` distribution with the `qwen_proxy` implementation and a `neura` entry package (src layout). Both `neura` and `qwen-proxy` call `qwen_proxy.cli:main`. The behaviour it implements is specified in [SPEC.md](SPEC.md)
-(§N below); user-facing behaviour is in the [README](../README.md).
+(§N below); user-facing behaviour is in the [user guide](GUIDE.md).
 
 ## Layers
 
@@ -44,7 +44,7 @@ only after output has started. Settings are read at use time with `settings.get_
 | `identity.py`, `data_migration.py` | Launcher identity, setting aliases and data discovery. `migrate` pins the legacy data home in place. The server and migration share a service lock; a pin is not a separate copy. See [Migration](MIGRATION.md). |
 | `settings.py` | Setting registry, `Settings`, precedence flags > Neura env > legacy env > `.env` > selected `config.env` > defaults (§7). |
 | `settings_store.py` | `config set/unset/list`: quoting, masking, atomic writes. |
-| `cli.py` | `neura [serve] / migrate / config / mcp / warmup / accounts / chats / doctor / usage / update / live-check` (§8). Bare flags mean `serve`. It runs one uvicorn app on loopback by default. The optional [WireGuard listener](../README.md#wireguard) adds a private IP on the same actual port, not another process. |
+| `cli.py` | `neura [serve] / migrate / config / mcp / warmup / accounts / chats / doctor / usage / update / live-check` (§8). Bare flags mean `serve`. It runs one uvicorn app on loopback by default. The optional [WireGuard listener](GUIDE.md#wireguard) adds a private IP on the same actual port, not another process. |
 | `wireguard.py` | `interface` validates the private IPv4 address and prefix. `trusted` checks the actual socket addresses, source subnet, exact `Host` and same origin, rejecting forwarded requests. Both `RequestGuard` and `/mcp` use it. |
 | `tunnel.py` | `TUNNEL`: the listener on the WireGuard address, opened when this computer has the address and looked after while the server runs; what the dashboard says about it. |
 | `migrate.py` | `config import-portal`: one-time copy from `~/.qwen-portal` (§16). |
@@ -148,7 +148,7 @@ For Qwen web after dispatch:
    local model suggest punctuation changes. It receives the structure with values masked,
    never images. A suggestion cannot supply names or values. A rejected suggestion or a
    timeout leaves the text alone. This is not a chat route or a backup model.
-   [Answer review](../README.md#optional-answer-review) is a separate opt-in. It sends a bounded,
+   [Answer review](GUIDE.md#optional-answer-review) is a separate opt-in. It sends a bounded,
    potentially sensitive assistant excerpt, not history, to classify suspect unparsed replies
    with tools (`suspicious`) or also buffer and check ordinary web answers (`all`). Only a
    high-confidence leak or simulated result backed by the proxy's own checks can trigger a fixed
@@ -243,7 +243,7 @@ All are GETs (and the member plan's read-only POST query); a failure is only log
 runs `updates.UPDATES.watch()` (GitHub, unless `QWEN_PROXY_UPDATE_CHECK=off`). Neither runs when
 `create_app` gets a `backend_factory` (tests).
 
-[Local assistance](../README.md#local-assistance) is off by default. `external` uses an existing
+[Local assistance](GUIDE.md#local-assistance) is off by default. `external` uses an existing
 loopback server such as llama.cpp on Windows or MLX-VLM. An explicit `QWEN_PROXY_MLX_URL` selects
 the standard OpenAI Chat Completions request body. No endpoint credentials are sent. Without a URL,
 the proxy uses `127.0.0.1` and `QWEN_PROXY_MLX_PORT`. `QWEN_PROXY_MLX_MODEL_ID` overrides the MLX

@@ -18,7 +18,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   bookmark comes back to it. Below 900 px the rail becomes a bar across the top whose tabs scroll sideways (below 820 px
   only the open tab keeps its name beside its icon). The top bar shows the usage strip (Agent limit, chat limit, reset cards) and the
   update notice on every tab; the captcha and "not responding" banners sit under it.
-- **[Verification from a phone](../README.md#verification-from-a-phone).** The banner's **Verification page** link
+- **[Verification from a phone](GUIDE.md#verification-from-a-phone).** The banner's **Verification page** link
   opens `/ui#verify`. This status-only view shares the dashboard's access, status polling and browser controls.
   It shows **Recheck proxy tab** only during a local cooldown. Refreshing status never resends a request.
   `/ui#verify/<account id>` is the page of one added account. It stays with that account while others get a captcha, says
@@ -124,7 +124,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   over WireGuard, Jump Desktop, or no link. *Subscribe a phone* shows the topic again; *New topic* means subscribing again on every device.
   Anyone with the topic can read and send alerts. The page does not put it in the dashboard address or browser storage. *Turn off* forgets it.
   To use your own server, unfold the settings below the choices and save the full HTTPS topic address.
-  Set an optional [device label](../README.md#mobile-alerts-with-ntfy) for captcha, login and test alert titles on each computer.
+  Set an optional [device label](GUIDE.md#mobile-alerts-with-ntfy) for captcha, login and test alert titles on each computer.
   Separately, you can show all [hubs paired in the app](LOCAL.md#private-devices) whether a captcha needs you. This is off by default and doesn't require ntfy.
 - **WireGuard.** Enter this computer's private address and network prefix, for example `10.77.0.5/24`, then *Save* and *Restart now*.
   Every device in that network can do everything on the dashboard, including adding MCP servers that run programs on this computer.
@@ -332,7 +332,7 @@ The dashboard writes nothing else to its browser's storage; prompts and replies 
 
 ### Tokens and origins
 
-The dashboard is on loopback by default. The optional [WireGuard listener](../README.md#wireguard) serves the
+The dashboard is on loopback by default. The optional [WireGuard listener](GUIDE.md#wireguard) serves the
 same `/ui` on the private IP and port. Every permitted peer can administer the proxy. The checks below protect
 against other sites, not against a peer: there is no separate dashboard password. Open the page at the private
 address so its API requests use that same origin. `--no-ui` disables the dashboard on both listeners.
@@ -575,7 +575,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   model stays as it is when only the review, the timeout or the updates change, even after a failed installation.
   `external` uses a running OpenAI-compatible server on loopback, such as llama.cpp on Windows.
   On Apple Silicon, `managed` authorizes installing MLX-VLM and downloading weights.
-  [Answer review](../README.md#optional-answer-review) is a separate opt-in: unlike masked punctuation repair,
+  [Answer review](GUIDE.md#optional-answer-review) is a separate opt-in: unlike masked punctuation repair,
   `suspicious` and `all` send potentially sensitive assistant text excerpts to the local model. `all` also delays
   streaming by buffering web text answers.
   Choices and ranges are checked by `settings.check_value`, the same check `neura config set` and server start use.

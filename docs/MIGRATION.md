@@ -2,7 +2,7 @@
 
 **Install Neura separately. Keep your original environment and data.** Neura can discover an existing `~/.qwen-proxy` without a migration command. Optional adoption pins that location; it does not import a copy. The two installations can write to the same settings, accounts, history and models. Do not run them together.
 
-This guide is for qwen-proxy. For the older qwen-portal format, see [Coming from qwen-portal](../README.md#coming-from-qwen-portal).
+This guide is for qwen-proxy. For the older qwen-portal format, see [Coming from qwen-portal](GUIDE.md#coming-from-qwen-portal).
 
 ## 1. Prepare the original installation
 
@@ -80,7 +80,7 @@ Priority, highest first: **CLI flags → `NEURA_*` environment variables → leg
 | `QWEN_CODE_MODE` | `NEURA_CODE_MODE` |
 | `QWEN_PROXY_CONFIG` | `NEURA_CONFIG` |
 
-No bulk rewrite is necessary. Keep legacy names in shared files if an older installation still needs to read them. See the [settings registry](../README.md#all-settings). The `qwen-proxy` command, `python -m qwen_proxy` and `qwen_proxy` imports remain available. Check any custom update repository against [get2work/neura](https://github.com/get2work/neura).
+No bulk rewrite is necessary. Keep legacy names in shared files if an older installation still needs to read them. See the [settings registry](GUIDE.md#all-settings). The `qwen-proxy` command, `python -m qwen_proxy` and `qwen_proxy` imports remain available. Check any custom update repository against [get2work/neura](https://github.com/get2work/neura).
 
 When ready, start **one** server with `neura` or install the [Neura desktop launcher](desktop.md#update-an-existing-installation-once) from the new environment. Verify the printed address before connecting clients. At the default port, the dashboard is `/ui`, the OpenAI base URL is `http://127.0.0.1:8090/v1` and Streamable HTTP MCP is `/mcp` when enabled. Verify the expected model IDs in `/v1/models` before sending prompts. Startup can launch a browser or a configured worker. A placeholder API key is not access control; keep the listener on loopback.
 

@@ -32,7 +32,7 @@ def test_banner_docs_and_health(launcher):
         info = http.get("/openapi.json").json()["info"]
         assert info["title"] == title
         if command == "neura":
-            assert "AI Inference & Model Management" in info["description"]
+            assert info["description"] == "Centralized Intelligence Network"
         assert http.get("/health").json()["service"] == "qwen-proxy"
         error = http.post("/v1/usage/reset", json={}).json()["error"]
         assert error["code"] == "reset_disabled"

@@ -1,4 +1,4 @@
-"""Neura — All your AI. One place. AI Inference & Model Management.
+"""Neura — Centralized Intelligence Network
 
 Not a library: only ``__version__`` is public. See docs/ARCHITECTURE.md for the modules.
 """

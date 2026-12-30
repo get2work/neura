@@ -115,7 +115,7 @@ def _add_run_flags(parser: argparse.ArgumentParser) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=_program(),
-                                     description="Neura — All your AI. One place. AI Inference & Model Management.")
+                                     description="Neura — Centralized Intelligence Network")
     parser.add_argument("--version", action="version", version=f"{_product()} {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="{" + ",".join(_COMMANDS) + "}")
 

@@ -1,7 +1,6 @@
 # Neura
 
-**All your AI. One place.**  
-AI Inference & Model Management
+**Centralized Intelligence Network**
 
 ![Neura at icon sizes and in dark and light lockups](preview.png)
 

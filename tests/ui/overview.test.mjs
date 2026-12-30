@@ -184,7 +184,7 @@ test("page heartbeat feeds both tabs; Settings opens at the locked mode of an ol
   const calls = await loadDashboard(t, responses);
   const $ = (id) => document.getElementById(id);
   assert.equal(calls.filter(([, path]) => path === "/ui/api/status").length, 1);
-  assert.equal($("panel-status").querySelector(".panel-sub").textContent, "AI Inference & Model Management");
+  assert.equal($("panel-status").querySelector(".panel-sub").textContent, "Centralized Intelligence Network");
   assert.match($("panel-status").querySelector(".assistance").textContent, /Tool calls returned36/);
   const incoming = $("panel-mcp").querySelector(".mcp-incoming");
   assert.ok(incoming.textContent.includes(mcp));

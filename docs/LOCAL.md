@@ -133,7 +133,7 @@ Sign in to Qwen separately on each computer. You can use different accounts. Pai
 
 To see when the Z13 needs you, open **Settings → Phone alerts** on the Z13 and enable `QWEN_PROXY_SHARE_VERIFICATION` (off by default). **Every hub paired in the app**, including view-only hubs, can then see whether a captcha needs a person on the Z13's card under **Local models → Devices**. No account email or session is shared. Complete the captcha in the Z13's browser.
 
-[Phone notifications](../README.md#mobile-alerts-with-ntfy) are independent. Set up ntfy on each computer that should send alerts.
+[Phone notifications](GUIDE.md#mobile-alerts-with-ntfy) are independent. Set up ntfy on each computer that should send alerts.
 
 ### Reconnect or remove access
 

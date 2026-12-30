@@ -107,7 +107,7 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
   panel.append(
     el("div", { class: "panel-head" },
       el("div", { class: "panel-title" }, el("h2", { text: "Overview" }),
-        el("p", { class: "panel-sub", text: "AI Inference & Model Management" })),
+        el("p", { class: "panel-sub", text: "Centralized Intelligence Network" })),
       el("span", { class: "spacer" }), updated,
       el("a", { class: "btn-link verify-link", href: "#verify", text: "Verification" }), refreshButton),
     state.node,

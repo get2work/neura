@@ -15,7 +15,7 @@ Without added accounts nothing changes.
 
 > **Not seen for real yet: a move at a limit, a move at a captcha, and Qwen Code with two logins.** Before the Neura migration, on 24 December 2026 two real accounts were tried on a Mac. Both answered, also at the same time, and nothing was shared. A conversation moved from one account to the other with its file, picture, project instruction and history; its reason was `return` (going back to the first account), not a limit. The second account's closed Chrome was opened and was still signed in. Everything else is only tested against simulated accounts. Nobody has checked that two real accounts have separate limits, that a captcha or block on one leaves the other alone, or how Qwen reacts to the moves. [Live test with two real accounts](LIVE_TEST.md) leads you through trying it, step by step.
 
-Words used here: the **default account** is the original login: the [Chrome it opens at its first start](../README.md#chrome-login-default) (or an API key) and, if you use it, one Qwen Code login. A **browser account** is a chat.qwen.ai login with its own Chrome. A **Qwen Code account** is a Qwen Code login. A **group** is a list of accounts that may stand in for each other.
+Words used here: the **default account** is the original login: the [Chrome it opens at its first start](GUIDE.md#chrome-login-default) (or an API key) and, if you use it, one Qwen Code login. A **browser account** is a chat.qwen.ai login with its own Chrome. A **Qwen Code account** is a Qwen Code login. A **group** is a list of accounts that may stand in for each other.
 
 ## Set-up
 
@@ -73,9 +73,9 @@ If the page says that it is the same login as another account, you signed in wit
 
    When one account is at a limit, the other one now takes the turn. If you do not want that, [switch it off](#moving-at-a-limit).
 
-If you use the menu bar app, install it from the same environment ([how](../README.md#menu-bar-and-notification-area)) and restart it after a `config set`.
+If you use the menu bar app, install it from the same environment ([how](GUIDE.md#menu-bar-and-notification-area)) and restart it after a `config set`.
 
-In a new Terminal window, type the `source` line again first, or `neura` is not found. To update later, see [Updates](../README.md#updates).
+In a new Terminal window, type the `source` line again first, or `neura` is not found. To update later, see [Updates](GUIDE.md#updates).
 
 #### Windows
 
@@ -105,7 +105,7 @@ In a new PowerShell window, type the `Activate.ps1` line again first.
 
 ### Qwen Code accounts
 
-Only if you use the [Qwen Code route](../README.md#qwen-code-route). On the page: **Add account**, *Also use Qwen Code with it*, or **Sign in** on a Qwen Code account. The approval page opens in the Chrome of the browser account it belongs to, and the page shows the link and the code as well. The login needs a Plus or Pro plan.
+Only if you use the [Qwen Code route](GUIDE.md#qwen-code-route). On the page: **Add account**, *Also use Qwen Code with it*, or **Sign in** on a Qwen Code account. The approval page opens in the Chrome of the browser account it belongs to, and the page shows the link and the code as well. The login needs a Plus or Pro plan.
 
 In a terminal:
 
@@ -171,7 +171,7 @@ Rules:
 
 The Chrome of an account you switch off stays open until Neura stops.
 
-**Which account answers.** The request's project is found as [always](../README.md#qwen-projects) (`X-Qwen-Project`, `model@project`, the prompt, `QWEN_PROJECT`). The first enabled account of its group answers, on every endpoint: web requests by the first browser account, `code/<model>` and Qwen Code turns by the first Qwen Code account.
+**Which account answers.** The request's project is found as [always](GUIDE.md#qwen-projects) (`X-Qwen-Project`, `model@project`, the prompt, `QWEN_PROJECT`). The first enabled account of its group answers, on every endpoint: web requests by the first browser account, `code/<model>` and Qwen Code turns by the first Qwen Code account.
 
 - A **disabled or removed** first account gives the next one. If all are disabled the answer is a 403, and with none left a 400.
 - A first account that is **not signed in** is an error (401) that says so. The next one does not take over. With moving on, a Qwen Code account that is not logged in is passed over instead ([more](#qwen-code)).
@@ -191,7 +191,7 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
   -H "Content-Type: application/json" -d '{"messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-- Only a client on this computer or a [trusted WireGuard peer](../README.md#wireguard) may send it (else 403).
+- Only a client on this computer or a [trusted WireGuard peer](GUIDE.md#wireguard) may send it (else 403).
 - **Two explicit choices win over the group:** `X-Qwen-Account`, and the `conversation_id` of a chat on another account. That request goes to that account, with what it sends, even when its project belongs to a group without it. Leave both out to stay in the group. With both `X-Qwen-Account` and `X-Qwen-Group`, the account must be in that group (else 409).
 - An unknown account is a 400, a disabled one a 403, a wrong login a 409, a signed-out one a 401, one whose login Qwen does not say a 503. The default account never answers instead.
 - A request with a Qwen API key of its own cannot name an account (409). `QWEN_API_KEY` belongs to the default account.
@@ -207,7 +207,7 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
 | Event | What the proxy does, with moving on | Setting | Default |
 |---|---|---|---|
 | Chat limit of the account | Moves the turn | `chat_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
-| One model's limit | Moves the turn, same model. When every account is out of it, a [backup model](../README.md#backup-models-and-refusals), if you set one, answers once, in the conversation's old chat | `model_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
+| One model's limit | Moves the turn, same model. When every account is out of it, a [backup model](GUIDE.md#backup-models-and-refusals), if you set one, answers once, in the conversation's old chat | `model_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
 | Daily upload limit | Moves only when the turn would fail: a new PDF, Office file or image. Text goes into the prompt, as without a group | `upload_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
 | Qwen Code weekly limit used up (402) | Moves to the next Qwen Code account | `code_quota` in `QWEN_PROXY_ROTATE_ON` | moves |
 | Qwen Code rate limit (429) | Error, or the web route, as without a group. Moves only if you add it | `code_rate` in `QWEN_PROXY_ROTATE_ON` | stays |
@@ -300,7 +300,7 @@ Not kept: the old Qwen chat itself (it stays in the old account), that account's
 - When a captcha appears while a summary is written, that account is asked nothing more for this request: the next account writes it, or you get the captcha error (503) if no other can.
 - Kept summaries are in memory. After a restart, or 2 hours without a turn, the conversation starts at the group's first account again, with a new summary if that one cannot take the whole.
 
-`QWEN_PROXY_HANDOFF=off` turns this off. Set to `summarize` it also works without a second account, for a [backup model](../README.md#backup-models-and-refusals) with a smaller context window. It needs [chat reuse](../README.md#chat-reuse).
+`QWEN_PROXY_HANDOFF=off` turns this off. Set to `summarize` it also works without a second account, for a [backup model](GUIDE.md#backup-models-and-refusals) with a smaller context window. It needs [chat reuse](GUIDE.md#chat-reuse).
 
 ## How to see it
 
@@ -402,7 +402,7 @@ Everything is in the config folder (`~/.neura`, or the folder of `QWEN_PROXY_CON
 | `accounts/<id>/credentials.json` | A Qwen Code login |
 | `accounts/<id>/login.json` | A fingerprint of which login the account is |
 | `chats.json` | The chats of all accounts, each with its account's id |
-| `sends.db` | [What was sent and which limits were met](../README.md#what-neura-sent), each row with its account's id |
+| `sends.db` | [What was sent and which limits were met](GUIDE.md#what-neura-sent), each row with its account's id |
 
 Each path must be the account's own: one that is, holds or lies in another account's folder is refused, and so is anything else in `accounts/` (a removed account's folder too: move it out to use it again).
 

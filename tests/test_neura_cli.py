@@ -17,6 +17,7 @@ def test_distribution_and_console_commands():
     package = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
     project = package["project"]
     assert project["name"] == "qwen-proxy"
+    assert project["description"] == "Neura — Centralized Intelligence Network"
     assert project["urls"]["Repository"] == "https://github.com/get2work/neura"
     assert "neura-icon.png" in package["tool"]["setuptools"]["package-data"]["qwen_proxy"]
     for name in ("neura", "qwen-proxy"):
@@ -31,7 +32,7 @@ def test_console_identity(command, product, monkeypatch, capsys):
     assert cli.main(["--help"]) == 0
     help_text = " ".join(capsys.readouterr().out.split())
     assert f"usage: {product.lower()} " in help_text
-    assert "Neura — All your AI. One place. AI Inference & Model Management." in help_text
+    assert "Neura — Centralized Intelligence Network " in help_text
     assert "migrate" in help_text
     assert cli.main(["serve", "--help"]) == 0
     assert ("NEURA_PORT" if product == "Neura" else "QWEN_PORT") in capsys.readouterr().out
