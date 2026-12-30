@@ -28,7 +28,7 @@ import json, os, subprocess, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-fail, port, model, name = sys.argv[1:]
+fail, port, model, name, *args = sys.argv[1:]
 if fail == 'tree':
     subprocess.Popen([sys.executable, '-I', '-c', Path('server.py').read_text(), 'leaf', port, model, name])
     while not Path('exit').exists():
@@ -39,7 +39,19 @@ if fail == 'crash':
 if fail == 'memory':
     sys.exit('SECRET CUDA out of memory')
 if name == 'LLAMA_API_KEY':
-    if fail in ('cpu', 'offline'):
+    if fail == 'b13368':
+        verbosity = args[args.index('--verbosity') + 1] if '--verbosity' in args else '3'
+        if verbosity == '4':
+            if '--device' not in args or args[args.index('--device') + 1] != 'none':
+                sys.stderr.buffer.write(b'load_tensors: offloaded 41/42 layers to GPU\r\n'
+                                        b'load_tensors:      Vulkan0 model buffer size = 20123.45 MiB\r\n')
+            sys.stderr.buffer.write(b'load_tensors:   CPU_Mapped model buffer size =   123.45 MiB\r\n')
+            sys.stderr.buffer.flush()
+    elif fail == 'host':
+        print('ggml_vulkan: Vulkan0: SECRET', file=sys.stderr)
+        print('load_tensors: offloaded 41/41 layers to GPU', file=sys.stderr)
+        print('load_tensors: Vulkan_Host model buffer size = 123.45 MiB', file=sys.stderr, flush=True)
+    elif fail in ('cpu', 'offline'):
         print('load_tensors: CPU_Mapped model buffer size = 103.10 MiB', flush=True)
     elif fail != 'unknown':
         print('load_tensors: offloaded 23/25 layers to GPU')
@@ -132,6 +144,8 @@ def fake(monkeypatch, tmp_path):
             await asyncio.Event().wait()
         active = Installed(root / "a" / "fake", "b19998", notice="old") if update else None
         version = {"llama": "b19999", "vllm": "0.36.0", "mlx": "0.8.6"}[engine]
+        if state.fail == "b13368":
+            version = "b13368"
         if state.fail == "too-old":
             version = "0.8.5"
         return Installed(root / "b" / "fake", version, active, "candidate", root / "b")
@@ -154,7 +168,8 @@ def fake(monkeypatch, tmp_path):
         port = _arg(argv, "--port")
         if failure == "tree":
             (cwd / "server.py").write_text(_SERVER)
-        child = real([sys.executable, "-I", "-c", _SERVER, failure, port, model, name], cwd, env, evidence)
+        args = argv[1:] if failure == "b13368" else []
+        child = real([sys.executable, "-I", "-c", _SERVER, failure, port, model, name, *args], cwd, env, evidence)
         state.calls.append(SimpleNamespace(argv=argv, cwd=cwd, env=env, port=int(port), model=model, key=env[name],
                                            child=child, slot=slot))
         if failure == "during-spawn":
@@ -209,13 +224,16 @@ async def test_private_launch_and_activation(fake, engine):
         assert all(value not in public for value in (call.model, call.key, str(call.cwd), worker.url, "SECRET", "--"))
         assert _arg(argv, "--host") == "127.0.0.1" and "--trust-remote-code" not in argv
         if engine == "llama":
+            assert "--no-log-prefix" in argv and "--no-log-timestamps" in argv
             assert _arg(argv, "-m") == str(fake.cache) and "--offline" in argv and "-hf" not in argv
             assert _arg(argv, "--parallel") == "3" and _arg(argv, "--ctx-size") == "12288"
             assert "--no-context-shift" in argv and "--no-kv-unified" in argv
             assert _arg(argv, "--kv-unified-per-slot") == "4096"
-            assert worker.effective == dict(context=4096, concurrency=3, batch=768, gpu_layers=23, accelerator="vulkan")
+            assert worker.effective == dict(context=4096, concurrency=3, batch=768, gpu_layers=23,
+                                            gpu_layers_total=25, accelerator="vulkan")
             assert _arg(argv, "--n-predict") == "333" and "--no-mmproj" in argv and "--n-gpu-layers" not in argv
         else:
+            assert "--verbosity" not in argv
             assert argv[1] == "-I" and _arg(argv, "--model") == str(fake.cache)
             assert _arg(argv, "--max-num-seqs") == "3"
             if engine == "mlx":
@@ -353,7 +371,27 @@ async def test_reject_shared_lock_and_invalid_arguments_before_provision(fake, t
     assert not fake.installs and target.read_text() == "data"
 
 
+@pytest.mark.parametrize("device", ["vulkan", "cpu"])
+async def test_b13368_reports_placement_at_trace_verbosity(fake, device):
+    fake.fail = "b13368"
+    config = _CONFIG.updated(dict(preset="qwen4-35b-uncensored", accelerator=device))
+    worker = managed.Managed()
+    try:
+        await worker.start(config, "llama", progress=fake.progress.append)
+        call, = fake.calls
+        assert worker.version == "b13368" and (call.cwd / "smoked").exists()
+        assert worker.verified and worker.accelerator == worker.effective["accelerator"] == device
+        if device == "vulkan":
+            assert worker.effective["gpu_layers"] == 41 and worker.effective["gpu_layers_total"] == 42
+        else:
+            assert not {"gpu_layers", "gpu_layers_total"}.intersection(worker.effective)
+        assert (call.cwd.parent / "current").read_text().strip() == "b"
+    finally:
+        await worker.stop()
+
+
 @pytest.mark.parametrize("mode,requested,expected", [("cpu", "auto", "cpu"), ("unknown", "auto", "unknown"),
+                                                     ("host", "vulkan", None),
                                                      ("unknown", "cuda", None), ("cpu", "vulkan", None)])
 async def test_reports_only_observed_acceleration(fake, mode, requested, expected):
     fake.fail = mode
@@ -363,7 +401,13 @@ async def test_reports_only_observed_acceleration(fake, mode, requested, expecte
         if expected is None:
             with pytest.raises(ProviderError) as exc:
                 await launch
-            assert exc.value.code == "local_accelerator" and not worker.verified
+            assert not worker.verified and not worker.running and not worker.effective
+            if mode == "cpu":
+                assert exc.value.code == "local_accelerator"
+            else:
+                assert exc.value.code == "local_accelerator_unverified" and exc.value.http_status == 503
+                assert "prompt passed" in str(exc.value) and "hardware" in str(exc.value)
+                assert "SECRET" not in str(exc.value) and fake.calls[0].key not in str(exc.value)
             assert not (fake.installs[0][-1] / "current").exists()
         else:
             await launch
@@ -380,6 +424,7 @@ def test_only_positive_device_allocations_and_offload_count_prove_llama_gpu():
         evidence = managed.evidence.Evidence("llama")
         evidence.drain(io.BytesIO(prefix + f"load_tensors:   {name} model buffer size = {size}.00 MiB\n".encode()))
         assert evidence.accelerator == expected and "SECRET" not in str(vars(evidence))
+        assert evidence.settings() == ({} if expected == "unknown" else dict(gpu_layers=3, gpu_layers_total=4))
 
 
 async def test_startup_deadline_stops_a_stalled_engine(fake, monkeypatch):

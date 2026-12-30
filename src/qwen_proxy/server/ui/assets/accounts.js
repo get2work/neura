@@ -6,6 +6,7 @@ import { get, post, put, patch, del, seg } from "./api.js";
 import { el, setText, stateBox, badge, none, toggle, copyButton, poller, fmtTime, fmtFull, fill, plural } from "./dom.js";
 import { openDialog, field } from "./dialog.js";
 import { icon } from "./icons.js";
+import { createPairedQwen } from "./paired_qwen.js";
 import { clockText, untilText, liveText, pauseLive, resumeLive } from "./limits.js";
 import { DEFAULT, ROTATE, eventText, learn, nameOf, noteText } from "./rotation.js";
 import { atServer, failureText, fromCodeLogin, isWaiting, signinSteps, stateText, where } from "./signin.js";
@@ -130,7 +131,11 @@ function addSteps() {
 
 export function createAccounts(panel, { openSettings = null } = {}) {
   const updated = el("span", { class: "muted small num" });
-  const refresh = el("button", { class: "btn", type: "button", text: "Refresh", onclick: () => load({ asked: true }) });
+  const paired = createPairedQwen();
+  const refresh = el("button", { class: "btn", type: "button", text: "Refresh", onclick() {
+    load({ asked: true });
+    paired.refresh();
+  } });
   const add = el("button", { class: "btn", type: "button", text: "Add account", hidden: true, "data-key": "add", "aria-haspopup": "dialog", onclick: openAdd });
   const message = el("div", { class: "inline-note toolbar-gap", role: "status" });
   const notice = el("div", { class: "callout", role: "status", tabindex: "-1", hidden: true });
@@ -141,7 +146,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       el("div", { class: "panel-title" }, el("h2", { text: "Accounts" }),
         el("p", { class: "panel-sub", text: "Your Qwen accounts, and which of them stand in for each other." })),
       el("span", { class: "spacer" }), updated, el("div", { class: "toolbar" }, add, refresh)),
-    message, notice, state.node, content);
+    paired.node, message, notice, state.node, content);
 
   let data = null;
   let drawn = "";
@@ -1058,9 +1063,11 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     show() {
       resumeLive(panel);
       polling.start();
+      paired.show();
     },
     hide() {
       polling.stop();
+      paired.hide();
       pauseLive(panel);
     },
     /** What only this page knows, for the question before a reload. */

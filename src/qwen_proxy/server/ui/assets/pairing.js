@@ -7,6 +7,7 @@ import { onThisComputer } from "./offline.js";
 
 const PATH = "/local/pairing";
 const SHARE = "Pair with another Neura instance";
+const QWEN = "Qwen access is separate. Share or revoke it in Accounts.";
 const MANAGE = "Management lets the other computer change setup, download models, install runtimes and start or stop the server. Only allow a computer you trust.";
 const note = (text) => el("p", { class: "panel-sub", text });
 const button = (text, onclick, style = "", glyph) => el("button", { type: "button", class: `btn ${style}`, onclick },
@@ -26,8 +27,8 @@ function permissions(row = {}) {
   const warning = el("p", { class: "pair-warning", text: MANAGE });
   const grant = (input, title, hint) => el("label", { class: "check" }, input,
     el("span", {}, el("strong", { text: title }), el("span", { class: "inline-note", text: hint })));
-  const node = el("fieldset", { class: "pair-grants" }, el("legend", {}, "Access to this computer · ", view),
-    note("All paired computers can view hardware, models and activity. Leave all options off for view-only access."),
+  const node = el("fieldset", { class: "pair-grants" }, el("legend", {}, "Local models · ", view),
+    note(`All paired computers can view hardware, models and activity. ${QWEN}`),
     el("div", { class: "local-row" }, grant(inference, "Chat inference", "Send prompts to a running model."),
       grant(automatic, "Automatic", "Allow automatic routing. Requires chat inference."),
       grant(manage, "Manage", "Change setup, download, install, start and stop.")), warning);
@@ -59,7 +60,7 @@ function valid(data) {
 }
 
 function failure(action, error) {
-  if (error.code === "bad_ui_token") return "Neura restarted. Refresh devices and review again. No retry sent.";
+  if (error.code === "bad_ui_token") return "Neura restarted. Refresh the page and review pairing again. No retry sent.";
   if (error.status === 403) return "Pairing was denied. Open Neura directly on this computer and check the code.";
   if (error.status === 409 && action === "join") return "Check for an existing pairing or a connection already in progress.";
   if (error.status === 409 && action === "invite") return "Check existing access. Revoke a device to free a slot, or revoke all to change the sharing address.";
@@ -240,12 +241,12 @@ export function createPairing({ get, post, changed }) {
   function paired(rows, inbound) {
     if (!rows.length) return null;
     const title = inbound ? "Can access this computer" : "Added to this hub";
-    return el("section", { "aria-label": title }, el("strong", { text: title }), rows.map((row) => {
+    return el("section", { "aria-label": title }, el("strong", { text: title }), inbound && note(QWEN), rows.map((row) => {
       const editAccess = button("Edit permissions", () => edit("permissions", editAccess, row), "btn-sm");
       const remove = button(inbound ? "Revoke" : "Forget", () => act(inbound ? "revoke" : "forget", { id: row.id }, remove, row), "btn-sm btn-danger");
       for (const control of [editAccess, remove]) control.setAttribute("aria-label", `${control.textContent} · ${who(row)}`);
       return el("div", { class: "toolbar pair-peer" }, el("div", { class: "pair-name" }, el("bdi", { text: who(row) }),
-        inbound && note(access(row))), inbound && editAccess, remove);
+        inbound && note(`Local models · ${access(row)}`)), inbound && editAccess, remove);
     }));
   }
 
@@ -281,7 +282,7 @@ export function createPairing({ get, post, changed }) {
     if (action === "revoke") return ask("Revoke access?", `Stop ${who(row)} from accessing this computer? It will need a new code to reconnect.`, "Revoke access");
     if (action === "invite") return ask("Share this computer?",
       `Listen on ${body.address} as ${body.name}. Anyone with the code can pair once and keep access until revoked. ` +
-      `Access: ${access(body.grants)}.${body.grants.allow_management ? ` ${MANAGE}` : ""}`,
+      `Local models: ${access(body.grants)}.${body.grants.allow_management ? ` ${MANAGE}` : ""}`,
       body.grants.allow_management ? "Allow management" : "Create code");
     if (action === "permissions" && body.grants.allow_management && !body.expected.allow_management) {
       return ask("Allow management?", `${who(row)} · ${MANAGE}`, "Allow management");

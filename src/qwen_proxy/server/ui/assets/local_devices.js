@@ -98,7 +98,7 @@ function deviceCard(id, current) {
     setText(details.firstElementChild, `${online ? "Details" : "Last known details"} for ${name || peerID(id)}`);
     const access = join(device.allow_management && "Management", device.allow_inference && "Inference",
       device.allow_inference && device.allow_automatic && "Automatic");
-    const rows = [["Access", access || "View only"], ...deviceFacts(snapshot)];
+    const rows = [["Local models", access || "View only"], ...deviceFacts(snapshot)];
     const key = JSON.stringify(rows);
     if (shown === key) return;
     shown = key;

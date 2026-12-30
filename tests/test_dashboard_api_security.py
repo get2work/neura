@@ -103,7 +103,9 @@ def test_no_get_starts_calls_or_changes_anything(app, mcp_path, probes, isolated
     assert ("GET", "/ui/api/mcp") in routes and len(routes) >= 9
     assert ("GET", "/ui/api/local/devices") in routes
     assert ("GET", "/ui/api/local/pairing") in routes
-    private = ("/ui/api/live-check", "/ui/api/providers", "/ui/api/local", "/ui/api/local/devices", "/ui/api/local/pairing")
+    assert ("GET", "/ui/api/paired-qwen") in routes
+    private = ("/ui/api/live-check", "/ui/api/providers", "/ui/api/local", "/ui/api/local/devices",
+               "/ui/api/local/pairing", "/ui/api/paired-qwen")
     for _, path in routes:
         for headers in ({}, {"Sec-Fetch-Site": "same-origin"}):
             # TestClient's peer is not loopback. Even progress is private to trusted callers.
@@ -143,7 +145,7 @@ def test_every_write_needs_the_page_itself(app, mcp_path, probes, headers):
     routes = ui_routes(app, get=False)
     assert {("POST", "/ui/api/settings"), ("POST", "/ui/api/chats/prune"), ("POST", "/ui/api/chats/forget"),
             ("POST", "/ui/api/mcp/files"), ("POST", "/ui/api/captcha/focus"), ("POST", "/ui/api/captcha/recheck"),
-            ("POST", "/ui/api/account/recheck"),
+            ("POST", "/ui/api/account/recheck"), ("POST", "/ui/api/paired-qwen/share"), ("POST", "/ui/api/paired-qwen/chat"),
             ("POST", "/ui/api/mcp/files/tools"), ("POST", "/ui/api/mcp/import/claude/list")} <= set(routes)
     actions = ("detect", "restart", "restore", "download", "benchmark", "benchmark/cancel", "benchmark/apply",
                "device", "remove/preview", "remove", "pairing/invite", "pairing/cancel", "pairing/join",

@@ -60,6 +60,292 @@ def row(data, key="best_id"):
     return next(r for r in data["results"] if r["id"] == data[key])
 
 
+@pytest.fixture
+def flow(rig, monkeypatch):
+    limits = dict(gpu_addressable_gb=96, gpu_budget_gb=78, max_allocation_gb=32)
+    gpu = dict(name="AMD Radeon(TM) 8060S Graphics", vendor="amd", unified=True, driver_version="25.2.0",
+               runtimes=["vulkan"], runtime_limits={"vulkan": limits}, vram_gb=None, vram_available_gb=None)
+    rig.host.update(platform="Windows", device_name="ROG Flow Z13 GZ302EA", cpu="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+                    physical_cores=16, logical_cores=32, ram_gb=128, ram_available_gb=105, memory_speed_mts=8000,
+                    gpu=gpu["name"], gpu_vendor="amd", gpu_devices=[gpu], unified=True, cuda_available=False,
+                    vulkan_available=True, **limits)
+    rig.reading.update(ram_available_gb=105, ram_used_gb=23, vram_used_gb=None)
+    rig.retrieval = {}
+    rig.decode = {}
+    measure = workload.measure
+
+    async def timed(worker, trial, *args, **kwargs):
+        sample = await measure(worker, trial, *args, **kwargs)
+        if kwargs["context"]:
+            if not rig.checks and trial.accelerator == "vulkan" and not hasattr(worker, "effective"):
+                worker.effective = dict(context=trial.context, gpu_layers=53)
+            sample.update(total_ms=80000, ttft_ms=70000, prompt_tps=550, generation_tps=12)
+            sample.update(rig.retrieval.get(len(rig.checks), {}))
+        else:
+            # Keep the slow and fast outliers around the chosen median.
+            if sample["generation_tps"] not in (1, 999):
+                sample.update(generation_tps=rig.decode.get(len(rig.checks) - 1, 30))
+        return sample
+
+    monkeypatch.setattr(workload, "measure", timed)
+    return rig
+
+
+@pytest.mark.parametrize("order", ["first", "last", "duplicate"])
+async def test_flow_multiple_vulkan_adapters_stop_before_unloading(flow, order):
+    gpu, = flow.host["gpu_devices"]
+    other = dict(gpu, name="Radeon RX 7900", unified=False, vram_gb=24, vram_available_gb=20)
+    flow.host["gpu_devices"] = {"first": [gpu, other], "last": [other, gpu], "duplicate": [gpu, gpu]}[order]
+    await flow.ready("vulkan")
+    original, = flow.live
+    data = await optimize(flow, 32768, find_fit=True)
+    assert data["state"] == "error" and "multiple Vulkan" in data["message"]
+    assert not data["best_id"] and not flow.starts and flow.live == [original]
+
+
+def report_layers(flow, monkeypatch, report):
+    def worker():
+        item = flow.worker()
+        start = item.start
+
+        async def launch(config, *args, **kwargs):
+            if config.model:
+                item.revision = config.revision
+            item.effective = dict(context=config.context, **report(config))
+            await start(config, *args, **kwargs)
+
+        item.start = launch
+        return item
+
+    monkeypatch.setattr(managed, "Managed", worker)
+
+
+@pytest.mark.parametrize("active,comparison", [(42, 41), (41, 42), (42, None), (None, 41)])
+async def test_flow_full_placement_uses_each_models_own_baseline(flow, monkeypatch, active, comparison):
+    bench = await flow.ready("vulkan", preset="qwen4-35b-uncensored", quant="AD-Q4_K_M")
+    monkeypatch.setattr(service, "_inventory", lambda: [extra()])
+
+    def report(config):
+        total = comparison if config.model else active
+        observed = config.gpu_layers if config.gpu_layers > 0 else 41
+        return dict(gpu_layers=observed, gpu_layers_total=total)
+
+    report_layers(flow, monkeypatch, report)
+    flow.retrieval[2] = dict(ttft_ms=10000)
+    data = await optimize(flow, 32768, model_ids=[extra()["id"]])
+    assert data["state"] == "complete" and data["best_id"], data["message"]
+    for index, total in enumerate((active, comparison), 1):
+        trials = [r for r in data["results"] if r["model_index"] == index]
+        assert 2 < len(trials) <= optimizer.MAX_TRIALS and all(r["validated"] for r in trials)
+        assert {r["settings"]["gpu_layers"] for r in trials} == ({-1, total} if total else {-1})
+    assert bench.recommendation(data["best_id"]).gpu_layers == (active or -1)
+    assert flow.starts[-1][0] == flow.runtime and flow.service.state == "ready"
+
+
+@pytest.mark.parametrize("actual", [{}, {"gpu_layers": 41}, {"gpu_layers": 41, "gpu_layers_total": 42},
+                                    {"gpu_layers": 40, "gpu_layers_total": 41}])
+async def test_flow_requires_confirmed_full_offload_to_rank(flow, monkeypatch, actual):
+    await flow.ready("vulkan", preset="qwen4-35b-a3b")
+    report_layers(flow, monkeypatch, lambda c: actual if c.gpu_layers > 0 else dict(gpu_layers=41, gpu_layers_total=41))
+    flow.retrieval[2] = dict(ttft_ms=10000)
+    data = await optimize(flow, 32768)
+    fixed = [r for r in data["results"] if r["settings"]["gpu_layers"] > 0]
+    assert fixed and all(not r["validated"] and r["reason"] for r in fixed)
+    assert data["state"] == "complete" and row(data)["settings"]["gpu_layers"] == -1
+
+
+@pytest.mark.parametrize("case", ["full", "changed", "missing", "unreported", "pinned"])
+async def test_flow_apply_rechecks_only_optimizer_selected_full_offload(flow, monkeypatch, case):
+    pinned = case == "pinned"
+    bench = await flow.ready("vulkan", preset="qwen4-35b-a3b", gpu_layers=41 if pinned else -1)
+    total = 42 if pinned else 41
+    report_layers(flow, monkeypatch, lambda c: dict(gpu_layers=41, gpu_layers_total=total))
+    flow.retrieval[2] = dict(ttft_ms=10000)
+    data = await optimize(flow, 32768)
+    winner = bench.recommendation(data["best_id"])
+    assert winner.gpu_layers == 41 and row(data)["metrics"]["observed_gpu_layers_total"] == total
+    if case == "changed":
+        report_layers(flow, monkeypatch, lambda c: dict(gpu_layers=41, gpu_layers_total=42))
+    elif case == "missing":
+        report_layers(flow, monkeypatch, lambda c: dict(gpu_layers=41))
+    elif case == "unreported":
+        monkeypatch.setattr(managed, "Managed", flow.worker)
+
+    flow.starts.clear()
+    await flow.service.change("apply", settings={"id": data["best_id"]}, confirm=True,
+                              config_stamp=results._digest(asdict(flow.original)))
+    await asyncio.wait_for(flow.service._starting, 60)
+    assert flow.service.state == "ready" and flow.live == [flow.service._worker]
+    if case in ("full", "pinned"):
+        assert [c for c, *_ in flow.starts] == [winner]
+        assert Config.load() == flow.service.config == winner
+    else:
+        assert [c for c, *_ in flow.starts] == [winner, flow.runtime]
+        assert Config.load() == flow.service.config == flow.original
+        assert flow.service._failures[-1]["code"] == "local_validation"
+
+
+@pytest.mark.parametrize("running,planned,target", [("vulkan", "cpu", "strix_halo_395"), ("cpu", "vulkan", None)])
+async def test_flow_auto_consent_matches_running_worker_not_next_start(flow, monkeypatch, running, planned, target):
+    def detect():
+        if running == "vulkan" and flow.live:
+            gpu, = flow.host["gpu_devices"]
+            limits = dict(gpu["runtime_limits"]["vulkan"], gpu_budget_gb=1)
+            return dict(flow.host, gpu_devices=[dict(gpu, runtime_limits={"vulkan": limits})])
+        return flow.host
+
+    monkeypatch.setattr(hardware, "detect", detect)
+    monkeypatch.setattr(service, "_inventory", lambda: [])
+    monkeypatch.setattr(service, "_assistant", lambda: {})
+    await flow.ready(running, preset="qwen4-35b-a3b")
+    snap = await flow.service.snapshot(refresh=True)
+    assert snap["settings"]["accelerator"] == "auto" and snap["verified"] and snap["accelerator"] == running
+    assert snap["plan"]["candidates"][0]["accelerator"] == planned
+    assert snap["plan"].get("tuning_target") == target
+    flow.retrieval[0] = dict(ttft_ms=10000)
+    flow.decode[1] = 45
+    data = await optimize(flow, 32768)
+    assert data["state"] == "complete" and data["best_id"], data["message"]
+    assert data["best_id"] == data["run_ids"][0 if target else 1]
+    assert row(data)["metrics"]["context_priority"] is bool(target)
+
+
+async def test_flow_zero_offload_cannot_establish_a_vulkan_total(flow, monkeypatch):
+    await flow.ready("vulkan", preset="qwen4-35b-a3b")
+    report_layers(flow, monkeypatch, lambda c: dict(gpu_layers=0, gpu_layers_total=42))
+    data = await optimize(flow, 32768)
+    assert data["state"] == "complete" and data["best_id"]
+    assert all(c.gpu_layers == -1 for c, *_ in flow.starts)
+
+
+async def test_flow_lost_full_offload_during_speed_measurements(flow, monkeypatch):
+    await flow.ready("vulkan", preset="qwen4-35b-a3b")
+    report_layers(flow, monkeypatch, lambda c: dict(gpu_layers=41, gpu_layers_total=41))
+    measure = workload.measure
+
+    async def changed(worker, trial, *args, **kwargs):
+        result = await measure(worker, trial, *args, **kwargs)
+        if trial.gpu_layers > 0 and kwargs["context"] is None:
+            worker.effective["gpu_layers_total"] = 42
+        return result
+
+    monkeypatch.setattr(workload, "measure", changed)
+    data = await optimize(flow, 32768)
+    fixed = [r for r in data["results"] if r["settings"]["gpu_layers"] > 0]
+    assert fixed and all(not r["validated"] and r["reason"] for r in fixed)
+    assert data["state"] == "complete" and row(data)["settings"]["gpu_layers"] == -1
+
+
+async def test_flow_can_use_successful_search_total_when_baseline_omits_it(flow, monkeypatch):
+    await flow.ready("vulkan", preset="qwen4-35b-a3b")
+
+    def report(config):
+        if config.gpu_layers > 0:
+            return dict(gpu_layers=42, gpu_layers_total=42)
+        return {} if flow.calls else dict(gpu_layers=41, gpu_layers_total=42)
+
+    report_layers(flow, monkeypatch, report)
+    data = await optimize(flow, 32768, find_fit=True)
+    assert data["state"] == "complete" and data["fit_context"] == 32768
+    assert {t.gpu_layers for t in flow.checks} == {-1, 42}
+
+
+async def test_flow_ranks_verified_input_to_first_token_then_explicit_apply(flow):
+    bench = await flow.ready("vulkan")
+    target = 32768
+    # Baseline wins on raw TTFT, engine prefill and short decode, but saw fewer tokens.
+    flow.retrieval[0] = dict(verified_context=target - 640, prompt_tokens=target - 640, ttft_ms=59900, prompt_tps=900)
+    flow.retrieval[1] = dict(ttft_ms=60000, prompt_tps=None, generation_tps=None)
+    flow.decode[0] = 55
+    data = await optimize(flow, target)
+    assert data["state"] == "complete" and data["best_id"], data["message"]
+    expected = optimizer.variants(flow.runtime.updated({"context": target}), flow.host)
+    assert len(expected) >= 3 and flow.checks == expected
+    assert flow.calls == [target, None, None, None] * len(expected)
+    assert [s[0] for s in flow.starts] == [*expected, flow.runtime]
+    assert all(c.gpu_layers != 0 and a == "vulkan" and offline and not update for c, _, a, offline, update in flow.starts)
+    assert flow.service.state == "ready" and results.load() == bench._rows
+    assert data["best_id"] == data["run_ids"][1]
+    assert all(r["metrics"]["context_priority"] is True for r in data["results"])
+    base = row(data, "baseline_id")["metrics"]
+    assert base["context_input_tps"] == pytest.approx((target - 640) / 59.9)
+    assert base["context_generation_tps"] == 12 and base["generation_tps"] == 55
+    assert base["context_prompt_tps"] == 900 and base["observed_gpu_layers"] == 53
+    best = row(data)["metrics"]
+    assert best["context_input_tps"] == pytest.approx((target - 140) / 60)
+    assert best["context_ttft_ms"] == 60000 and best["ttft_ms"] < 100
+    assert best.get("context_prompt_tps") is None and best["prompt_tps"] == 200
+    assert best.get("context_generation_tps") is None and best["generation_tps"] == 30
+    assert all(r["metrics"].get("observed_gpu_layers") is None for r in data["results"] if not r["baseline"])
+    assert "first token" in data["message"] and bench.recommendation(data["best_id"]) == expected[1]
+    await flow.service.change("apply", settings={"id": data["best_id"]}, confirm=True,
+                              config_stamp=results._digest(asdict(flow.original)))
+    await asyncio.wait_for(flow.service._starting, 60)
+    assert Config.load() == flow.service.config == expected[1] and flow.service.state == "ready"
+    assert not bench.snapshot()["best_id"]
+
+
+@pytest.mark.parametrize("case", ["quality", "decode", "tie", "short_speed_missing", "unranked"])
+async def test_flow_ranking_guards(flow, case):
+    await flow.ready("vulkan")
+    if case in ("quality", "short_speed_missing", "unranked"):
+        flow.retrieval[0] = dict(ttft_ms=10000)
+    if case == "quality":
+        flow.passed = lambda trial: 3 if trial == flow.checks[0] else 4
+    elif case == "short_speed_missing":
+        flow.decode[0] = None
+    elif case == "unranked":
+        # Missing evidence on a disqualified trial doesn't invalidate other timings.
+        flow.retrieval[2] = dict(ttft_ms=None)
+        flow.passed = lambda trial: 0 if len(flow.checks) == 3 else 4
+    if case != "tie":
+        flow.decode[1] = 45
+    data = await optimize(flow, 131072)
+    assert data["state"] == "complete" and data["best_id"], data["message"]
+    assert data["best_id"] == data["run_ids"][0 if case in ("tie", "unranked") else 1]
+    assert "first token" in data["message"]
+    if case == "short_speed_missing":
+        assert not row(data, "baseline_id")["validated"]
+
+
+@pytest.mark.parametrize("change", ["driver", "memory"])
+async def test_flow_apply_rechecks_hardware(flow, change):
+    bench = await flow.ready("vulkan")
+    flow.retrieval[1] = dict(ttft_ms=10000)
+    data = await optimize(flow, 131072)
+    assert data["best_id"] == data["run_ids"][1]
+    if change == "driver":
+        flow.host["gpu_devices"][0]["driver_version"] = "new"
+    else:
+        flow.host["memory_speed_mts"] = 7500
+    assert not bench.snapshot()["best_id"]
+    with pytest.raises(ProviderError) as error:
+        await flow.service.change("apply", settings={"id": data["best_id"]}, confirm=True,
+                                  config_stamp=results._digest(asdict(flow.original)))
+    assert error.value.code == "local_stale" and Config.load() == flow.original
+
+
+@pytest.mark.parametrize("case", ["missing", "zero", "impossible", "short", "cpu", "other_gpu"])
+async def test_flow_fallback_uses_short_speed_for_entire_group(flow, case):
+    if case == "other_gpu":
+        flow.host["cpu"] = "Test CPU"
+        flow.host["gpu"] = flow.host["gpu_devices"][0]["name"] = "AMD Radeon(TM) 780M Graphics"
+    await flow.ready("cpu" if case == "cpu" else "vulkan")
+    flow.retrieval[0] = dict(ttft_ms=10000)
+    flow.decode[1] = 45
+    missing = {"missing": None, "zero": 0, "impossible": 90000}
+    if case in missing:
+        flow.retrieval[2] = dict(ttft_ms=missing[case])
+    data = await optimize(flow, 32767 if case == "short" else 32768)
+    assert data["state"] == "complete" and len(flow.checks) >= 3, data["message"]
+    assert data["best_id"] == data["run_ids"][1] and "first token" not in data["message"]
+    if case in missing:
+        third = data["results"][-3]
+        assert third["validated"] and third["metrics"].get("context_input_tps") is None
+    else:
+        assert all(r["metrics"]["context_priority"] is False for r in data["results"])
+
+
 async def test_offline_calibration_quality_median_and_apply(rig, monkeypatch):
     bench = await rig.ready(concurrency=2, tuning={"kv_k": "q8_0"})
     # Preflight must not double-count an already allocated model.

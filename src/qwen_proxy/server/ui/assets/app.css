@@ -1253,6 +1253,16 @@ rect.seg-wait { fill: none; stroke: var(--text-muted); stroke-width: 1.5px; vect
 
 /* ---- accounts ---- */
 
+.paired-qwen { margin-bottom: var(--s-5); padding: var(--s-3) var(--s-4); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.paired-qwen h3 { font-size: var(--text-md); }
+.paired-qwen .panel-sub, .paired-qwen [role="status"]:not(:empty) { margin-top: var(--s-1); }
+.paired-qwen .panel-sub + .paired-peer { margin-top: var(--s-2); }
+.paired-qwen .paired-peer { padding-block: var(--s-2); border-top: 1px solid var(--border); }
+.paired-qwen .paired-name { flex: 1 1 15rem; min-width: 0; }
+.paired-qwen .select { width: min(100%, 14rem); min-width: 0; }
+.paired-qwen .paired-peer:last-child { padding-bottom: 0; }
+.paired-qwen .paired-name .mono { color: var(--text-muted); font-size: var(--text-xs); }
+
 .rotation-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-4); margin-bottom: var(--s-5); padding: var(--s-3) var(--s-5); font-size: var(--text-sm); }
 .rotation-line p { flex: 1 1 320px; margin: 0; color: var(--text-muted); }
 .rotation-head { display: flex; align-items: center; gap: var(--s-2); }

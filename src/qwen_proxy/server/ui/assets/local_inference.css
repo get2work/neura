@@ -11,6 +11,24 @@
 #panel-local .local-lab { grid-column: 1 / -1; }
 #panel-local .local-setup { grid-column: 1; grid-row: 1 / 4; }
 #panel-local .local-server { grid-column: 2; grid-row: 1; }
+#panel-local .local-progress { display: grid; gap: var(--s-2); }
+#panel-local .local-progress .toolbar { justify-content: space-between; color: var(--accent-ink); }
+#panel-local .local-progress .track { height: 9px; border-radius: var(--r-sm); }
+#panel-local .local-progress .track[aria-valuenow]::after { content: none; }
+#panel-local .local-progress .track[aria-valuenow] > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--t-slow) var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  #panel-local .local-progress .track:not([aria-valuenow])::after {
+    width: 100%;
+    background: repeating-linear-gradient(120deg, var(--accent) 0 3px, transparent 3px 8px);
+    animation: none;
+  }
+}
 #panel-local .local-hardware { grid-column: 2; grid-row: 2; }
 #panel-local .local-plan { grid-column: 2; grid-row: 3; }
 #panel-local .local-performance { grid-column: 1 / -1; scroll-margin-top: 80px; }

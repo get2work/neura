@@ -138,8 +138,8 @@ def _verify(stop: threading.Event, path: Path, item: File) -> bool:
     raise asyncio.CancelledError
 
 
-def _inspect(stop, files: dict[Path, File]) -> list[Path]:
-    pending = []
+def _inspect(stop, files: dict[Path, File]) -> dict[Path, int]:
+    pending = {}
     needed = 0
     for folder in {path.parent for path in files}:
         if not _check(folder, directory=True):
@@ -155,8 +155,8 @@ def _inspect(stop, files: dict[Path, File]) -> list[Path]:
             if _check(part) or not _verify(stop, path, item):
                 raise WeightError("local_disk", "Cached model verification failed. Check the local weights folder.")
         else:
-            pending.append(path)
-            needed += item.size - _offset(part, item)
+            pending[path] = _offset(part, item)
+            needed += item.size - pending[path]
     _space(next(iter(files)).parent, needed)
     return pending
 
@@ -181,7 +181,9 @@ async def _transfer(http, url: str, item: File, part: Path, report: Callable[[in
     offset = await _blocking(lambda stop: _offset(part, item))
     if offset == item.size:
         return
+    report(offset)
     async with _response(http, url, offset) as response:
+        restart = offset > 0 and response.status == 200
         if response.status == 206:
             expected = f"bytes {offset}-{item.size - 1}/{item.size}"
             if not offset or response.headers.get("Content-Range") != expected:
@@ -196,12 +198,18 @@ async def _transfer(http, url: str, item: File, part: Path, report: Callable[[in
         stack = ExitStack()
         try:
             dest = await _blocking(_open, stack, part, item, offset)
+            if restart:
+                report(0)  # Only after truncating the old partial.
+            last = None
             async for chunk in response.content.iter_chunked(_CHUNK):
                 offset += len(chunk)
                 if offset > item.size:
                     raise WeightError("local_download", _INVALID)
                 await _blocking(lambda stop, data: dest.write(data), chunk)
-                report(offset)
+                now = time.monotonic()
+                if last is None or now - last >= 0.5 or offset == item.size:
+                    report(offset)
+                    last = now
         finally:
             await _blocking(lambda stop: stack.close())
         if offset != item.size:
@@ -224,21 +232,18 @@ async def fetch(http, repo: str, revision: str, files: dict[Path, File], progres
     if not pending:
         progress("Using verified cached model files offline")
     total = sum(item.size for item in files.values())
-    done = total - sum(files[p].size for p in pending)
-    last = 0.0
+    done = total - sum(files[p].size - offset for p, offset in pending.items())
 
     def report(count: int) -> None:
-        nonlocal last
-        now = time.monotonic()
-        if now - last >= 0.5 or done + count == total:
-            progress(f"Downloading model: {done + count:,} of {total:,} bytes")
-            last = now
+        progress(f"Downloading model: {done + count:,} of {total:,} bytes")
 
     # Validate the small config and index before starting any multi-GB shard.
-    for path in pending:
+    for path, saved in pending.items():
         if check_snapshot and path.suffix == ".safetensors":
+            progress("Checking model configuration and index")
             await _blocking(check_snapshot, files)
             check_snapshot = None
+        done -= saved  # The transfer reports absolute offsets, including any resumed bytes.
         item = files[path]
         part = path.with_name(path.name + ".part")
         url = f"{_HUB}/{repo}/resolve/{revision}/{item.remote}"
@@ -247,4 +252,5 @@ async def fetch(http, repo: str, revision: str, files: dict[Path, File], progres
         progress(f"Verifying model: {done:,} of {total:,} bytes")
         await _blocking(_publish, part, path, item)
     if check_snapshot:
+        progress("Checking model configuration and index")
         await _blocking(check_snapshot, files)

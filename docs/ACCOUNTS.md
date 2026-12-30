@@ -154,6 +154,15 @@ While somebody signs in in an account's Chrome, requests for that account get a 
 
 Each account needs a Qwen login of its own. The first login the proxy sees in an account's Chrome stays that account's. Another login there, or one that another account already has, is refused with an error. So is every request while Qwen does not say whose login it is.
 
+## Qwen on paired devices
+
+To chat from a Mac through a Flow Z13 that's already signed in, [pair the computers and share from the Z13](LOCAL.md#qwen-on-separate-computers). Don't add the Z13's login on the Mac. Use **Accounts** directly on each computer. Pairing alone leaves Qwen sharing off, including for existing pairs.
+
+- **On the host**, under **Share from this computer**, choose one enabled, signed-in browser account per trusted hub. The default browser account works too. Keep the chosen account's browser running for the hub to use it. If the account is missing, open its Chrome on the host, check the sign-in and choose **Refresh sharing**. **Switch account** replaces the previous choice. **Revoke** ends Qwen access for that hub without unpairing it.
+- **On the hub**, use **Chat** beside the host under **Chat through another computer**, or **Chat → Qwen on device**. This opens a separate text conversation. It doesn't add an account to the hub's groups or change where ordinary requests go. There's no Qwen Code, API key, group rotation or fallback to another account.
+
+**Trust both computers.** Neura doesn't copy existing chat history, but the host and Qwen receive the full text of this dialog on every send. Anyone using the hub can spend the host account's quota. The hub can't browse the host's profile or old chats, and the login stays on the host. But Qwen's memory and personalization can reveal information in replies, and the conversation may stay in the host account's history.
+
 ## Groups
 
 A group is a list of accounts, and the projects that use them. What a project sends goes only to accounts of its group, except when you [name an account yourself](#choosing-an-account).
@@ -286,6 +295,7 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
 ## What never moves
 
 - A request that names an account (`X-Qwen-Account`).
+- A [paired Qwen chat](#qwen-on-paired-devices).
 - A request with a `conversation_id` or `parent_id`, or Qwen `files` ids. They belong to one login.
 - A request with its own Qwen API key.
 - A request in no group, or from a client that may not choose an account.

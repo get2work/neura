@@ -4,7 +4,7 @@ import { field, openDialog } from "./dialog.js";
 import { badge, el, fill, fmtBytes, fmtFull, fmtInt, plural, setBadge, setText } from "./dom.js";
 import { stopOnly } from "./local_devices.js";
 import { addGuide } from "./local_options.js";
-import { createComparison, promptTested } from "./model_comparison.js";
+import { createComparison, measure, promptTested, rankingSummary, TRIAL_METRICS, trialMetric } from "./model_comparison.js";
 import { button, outcome } from "./setup_parts.js";
 
 export const ASSISTANCE = "Settings → Models & answers → Local assistance";
@@ -32,9 +32,9 @@ const METRICS = {
   tokens_per_watt: ["Tokens per watt"], peak_ram_gb: ["Peak RAM", " GiB"], peak_vram_gb: ["Peak VRAM", " GiB"],
   peak_swap_gb: ["Peak swap", " GiB"], peak_power_w: ["Peak power", " W"], peak_temperature_c: ["Peak temperature", " °C"],
   peak_cpu_percent: ["Peak CPU", "%"], peak_gpu_percent: ["Peak GPU", "%"],
+  ...TRIAL_METRICS,
 };
 const known = (value) => Number.isFinite(value) && value >= 0;
-const measure = (value, unit = "") => known(value) ? `${fmtInt(value)}${unit}` : "Unavailable";
 const note = (text) => el("p", { class: "panel-sub", text });
 const toolbar = (...items) => el("div", { class: "toolbar" }, items);
 const context = (value) => known(value) ? `${fmtInt(value)} tokens` : "";
@@ -218,6 +218,7 @@ function createMonitor(detect) {
 }
 
 function reading(metrics, key) {
+  if (Object.hasOwn(TRIAL_METRICS, key)) return trialMetric(metrics, key);
   const value = metrics?.[key];
   return key === "cache_hit_rate" && known(value) ? value * 100 : value;
 }
@@ -244,6 +245,17 @@ function scoreText(metrics, includeRetention = true) {
     includeRetention && retained && verified_context > 0 && `Retained prompt: ${context(verified_context)}`].filter(Boolean).join(" · ");
 }
 
+function metricFacts(metrics, fields) {
+  return Object.entries(fields).map(([key, [label, unit]]) => {
+    const value = reading(metrics, key);
+    return known(value) && `${label}: ${measure(value, unit)}`;
+  }).filter(Boolean);
+}
+
+function trialScore(metrics, includeRetention = true) {
+  return [scoreText(metrics, includeRetention), ...metricFacts(metrics, TRIAL_METRICS)].join(" · ");
+}
+
 function measuredWinner(row, { benchmark, settings, engine, accelerator }) {
   const repo = settings.model || benchmark.models?.[0]?.model;
   const { metrics } = row;
@@ -262,20 +274,17 @@ function optimizedChoice(best, data) {
   const baseline = benchmark.results.find((row) => row.id === benchmark.baseline_id && row.objective === "optimize"
     && !row.stale && row.validated && row.context === best.context && row.metrics?.retained);
   const comparison = baseline && (baseline.id === best.id ? "Baseline settings selected"
-    : `Baseline at the same window: ${scoreText(baseline.metrics, false)}`);
+    : `Baseline at the same window: ${trialScore(baseline.metrics, false)}`);
   const lower = best.context < benchmark.target_context && `Below the requested ${context(benchmark.target_context)}`;
   return [best.repo || settings.model || data.model_id, [describe(best), lower].filter(Boolean).join(" · "), settingsText(best.settings),
-    tuningText(best.settings, settings), scoreText(best.metrics), comparison].filter(Boolean);
+    tuningText(best.settings, settings), trialScore(best.metrics), comparison].filter(Boolean);
 }
 
 function resultRow(row, metric, peak, best) {
   const { metrics } = row;
   const value = reading(metrics, metric);
   const [, unit] = METRICS[metric];
-  const facts = Object.entries(METRICS).map(([key, [label, suffix]]) => {
-    const n = reading(metrics, key);
-    return known(n) && `${label}: ${measure(n, suffix)}`;
-  });
+  const facts = metricFacts(metrics, METRICS);
   const optimized = row.objective === "optimize";
   if (optimized && !promptTested(metrics)) facts.push("Retained: Not tested");
   else if (typeof metrics?.retained === "boolean") facts.push(`Retained: ${metrics.retained ? "Yes" : "No"}`);
@@ -291,7 +300,7 @@ function resultRow(row, metric, peak, best) {
   const details = el("details", { "data-id": row.id }, el("summary", {}, label, tuning && [el("br"), tuning]),
     note([fmtFull(row.at), !optimized && row.repo, row.revision, !optimized && settingsText(row.settings)].filter(Boolean).join(" · ")),
     optimized && note(scoreText(metrics)),
-    note(facts.filter(Boolean).join(optimized ? "\n" : " · ") || "No measurements reported."));
+    note(facts.join(optimized ? "\n" : " · ") || "No measurements reported."));
   const meter = known(value) && peak > 0 && el("meter", { class: "usage-meter", max: peak, value, "aria-hidden": "true" });
   return el("li", { class: "lab-trial" }, details,
     el("div", { class: "lab-score num" }, row.stale ? badge("Stale", "warn") : row.validated === false ? badge("Unverified", "warn") : row === best && badge("Recommended", "ok"),
@@ -333,6 +342,29 @@ function createHistory() {
   return { node, update };
 }
 
+function readyManaged(data) {
+  return data.settings.mode === "managed" && data.state === "ready" && data.verified === true;
+}
+
+function strixWorker(data) {
+  return readyManaged(data) && data.engine === "llama" && data.accelerator === "vulkan"
+    && data.plan?.tuning_target === "strix_halo_395";
+}
+
+function optimizerDevice(data) {
+  const strix = strixWorker(data);
+  const gpu = strix ? "Detected: Ryzen AI Max+ 395 · Radeon 8060S" : data.hardware?.gpu;
+  const engine = strix ? { engine: data.engine, version: data.version } : data;
+  return [gpu, runtime(engine), strix && "Vulkan shared-memory trials at the same precision"].filter(Boolean).join(" · ");
+}
+
+function ranking(data, size) {
+  const median = "median generation speed over 3 short prompts.";
+  if (!strixWorker(data) || size < 32768) return `Rank by 4 correctness checks, then ${median}`;
+  return `Rank by 4 correctness checks, then long-prompt input rate (verified prompt tokens ÷ time to first token), then ${median} `
+    + `Skip input rate for fits below ${context(32768)} or if any eligible trial for that model lacks timing.`;
+}
+
 function createOptimizer(start, changed, withTarget, remote) {
   const input = el("input", { class: "input num", type: "number", id: "local-target_context", min: 512, max: 1048576,
     step: 1, autocomplete: "off", required: true });
@@ -345,8 +377,8 @@ function createOptimizer(start, changed, withTarget, remote) {
   const check = el("label", { class: "check", for: fit.id }, fit, "Find a fit");
   const run = button(OPTIMIZE, start, "btn btn-primary");
   const host = note();
-  const hint = el("p", { class: "panel-sub", id: "local-fit-hint", text:
-    "Rank by correctness checks, then median generation speed. Find a fit tests smaller windows if needed. Review before applying." });
+  const hint = el("p", { class: "panel-sub", id: "local-fit-hint" });
+  run.setAttribute("aria-describedby", hint.id);
   const node = el("div", { class: "lab-optimizer", role: "group", "aria-label": OPTIMIZE },
     toolbar(target.node, check, run), hint, host);
   const read = () => ({ target_context: Number(input.value), ...(fit.checked && { find_fit: true }) });
@@ -379,7 +411,8 @@ function createOptimizer(start, changed, withTarget, remote) {
     target.set(settings.mode === "managed" ? error : "");
     const hold = settings.memory_override ? "Turn off memory override and save before optimizing."
       : typeof config_stamp !== "string" || !/^[a-f0-9]{64}$/.test(config_stamp) ? "Refresh the saved setup before optimizing." : "";
-    const device = [!remote && "This proxy", data.hardware?.gpu, runtime(data)].filter(Boolean).join(" · ");
+    setText(hint, `${ranking(data, size)} Find a fit tests smaller windows if needed. Review before applying.`);
+    const device = [!remote && "This proxy", optimizerDevice(data)].filter(Boolean).join(" · ");
     const notice = "Local chat may pause for a long time. Keep Neura running. You can still use Qwen or other devices.";
     setText(host, withTarget([device, hold || notice].filter(Boolean).join(" · ")));
     input.disabled = fit.disabled = blocked;
@@ -394,7 +427,7 @@ function identity(data) {
   const hw = data.hardware || {};
   // A new sample of free memory or disk space doesn't mean a new device.
   return JSON.stringify([data.host, data.device, data.host_id, data.device_id, data.settings, data.model_id,
-    hw.platform, hw.arch, hw.os_version, hw.cpu, hw.ram_gb, hw.gpu, hw.vram_gb, hw.driver_version,
+    hw.platform, hw.arch, hw.os_version, hw.cpu, hw.ram_gb, hw.memory_speed_mts, hw.gpu, hw.vram_gb, hw.driver_version,
     data.engine, data.accelerator, data.version, data.revision, data.effective]);
 }
 
@@ -417,12 +450,15 @@ function question(action, data, objective, best, target) {
   if (action === "benchmark/apply") {
     const choice = best.objective === "optimize" ? optimizedChoice(best, data)
       : [best.repo || settings.model || data.model_id, describe(best), settingsText(best.settings)].filter(Boolean);
+    const order = best.objective === "optimize" && typeof best.metrics.context_priority === "boolean"
+      && rankingSummary(data.benchmark.results.filter((row) => row.run_id === best.run_id && row.model_index === 1
+        && row.metrics && data.benchmark.run_ids.includes(row.id)));
     return ["Apply the recommendation?", ["Stop the current server and restart offline with:",
-      choice.flatMap((line, index) => index ? [el("br"), line] : el("strong", { text: line })),
+      choice.flatMap((line, index) => index ? [el("br"), line] : el("strong", { text: line })), order,
       `Save these settings only after startup checks pass. If they fail, the proxy will try to restore the previous server.${warning}`], "Apply settings"];
   }
   if (objective === "optimize") {
-    const device = [data.hardware?.gpu, runtime(data), settings.quant, settingsText(settings)].filter(Boolean).join(" · ");
+    const device = [optimizerDevice(data), settings.quant, settingsText(settings)].filter(Boolean).join(" · ");
     const window = target.find_fit ? "Find a fit adds a limited search for smaller windows, not a guaranteed maximum." : "Test only this exact window.";
     const extra = queueLabels(data, target.model_ids || []);
     return ["Optimize for context?", [
@@ -432,7 +468,7 @@ function question(action, data, objective, best, target) {
         [el("br"), label, revision && [" · ", el("span", { title: revision, text: shortRevision(revision) })]])],
       [el("strong", { text: `Target: ${context(target.target_context)}` }), el("br"), window],
       "Test 1 to 6 eligible configurations per model with fixed accelerator, concurrency and precision. Synthetic prompts run locally, offline.",
-      "Check retention near the limit. Rank by 4 correctness checks, then median generation speed over 3 short prompts.",
+      `Check retention near the limit. ${ranking(data, target.target_context)}`,
       [el("strong", { text: "Trials interrupt local chat" }), " and may restart the server. Neura restores the original setup."],
       "Only the current model’s winner can be applied, after your review.",
     ], "Run benchmark"];
@@ -519,7 +555,7 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     if (!data) return;
     const bench = data.benchmark;
     const managed = data.settings.mode === "managed";
-    const ready = managed && data.state === "ready" && data.verified === true;
+    const ready = readyManaged(data);
     const testing = bench?.busy || bench?.state === "running" || bench?.state === "cancelling";
     const unavailable = !bench || bench.state === "unavailable";
     const changed = dirty();
@@ -685,7 +721,8 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     const reset = scope !== key;
     scope = key;
     const stamp = JSON.stringify([scope, data.config_stamp, data.state, data.verified, data.active, data.queued, data.can_restore, bench.state, bench.busy, best, dirty(),
-      bench.run_id, bench.target_context, bench.fit_context, bench.find_fit, bench.baseline_id, data.plan?.context?.native, data.can_remove, data.assistant]);
+      bench.run_id, bench.target_context, bench.fit_context, bench.find_fit, bench.baseline_id, data.plan?.context?.native, data.plan?.tuning_target,
+      data.can_remove, data.assistant]);
     if (stamp !== previous) revision++;
     previous = stamp;
     if (reset || refreshing) {

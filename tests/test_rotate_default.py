@@ -170,6 +170,9 @@ async def record(monkeypatch, caplog, who: str, what: str, stream: bool, **chang
     """Everything that anybody gets to see of it: the client, Qwen, whoever reads /health, the dashboard or the log."""
     caplog.set_level(logging.INFO)
     async with office(monkeypatch, who, **WHAT[what] | changes) as it:
+        if what == "block":
+            # Compare retry_after at the same point in the cooldown, even on a slow disk.
+            monkeypatch.setattr(it.state.captcha, "_clock", lambda: 1_800_000_000.0)
         caplog.clear()
         async with it.app.router.lifespan_context(it.app):
             replies = await happens(it, what, stream)

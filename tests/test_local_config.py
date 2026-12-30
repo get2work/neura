@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from qwen_proxy.local import config, hardware
+from qwen_proxy.local import config, hardware, results
 from qwen_proxy.local.config import Config, presets
 from qwen_proxy.providers.errors import ProviderError
 from qwen_proxy.settings import Settings, config_dir, set_settings
@@ -210,7 +210,7 @@ def test_catalog_resolves_exact_variants_without_mutating_defaults():
 
 @pytest.fixture
 def probes(monkeypatch):
-    def fake(system, arch, *, ram=64, smi="", cpu="", gpu=None, devices=None, model="", cores=None):
+    def fake(system, arch, *, ram=64, smi="", cpu="", gpu=None, devices=None, model="", cores=None, memory=None):
         monkeypatch.setenv("ProgramFiles", "program-root")
         monkeypatch.setenv("ProgramData", "data-root")
         monkeypatch.setattr(hardware, "platform", SimpleNamespace(system=lambda: system, machine=lambda: arch,
@@ -241,10 +241,12 @@ def probes(monkeypatch):
                     assert command[5] not in ("metal", "rocm")
                 result = json.dumps((devices or {}).get(command[5], []))
             elif command[0].endswith("powershell.exe"):
-                assert "-NoProfile" in command and "Win32_PhysicalMemory" in command[-1]
+                assert "-NoProfile" in command and command[-1].count("Win32_PhysicalMemory") == 1
+                assert "-Property Capacity,ConfiguredClockSpeed,Speed" in command[-1]
+                assert "SerialNumber" not in command[-1]
                 assert "NumberOfCores" in command[-1] and "NumberOfLogicalProcessors" in command[-1]
                 result = json.dumps({"ram": ram << 30, "free": (ram-4) << 30, "cpu": cpu, "gpu": gpu,
-                                     "model": model, "physical": cores[0] if cores else None,
+                                     "model": model, "memory": memory, "physical": cores[0] if cores else None,
                                      "logical": cores[1] if cores else None, "hostname": "SECRET"})
             elif command[0] == "/usr/bin/vm_stat":
                 result = "page size of 16384 bytes\nPages free: 3276800.\nPages inactive: 655360."
@@ -279,9 +281,13 @@ def test_m5_pro_prefers_mlx_or_metal_for_gguf(probes):
 
 
 def test_flow_z13_installed_memory_not_adapter_ram(probes):
-    hw = probes("Windows", "AMD64", ram=128, cpu="AMD Ryzen AI MAX+ 395 w/ Radeon 8060S",
+    cpu = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+    hw = probes("Windows", "AMD64", ram=128, cpu=cpu, cores=(16, 32), model="ROG Flow Z13 GZ302EA",
+                memory=[{"configured": 8000, "speed": 8533}, {"configured": 8000.0, "speed": 8000}],
                 gpu=["Microsoft Basic Display Adapter", "AMD Radeon(TM) 8060S Graphics"],
                 devices={"vulkan": [{"vendor": "amd", "name": "AMD Radeon(TM) 8060S Graphics", "total": 96 << 30}]})
+    assert hw["cpu"] == cpu and (hw["physical_cores"], hw["logical_cores"]) == (16, 32)
+    assert hw["memory_speed_mts"] == 8000 and type(hw["memory_speed_mts"]) is int
     assert hw["gpu_vendor"] == "amd" and hw["recommended_accelerator"] == "vulkan" and not hw["rocm_available"]
     assert hw["ram_available_gb"] == 124 and hw["vram_available_gb"] is None
     assert hw["platform"] == "Windows" and hw["arch"] == "x86_64"
@@ -292,6 +298,46 @@ def test_flow_z13_installed_memory_not_adapter_ram(probes):
     assert hardware.choose(conf, hw) == "llama"
     with pytest.raises(ProviderError):
         hardware.choose(conf, dict(hw, ram_gb=32, vram_gb=32))
+
+
+@pytest.mark.parametrize("memory,expected", [
+    ([{"configured": 0, "speed": 6400}, {"speed": 6400}], 6400),
+    ([{"configured": 8000}, {"configured": None, "speed": 8000}], 8000),
+    ([{"configured": 4000, "speed": 8000}], 4000),
+    ([{"configured": 6400, "speed": 8000}, {"configured": 8000, "speed": 8000}], None),
+    ([{"configured": 8000}, {"speed": 0}], None),
+    ([{"configured": 8000}, None], None),
+    ([{"configured": False, "speed": 8000}], None),
+    ([{"configured": 8000.5}], None), ([{"configured": -1}], None), ([{"configured": 1}], None),
+    ([{"configured": 65535, "speed": 8000}], None), ([{"speed": 2**32 - 1}], None),
+    ([{"configured": "8000"}], None), ([{"speed": "SECRET"}], None), ([], None), (None, None),
+])
+def test_windows_reported_memory_speed(probes, memory, expected):
+    hw = probes("Windows", "AMD64", ram=128, cpu="AMD Ryzen AI MAX+ 395", memory=memory)
+    assert hw["memory_speed_mts"] == expected and hw["ram_gb"] == 128
+    assert "memory" not in hw and "SECRET" not in json.dumps(hw)
+
+
+def test_optimization_requires_same_reported_memory_speed(probes):
+    hw = probes("Windows", "AMD64", memory=[{"configured": 8000}])
+    conf = Config(mode="managed", engine="llama", accelerator="vulkan", context=4096)
+    worker = SimpleNamespace(version="b13810", revision="a" * 40)
+    current = results.identity(conf, hw, "llama", worker)
+    metrics = dict(retained=True, verified_context=3968, context_prompt_tokens=3968)
+    run = dict(model_index=1, target_context=4096, find_fit=False, baseline=True, run_id="abc", reason="")
+    row = results.record(current, conf, "vulkan", conf, "optimize", True, metrics, True, optimization=run)
+    assert results.candidate(row, conf, "vulkan", current) == conf
+    for speed in (7500, None):
+        other = results.identity(conf, dict(hw, memory_speed_mts=speed), "llama", worker)
+        assert results.candidate(row, conf, "vulkan", other) is None
+
+
+@pytest.mark.parametrize("system,arch", [("Windows", "AMD64"), ("Linux", "x86_64"), ("Darwin", "arm64")])
+def test_unknown_speed_preserves_hardware_identity(probes, system, arch):
+    hw = probes(system, arch)
+    assert hw["memory_speed_mts"] is None
+    legacy = {key: value for key, value in hw.items() if key != "memory_speed_mts"}
+    assert results.hardware_key(hw) == results.hardware_key(legacy)
 
 
 def test_amd_unified_cpu_name_is_not_runtime_evidence(probes):

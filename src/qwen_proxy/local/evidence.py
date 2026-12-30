@@ -32,6 +32,7 @@ class Evidence:
         self.loading = False
         self.error = ""
         self._layers: int | None = None
+        self._layers_total: int | None = None
         self._gpu = ""
         self._cpu = self._allocated = False
         self._reported: dict[str, int | str | None] = {}
@@ -56,6 +57,8 @@ class Evidence:
         values = {k: v for k, v in self._reported.items() if v is not None}
         if self._layers is not None and self.accelerator != "unknown":
             values["gpu_layers"] = self._layers
+            if self._layers_total is not None:
+                values["gpu_layers_total"] = self._layers_total
         return values
 
     def _line(self, line: str) -> None:
@@ -68,8 +71,13 @@ class Evidence:
         if self.engine == "llama":
             if line.startswith(("load_tensors:", "llama_model_loader:")):
                 self.loading = True
-            if match := _OFFLOAD.fullmatch(line):
-                self._layers = int(match[1]) if int(match[1]) <= int(match[2]) else None
+            if line.startswith("load_tensors: offloaded "):
+                self._layers = self._layers_total = None
+                if match := _OFFLOAD.fullmatch(line):
+                    layers, total = int(match[1]), int(match[2])
+                    if total and layers <= total:
+                        self._layers = layers
+                        self._layers_total = total if layers else None
                 self._reported.clear()
                 self._cpu = False
                 self._gpu = ""

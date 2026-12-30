@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import Iterator
 
@@ -10,6 +11,36 @@ from . import context, runtime_options
 from .config import Config
 
 MAX_TRIALS = 6
+
+
+def _strix_adapters(machine: dict) -> list[dict]:
+    if (not isinstance(machine, dict) or machine.get("platform") != "Windows"
+            or machine.get("arch") not in ("x86_64", "amd64", "AMD64") or machine.get("vulkan_available") is not True):
+        return []
+    cpu = machine.get("cpu")
+    devices = machine.get("gpu_devices")
+    if (not isinstance(cpu, str) or not re.search(r"\bRyzen\s+AI\s+Max\s*\+\s*395\b", cpu, re.I)
+            or not isinstance(devices, list)):
+        return []
+    if any(not isinstance(gpu, dict) or not isinstance(gpu.get("runtimes"), list) for gpu in devices):
+        return []
+    return [gpu for gpu in devices if "vulkan" in gpu["runtimes"]]
+
+
+def ambiguous_vulkan(machine: dict) -> bool:
+    # llama.cpp can exclude the integrated GPU even when Vulkan lists it first.
+    devices = _strix_adapters(machine)
+    return len(devices) > 1 and any(gpu.get("unified") is True for gpu in devices)
+
+
+def strix_halo(machine: dict) -> bool:
+    devices = _strix_adapters(machine)
+    if len(devices) != 1:
+        return False
+    gpu = devices[0]
+    name = gpu.get("name")
+    return (gpu.get("vendor") == "amd" and gpu.get("unified") is True and isinstance(name, str)
+            and bool(re.search(r"\bRadeon(?:\(TM\))?\s+8060S\b", name, re.I)))
 
 
 def target(config: Config, tokens: int, *, find_fit: bool = False) -> Config:
@@ -77,11 +108,51 @@ def _choices(config: Config, cores: int | None = None) -> Iterator[Config]:
             yield replace(config, gpu_layers=max(1, len(layout.layers) // 2))
 
 
-def variants(config: Config, machine: dict) -> list[Config]:
+def valid_layer_total(config: Config, total: int | None) -> bool:
+    # The attention layout excludes the output and optional NextN layer. Only the worker knows the total.
+    layout = context.layout(config)
+    return type(total) is int and layout is not None and total - len(layout.layers) in (1, 2)
+
+
+def _strix_choices(config: Config, cores: int | None = None, *, large: bool = True,
+                   gpu_layers_total: int | None = None) -> list[Config]:
+    values = config.tuning
+    layers = config.gpu_layers
+    if (layers == -1 and valid_layer_total(config, gpu_layers_total)
+            and not {"gpu_reserve_mb", "cpu_moe"}.intersection(values)):
+        layers = gpu_layers_total
+
+    # Keep a lower-workspace automatic placement in contention if full offload won't fit.
+    trials = [config]
+    menu = [(config.gpu_layers, 1024, 256, 0), (layers, 2048, 512, 0)]
+    if large and config.context >= 4096:
+        menu.append((layers, 4096, 1024, 0))
+    if not {"threads", "threads_batch", "cpu_mask"}.intersection(values):
+        menu.extend([(layers, 2048, 512, 8), (config.gpu_layers, 1024, 256, 16)])
+    for placement, batch, micro, threads in menu:
+        if cores is not None and threads > cores:
+            continue
+        tuning = {"flash_attention": "on", "kv_offload": "on", **values}
+        if not {"batch", "ubatch"}.intersection(values):
+            tuning.update(batch=min(config.context, batch), ubatch=256 if config.context < 1024 else micro)
+        if threads:
+            tuning.update(threads=threads // 2, threads_batch=threads)
+        trial = replace(config, tuning=tuning, gpu_layers=placement)
+        if trial not in trials:
+            trials.append(trial)
+    return trials
+
+
+def variants(config: Config, machine: dict, *, gpu_layers_total: int | None = None) -> list[Config]:
     """The coordinator checks fresh memory budgets after unloading, before each launch."""
     selected = target(config, config.context)
     cores = machine.get("physical_cores")
-    return list(_choices(selected, cores if type(cores) is int else 0))[:MAX_TRIALS]
+    cores = cores if type(cores) is int and cores > 0 else 0
+    if selected.engine == "llama" and selected.accelerator == "vulkan" and strix_halo(machine):
+        speed = machine.get("memory_speed_mts")
+        return _strix_choices(selected, cores, large=type(speed) is int and 8000 <= speed <= 16000,
+                              gpu_layers_total=gpu_layers_total)
+    return list(_choices(selected, cores))[:MAX_TRIALS]
 
 
 def valid_change(base: Config, trial: Config) -> bool:
@@ -90,6 +161,8 @@ def valid_change(base: Config, trial: Config) -> bool:
         selected = target(base, trial.context)
         # Validate types before equality: e.g. True compares equal to a thread count of 1.
         target(trial, trial.context)
-        return trial in _choices(selected)
+        return trial in _choices(selected) or (
+            selected.engine == "llama" and selected.accelerator == "vulkan"
+            and trial in _strix_choices(selected, gpu_layers_total=trial.gpu_layers))
     except (ProviderError, TypeError, ValueError):
         return False

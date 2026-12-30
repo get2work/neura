@@ -149,7 +149,7 @@ def completion_payload(request: ChatRequest, *, chat_id: str, prompt: str, chat_
     config = feature_config(request.reasoning_effort, request.thinking_mode)
     if chat_type == "search":
         config["auto_search"] = True  # also without thinking, where feature_config leaves it out
-    elif request.tools:
+    elif request.tools or request.kind == "paired":
         # Web search pulls tens of thousands of tokens in and makes the model answer instead of calling.
         config["auto_search"] = False
     message: dict[str, Any] = {

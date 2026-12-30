@@ -303,7 +303,7 @@ async def test_selected_start_uses_normal_authenticated_smoke_and_verified_limit
 
 @pytest.mark.parametrize("failure,code", [("open", "local_validation"), ("smoke", "local_validation"),
                                           ("capped", "local_validation"), ("cpu", "local_accelerator"),
-                                          ("unknown", "local_accelerator"), ("old", "local_build"),
+                                          ("unknown", "local_accelerator_unverified"), ("old", "local_build"),
                                           ("revision", "local_format"), ("update", "invalid_settings")])
 async def test_failed_selection_never_activates_or_provisions(selected, fake, failure, code):
     fake.fail = failure

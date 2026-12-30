@@ -1228,11 +1228,15 @@ async def _watch_account() -> None:
             log.debug("account check skipped: %s", exc)
 
 
-async def _background(browser_done: asyncio.Event) -> None:
+async def _background(browser_done: asyncio.Event, app: FastAPI) -> None:
     try:
         await _start_browser()
     finally:
         browser_done.set()
+    if get_settings().ui:
+        from . import shared_web
+
+        await shared_web.resume(app)
     await _watch_account()
 
 
@@ -1288,6 +1292,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         from ..chat_log import CHATS
 
         CHATS.start()
+        app.state.shared_turns = set()
         settings = get_settings()
         if settings.ui:
             eventlog.install()
@@ -1301,7 +1306,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                      "and a restart switch that off", ", ".join(group.name for group in groups), program())
         # In the background, so the server answers at once; a request meanwhile waits for the same browser.
         browser_done = asyncio.Event()
-        starting = asyncio.ensure_future(_background(browser_done)) if backend_factory is None else None
+        starting = asyncio.ensure_future(_background(browser_done, app)) if backend_factory is None else None
         if starting is None:
             browser_done.set()
         checking = asyncio.ensure_future(_watch_updates()) if backend_factory is None else None
@@ -1319,6 +1324,9 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                             log.warning("Could not start device pairing.")
                     yield
                 finally:
+                    turns, app.state.shared_turns = app.state.shared_turns, None
+                    for turn in turns:
+                        turn.cancel()
                     app.state.ui.live.cancel()
                     await write_records(RECORDS_SECONDS)  # first: the process may be ended before the rest is done
         finally:
@@ -1840,6 +1848,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         return list(await (await get_backend()).fetch_models())
 
     providers = app.state.providers = Registry(qwen_chat, qwen_text, qwen_catalog)
+    app.state.shared_backend = get_backend
+    app.state.shared_turns = set()
     app.state.pairing = pair_api.create_pairing(app)
 
     def qwen_only(request: Request, body: dict[str, Any]) -> None:

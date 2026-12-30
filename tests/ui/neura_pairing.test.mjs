@@ -133,6 +133,7 @@ test("automatic sharing requires approval, defaults to view only and expires wit
   t.after(() => { if (original) Object.defineProperty(navigator, "clipboard", original); else delete navigator.clipboard; });
   await click(share);
   assert.equal(by(".pair-mode").textContent, "View only");
+  assert.match(by(".pair-grants").textContent, /Local models.*View only.*Qwen.*revoke.*Accounts/);
   assert.ok(document.querySelectorAll(".pair-grants input").every((item) => !item.checked));
   await click("Create code");
   assert.match(by("dialog").textContent, /192\.168\.1\.31.*Station.*View only/);
@@ -195,7 +196,10 @@ test("host grants, revoke and forget target only the selected relationship, neve
   const target = by(".device-target strong");
   assert.match(target.textContent, /Switch back/);
   assert.doesNotMatch(by(".pair-links").textContent, /5{32}|Manage/);
+  assert.match(by(".pair-links").textContent, /Qwen.*revoke.*Accounts/);
+  assert.match(by(".pair-name").textContent, /Local models.*View only/);
   await click("Edit permissions");
+  assert.match(by(".pair-grants").textContent, /Local models.*View only.*Qwen.*revoke.*Accounts/);
   check(2, true);
   await click("Save permissions");
   assert.match(by("dialog").textContent, /Desk.*download.*install/);
@@ -371,10 +375,12 @@ test("a delayed session or invite result cannot survive leaving the tab", async 
 test("missing API leaves legacy devices available; refresh reconnects without overlapping reads", async (t) => {
   const { data, tick } = await setup(t, { denied: 404 });
   assert.ok(button(share).disabled);
-  data.devices = [{ ...host, binding: "a".repeat(64), online: false }];
+  data.devices = [{ ...hub, binding: "a".repeat(64), online: true, snapshot: {} },
+    { ...host, binding: "a".repeat(64), online: false }];
   const slow = Promise.withResolvers();
   data.pending = slow.promise;
   await click("Refresh devices");
+  assert.match(by(".device-grid").textContent, /Local models.*View only/);
   assert.match(by(".device-grid").textContent, /Lab.*Offline/);
   const reads = () => data.reads.filter((url) => url === path).length;
   assert.equal(reads(), 2);

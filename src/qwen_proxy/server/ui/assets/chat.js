@@ -10,6 +10,7 @@ import { render as markdown, settled } from "./markdown.js";
 import { MAX_DOCUMENTS, MAX_IMAGES, MAX_FILE_BYTES, LOCAL_IMAGES, LIMITS_TEXT, attachment, filesFrom, read, cancel, part, chip, sentList, isText } from "./attachments.js";
 import { MODEL_LIMIT, WEB_CHECK, WEB_VERIFY, baseOf, limitFor, limitName, untilText, backText, clockText, liveText } from "./limits.js";
 import { chatRoutes, routeOf } from "./chat_routes.js";
+import { openDeviceChat } from "./device_qwen_chat.js";
 
 const VISION_LIMITS = `up to ${MAX_IMAGES} PNG, JPEG, GIF or WebP images per message, ${fmtBytes(MAX_FILE_BYTES)} each`;
 const QUIET_MS = 4000;
@@ -189,7 +190,9 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
     el("div", { class: "chat-head" },
       el("div", { class: "panel-title" }, el("h2", { text: "Chat" })),
       el("div", { class: "chat-model" }, routes.provider, picker, routeBadge),
-      el("span", { class: "spacer" }), keyButton, newButton),
+      el("span", { class: "spacer" }),
+      el("button", { class: "btn btn-sm", type: "button", text: "Qwen on device", "aria-haspopup": "dialog", onclick: () => openDeviceChat() }),
+      keyButton, newButton),
     routes.status,
     limitNote,
     keyRow,

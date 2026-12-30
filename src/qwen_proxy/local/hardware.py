@@ -216,7 +216,8 @@ if __name__ == "__main__":
 
 # AdapterRAM is a 32-bit field and is particularly misleading for shared memory.
 _WINDOWS_INFO = """
-$ram = (Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum
+$memory = @(Get-CimInstance Win32_PhysicalMemory -Property Capacity,ConfiguredClockSpeed,Speed)
+$ram = ($memory | Measure-Object Capacity -Sum).Sum
 $computer = Get-CimInstance Win32_ComputerSystem -Property Model,TotalPhysicalMemory
 if (!$ram) { $ram = $computer.TotalPhysicalMemory }
 $cpus = @(Get-CimInstance Win32_Processor -Property Name,NumberOfCores,NumberOfLogicalProcessors)
@@ -225,6 +226,9 @@ $cpus = @(Get-CimInstance Win32_Processor -Property Name,NumberOfCores,NumberOfL
     physical = ($cpus | Measure-Object NumberOfCores -Sum).Sum
     logical = ($cpus | Measure-Object NumberOfLogicalProcessors -Sum).Sum
     ram = $ram
+    memory = @($memory | ForEach-Object {
+        @{configured = $_.ConfiguredClockSpeed; speed = $_.Speed}
+    })
     free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
     cpu = $cpus[0].Name
     gpu = @(Get-CimInstance Win32_VideoController -Property Name,DriverVersion | ForEach-Object {
@@ -371,6 +375,25 @@ def _cores(value: object) -> int | None:
     if type(value) in (int, float) and 1 <= value <= 65536 and value == int(value):
         return int(value)
     return None
+
+
+def _memory_speed(modules: object) -> int | None:
+    """Windows-reported MT/s, not measured bandwidth. Never infer a DDR multiplier."""
+    if not isinstance(modules, list):
+        return None
+    speed = None
+    for module in modules:
+        if not isinstance(module, dict):
+            return None
+        value = module.get("configured")
+        if value is None or (type(value) in (int, float) and value == 0):
+            value = module.get("speed")
+        if type(value) not in (int, float) or not 400 <= value <= 16000 or value != int(value):
+            return None
+        if speed is not None and speed != value:
+            return None
+        speed = int(value)
+    return speed
 
 
 def _model(value: object) -> str | None:
@@ -552,6 +575,7 @@ def detect() -> dict[str, Any]:
         "physical_cores": _cores(host.get("physical")), "logical_cores": _cores(host.get("logical")),
         "device_name": _model(host.get("model")), **{key: primary.get(key) for key in _GPU_FIELDS},
         "ram_gb": _gb(host.get("ram")), "ram_available_gb": _gb(host.get("free"), available=True),
+        "memory_speed_mts": _memory_speed(host.get("memory")),
         "gpu": primary.get("name"), "gpu_vendor": primary.get("vendor", "unknown"), "gpu_devices": devices,
         "vram_gb": primary.get("vram_gb"), "vram_available_gb": primary.get("vram_available_gb"),
         "unified": primary.get("unified", False), "cuda_compute_capability": compute,

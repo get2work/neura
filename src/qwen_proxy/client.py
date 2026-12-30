@@ -333,7 +333,12 @@ class QwenClient:
         # A re-run (after a 401): the first run's attempt did not answer. Closed before the uploads below, which
         # count as upload time, not retry time.
         timing.failed()
-        chat_mode = await self._chat_mode(request.token)
+        if request.kind == "paired":
+            if request.token is not None or not await self._transport.logged_in():
+                raise AuthError("The shared browser is not signed in")
+            chat_mode: ChatMode = "normal"
+        else:
+            chat_mode = await self._chat_mode(request.token)
         if request.chat_type == "t2v" and chat_mode == "guest":
             raise AuthError("t2v disabled for guests: video generation needs a logged-in Qwen account")
         settings = self.settings
@@ -664,6 +669,8 @@ class QwenClient:
         if chat_id not in untitled:
             return
         request, source = untitled.pop(chat_id)
+        if request.kind == "paired":  # no background writes beyond the grant
+            return
         try:
             title = chat_title(getattr(self.settings, "chat_title", None), source=source,
                                project=self._project_name(request.project_id), model=request.model)
@@ -756,6 +763,8 @@ class QwenClient:
             chunks = _teed(guarded(raw, watch), dump)
             stream = checked.chunks(chunks) if checked else iter_sse_json(chunks, on_skip=decoder.mark_incomplete)
             async for chunk in stream:
+                if request.kind == "paired" and not _assistant_text(chunk):
+                    raise EmptyReply("Expected only an assistant answer")
                 events = decoder.feed(chunk)
                 if text_only and (offered or review_plain) and _skip_assist(chunk):
                     text_only = False
@@ -809,7 +818,8 @@ class QwenClient:
             error = exc if isinstance(exc, QwenError) else UpstreamTimeout(str(exc) or "Qwen went silent")
             partial = review_plain and bool(held)
             if isinstance(error, UpstreamStalled):
-                self._stop_later(chat_id, error.response_id, request.token)
+                if request.kind != "paired":  # a background stop would run without the owner and permission checks
+                    self._stop_later(chat_id, error.response_id, request.token)
                 error.output = info.output or partial
                 if info.output:
                     logger.warning("%s; ending the reply with an error: part of it already reached the client",
@@ -879,6 +889,8 @@ class QwenClient:
                 native, calls = calls, []
         elif hold_content:
             native = _native_calls(decoder.function_calls, request.tools or [])
+        if request.kind == "paired" and (not decoder.answer_finished or decoder.generating or decoder.video_task):
+            raise EmptyReply("No complete text answer")
         if not decoder.events and not native and not decoder.video_task:
             raise EmptyReply("Qwen sent an empty reply; check the browser window for a captcha")
         if decoder.video_task:
@@ -1438,6 +1450,19 @@ class _ScopedDecoder(ChunkDecoder):
         message = await parse_answer(text, tools, turn_id=turn)
         return [ToolCall(c["function"]["name"], json.loads(c["function"]["arguments"]), c["id"])
                 for c in message.get("tool_calls", [])]
+
+
+def _assistant_text(chunk: JsonDict) -> bool:
+    """Don't let the decoder stringify structured data or relay a non-assistant's text to a peer."""
+    if _skip_assist(chunk):
+        return False
+    for choice in chunk.get("choices") or []:
+        delta = choice.get("delta") or {}
+        if delta.get("role") not in (None, "assistant"):
+            return False
+        if delta.get("content") is not None and not isinstance(delta["content"], str):
+            return False
+    return True
 
 
 def _skip_assist(chunk: JsonDict) -> bool:

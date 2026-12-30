@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from ..providers.errors import ProviderError
-from . import context, options, results
+from . import context, optimizer, options, results
 from .compatibility import meets, minimum, model_key
 from .config import Config
 
@@ -625,5 +625,8 @@ def plan(config: Config, hardware_dict: dict[str, Any]) -> dict[str, Any]:
     suggested = _suggest(config, hw, model, choices, warnings, limits["safe"])
     schema = options.schema(engine, accelerator, model)
     suggested["tuning"] = {k: v for k, v in suggested["tuning"].items() if k in schema}
-    return {"candidates": [row for row, _ in choices], "suggested": suggested, "warnings": warnings,
-            "breakdown": detail, "context": limits, "profile": config.profile, "tuning_schema": schema}
+    result = {"candidates": [row for row, _ in choices], "suggested": suggested, "warnings": warnings,
+              "breakdown": detail, "context": limits, "profile": config.profile, "tuning_schema": schema}
+    if engine == "llama" and accelerator == "vulkan" and optimizer.strix_halo(hw):
+        result["tuning_target"] = "strix_halo_395"
+    return result

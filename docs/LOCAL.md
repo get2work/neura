@@ -78,6 +78,17 @@ Preview the intended engine and accelerator, then expand **Runtime options**. Le
 
 For reproducibility you can pin a full 40-character lowercase Hugging Face commit. Otherwise the manager records the resolved revision for reuse. For llama.cpp you can specify a repository-relative `.gguf` file and, with pictures enabled, a matching vision projector precision. Check the exact repository, quant and revision before changing formats.
 
+**Where's the download bar?** Open **Local models → Current server**. During a download the bar tracks actual bytes, not time until the server is ready. Checking and verifying files are separate from loading the model and testing it with a short prompt. A cached model can skip the download. Progress disappears after success or error.
+
+**Complete** in **Model inventory** means the files are cached, not that the server started. If Neura rejects the first launch, the private runtime may show **Incomplete**. Keep the model files.
+
+**Accelerator verification.** Older versions showed **Could not verify inference on the selected accelerator**. Check the current error before assuming a mismatch:
+
+- `local_accelerator_unverified`: “The local prompt passed, but llama.cpp did not report the hardware details needed to verify CPU or GPU use.” Missing evidence doesn't prove a driver failure or CPU fallback.
+- A mismatch means the runtime reported hardware use that conflicts with your selection. Check **Requested and effective settings**.
+
+Update Neura on the host and retry with the cached model. If needed, test with a smaller window: 8,192 context tokens and 1,024 reply tokens. Neura still needs to verify the selected accelerator before marking the server ready.
+
 For repository selections, **Download weights** stops the managed worker, downloads and checks model files and leaves it stopped. It does not install a runtime or verify generation. Check the inventory for partial files. Retry the same selection to reuse checked files and resume eligible downloads. A complete cache under the configuration directory's `local-inference/<engine>` can avoid downloading weights again. Normal starts can still install or update software or fetch missing files. Offline benchmark restarts require the installed runtime and verified cached files; they don't fetch replacements.
 
 - **Queue** defaults to 0 (reject when full). Set a positive wait in seconds to admit up to 32 waiting requests in arrival order. Wait for both active and queued requests to finish before changing the server.
@@ -99,9 +110,19 @@ Start a managed model, wait for verified inference and an idle server, and save 
 
 **How the search works.** Neura needs the model's native context limit, a memory estimate, total and available RAM, and a working tokenizer with reliable token counts. On a discrete GPU it also needs a live free VRAM reading or GPU memory budget. Total VRAM alone isn't enough. With **Find a fit**, each model gets up to six retrieval probes using baseline settings. The first window is capped by the target, native limit and estimated safe size. After failed retrieval the search can halve the window, then refine between a pass and a failure. It never goes below the larger of 512 and Max output. It takes the largest passing probe into tuning. These are not fixed presets or proof of a maximum. Missing or inconsistent token usage, unknown memory, a failed launch or an unavailable tokenizer can't establish a smaller measured fit.
 
-**What gets tuned.** Neura tries up to six configurations per model at the selected window, including the baseline (current options at that window). It rechecks memory before launch. It can vary unset llama.cpp batch sizes, flash attention, thread counts and automatic GPU layer placement; MLX prefix caching; or vLLM prefix caching and GPU memory percentage. Explicit tuning, accelerator, concurrency and each model's precision stay fixed. It doesn't try every combination. One validated trial alone doesn't demonstrate a speedup.
+**What gets tuned.** Neura monitors up to six configurations per model at the selected window, including the baseline (current options at that window). It rechecks memory before launch. It can vary unset llama.cpp batch sizes, flash attention, thread counts and automatic GPU layer placement; MLX prefix caching; or vLLM prefix caching and GPU memory percentage. Explicit tuning, accelerator, concurrency and each model's precision stay fixed. One validated trial alone doesn't demonstrate a speedup.
 
-**What wins.** Each eligible trial must pass [retrieval](#test-retrieval) again. Neura then grades four short answers from the model: reversing labels, producing typed JSON, arithmetic and a two-step lookup. It requests temperature zero, thinking off and up to 64 output tokens per check. An invalid or interrupted response isn't a graded answer. At least one check must pass and three short single-stream speed runs must yield measurements. More correct answers win; median generation speed breaks ties. These checks don't establish general accuracy, long-context reasoning, long-prompt speed or performance under concurrent load.
+**Long prompts on a Windows Flow Z13.** Choose **Managed → Runtime → llama.cpp** for GGUF. On Windows the Radeon uses **Vulkan**, not ROCm. You don't need PyTorch. Set **Runtime options → Accelerator** to **Vulkan**, preview, save and start. Check for **Vulkan** and **Inference verified** in **Current server**.
+
+The specialized Strix Halo trials require a Ryzen AI Max+ 395, the shared-memory Radeon 8060S as the **only** detected Vulkan device and a verified llama.cpp worker running on Vulkan. Auto can fall back to CPU, which doesn't qualify.
+
+To allow full-offload trials, leave **GPU layers** at −1 (Auto) and **GPU reserve** and **Expert layers on CPU** unset where offered. Neura needs room in memory and the total layer count reported by llama.cpp, not an estimate from the model layout. Vulkan alone doesn't guarantee full offload. Check **Actual GPU layers** in the results.
+
+The CPU and GPU share RAM. Don't add the GPU budget to system memory. **Proxy host** shows memory speed when known (e.g. 8000 MT/s), not measured bandwidth or predicted prompt speed. Neura doesn't change BIOS settings.
+
+**What wins.** Each eligible trial must pass [retrieval](#test-retrieval) again. Neura then grades four short answers from the model: reversing labels, producing typed JSON, arithmetic and a two-step lookup. It requests temperature zero, thinking off and up to 64 output tokens per check. An invalid or interrupted response isn't a graded answer. At least one check must pass and three short single-stream speed runs must yield measurements. More correct answers win. For the matched Strix Halo setup at a **tested window of 32,768 tokens or more**, faster long-prompt input breaks ties if every validated setting for that model has a valid rate. Otherwise, and for remaining ties, Neura uses median generation speed on the three short prompts. These checks don't establish general accuracy, long-context reasoning or performance under concurrent load.
+
+**Long input** is the verified prompt token count divided by the wait for the retrieval request's first token (**First token (long)**, converted to seconds). **Long prompt (engine)** measures prompt processing alone and requires engine timings. Compare the same model and window: faster short replies don't always mean a shorter wait for a long prompt.
 
 **Compare before applying.** In **Model comparison**, check each model's tested window, retained prompt, individual answers' pass/fail marks, first-token time, speed and memory peaks. The batch ranks comparable results at the same tested window. Different fitted windows aren't a head-to-head ranking. **Choose up to 4 optimizer trials** compares individual rows, including earlier runs. Extra models in the current batch can show **Compare only** even when their results are fresh. **Stale · compare only** marks results that no longer match the current setup. Neither can be applied.
 
@@ -150,7 +171,17 @@ Trust everyone with access to the hub to use these permissions. Neura listens on
 
 ### Qwen on separate computers
 
-Sign in to Qwen separately on each computer. You can use different accounts. Pairing never syncs sessions, sends requests to the other computer's Qwen account or lets a hub act on a captcha.
+**Pairing alone doesn't grant Qwen access.** You can still sign in separately on each computer, with different accounts if you like. To use the Flow Z13's Qwen web account from the Mac, sign in on the Z13 only. The Mac doesn't need a copy of that login or a local model.
+
+1. Once the release with **Qwen on paired devices** is available, update and restart Neura on both computers. Open each dashboard directly on its own computer, not through the WireGuard dashboard or a relay. If the Mac is already paired as the hub and the Z13 as the host, keep that pairing. Otherwise [pair in the app](#pair-in-the-app). View only is enough to start.
+2. **Z13:** Open **Accounts → Qwen on paired devices → Share from this computer**. Find the Mac by name and device ID. Under **Choose web account**, select an enabled, signed-in browser account (the default is fine). Keep that account's browser running on the Z13. Choose **Share Qwen**, check the hub and account and confirm. This is off by default for each hub, independent of **Chat inference**, **Automatic** and **Manage**.
+3. **Mac:** In **Accounts → Qwen on paired devices**, choose **Refresh sharing**. Under **Chat through another computer**, choose **Chat** beside the Z13. Or open **Chat → Qwen on device** and choose the Z13. Check the device and web model, then choose **Start chat**.
+
+Neura doesn't copy existing chat history between computers. Each **Send** passes the full text of this separate dialog to the Z13 for a new request to Qwen. You can paste URLs as plain text, but Neura won't look them up or fetch links. You can't attach files or URLs. The reply comes back as plain text. This uses the Z13 account's quota. Its Qwen memory and personalization may affect replies. [Share only with a hub you trust](ACCOUNTS.md#qwen-on-paired-devices). Closing the dialog clears it on the Mac, not at Qwen.
+
+To stop sharing just Qwen, choose **Revoke** beside the Mac in **Share from this computer** on the Z13 and confirm. The devices stay paired. If the Mac shows **Offline** or **Not shared**, check that both apps are running, check the login and sharing on the Z13, then **Refresh sharing** on the Mac.
+
+**Verification alerts** are separate. The Mac can't act on a captcha on the Z13.
 
 To see when the Z13 needs you, open **Settings → Phone alerts** on the Z13 and enable `QWEN_PROXY_SHARE_VERIFICATION` (off by default). **Every hub paired in the app**, including view-only hubs, can then see whether a captcha needs a person on the Z13's card under **Local models → Devices**. No account email or session is shared. Complete the captcha in the Z13's browser.
 

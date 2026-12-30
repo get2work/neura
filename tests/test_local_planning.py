@@ -109,6 +109,21 @@ def test_flow_z13_shared_gpu_memory_is_not_added_to_ram():
     assert _eligible(_MUSE, dict(hw, gpu_vendor="intel"))[0] == ("llama", "vulkan")
 
 
+def test_strix_halo_target_belongs_to_first_llama_vulkan_choice_only():
+    gpu = dict(vendor="amd", unified=True, name="AMD Radeon(TM) 8060S Graphics", runtimes=["vulkan"])
+    hw = dict(_CPU, platform="Windows", cpu="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S", gpu_devices=[gpu],
+              vulkan_available=True, physical_cores=16, logical_cores=32, ram_gb=128, ram_available_gb=105)
+    result = plan(_QWEN, hw)
+    first = result["candidates"][0]
+    assert first["eligible"] and first["accelerator"] == "vulkan" and result["tuning_target"] == "strix_halo_395"
+    assert first["allocation"]["shared"] and first["available_gb"] == first["allocation"]["ram_budget_gb"]
+    assert "tuning_target" not in plan(replace(_QWEN, accelerator="cpu"), hw)
+    assert "tuning_target" not in plan(_QWEN, dict(hw, platform="Linux"))
+    discrete = dict(gpu, name="Radeon RX 7900", unified=False, vram_gb=24, vram_available_gb=20)
+    for devices in ([dict(gpu, name="Radeon 8050S"), gpu], [gpu, discrete], [discrete, gpu], [gpu, gpu]):
+        assert "tuning_target" not in plan(_QWEN, dict(hw, gpu_devices=devices))
+
+
 def test_discrete_card_can_offload_but_forcing_all_layers_or_cpu_does_not_fit():
     result = plan(_QWEN, _RTX)
     assert _eligible(_QWEN, _RTX) == [("llama", "cuda"), ("llama", "vulkan")]

@@ -510,6 +510,7 @@ class _Optimization:
         self.models: list[dict] = []
         self.baseline = self.winner = None
         self.already_best = False
+        self.context_priority = False
         self.fit = self.estimate = None
         self.identity = {}
         self.index = 0
@@ -538,9 +539,16 @@ class _Optimization:
         from . import quality
 
         endpoint = worker.url, worker.model, worker.api_key
+        full = (trial.accelerator == "vulkan" and trial.gpu_layers != self.base.gpu_layers
+                and optimizer.valid_layer_total(trial, trial.gpu_layers))
 
         def verify():
             self._verify(worker, trial)
+            if full:
+                effective = getattr(worker, "effective", None) or {}
+                if any(type(effective.get(k)) is not int or effective[k] != trial.gpu_layers
+                       for k in ("gpu_layers", "gpu_layers_total")):
+                    raise ProviderError("invalid_settings", "The runtime did not confirm full GPU offload.", 409)
             if endpoint != (worker.url, worker.model, worker.api_key):
                 raise _error("The model endpoint changed during optimization.")
 
@@ -566,6 +574,20 @@ class _Optimization:
         evidence = dict(startup_mode="cached", startup_ms=startup, parallel=1, retained=retained,
                         context_prompt_tokens=retrieval.get("prompt_tokens"),
                         verified_context=retrieval["verified_context"] if retained else None)
+        # End-to-first includes request overhead; keep it distinct from engine prefill telemetry.
+        ttft = retrieval.get("ttft_ms")
+        if not ttft or ttft > retrieval["total_ms"]:
+            ttft = None
+        rate = 1000 * retrieval["verified_context"] / ttft if retained and ttft else None
+        evidence.update(context_ttft_ms=ttft, context_input_tps=rate if _number(rate) else None,
+                        context_prompt_tps=retrieval.get("prompt_tps") or None,
+                        context_generation_tps=retrieval.get("generation_tps") or None)
+        effective = getattr(worker, "effective", None) or {}
+        layers, total = effective.get("gpu_layers"), effective.get("gpu_layers_total")
+        if type(layers) is int and layers >= 0:
+            evidence["observed_gpu_layers"] = layers
+            if trial.accelerator == "vulkan" and optimizer.valid_layer_total(trial, total) and 0 < layers <= total:
+                evidence["observed_gpu_layers_total"] = total
         if self.bench._progress["phase"] == "search" or not retained:
             return evidence
         try:
@@ -601,6 +623,9 @@ class _Optimization:
             if not weights.cached(model, model.engine, root) or (
                     pinned != model and not weights.cached(pinned, model.engine, root)):
                 raise _error("Cannot restart offline. Check the cached weights before optimizing.")
+        if model.accelerator == "vulkan" and optimizer.ambiguous_vulkan(machine):
+            raise _error("Cannot verify which GPU memory budget llama.cpp will use with multiple Vulkan adapters. "
+                         "Optimize with just one Vulkan adapter available or select another accelerator.")
         option = _option(model, machine)
         allocation = option.get("allocation")
         if not fit_search._memory_known(model, machine) or (
@@ -660,11 +685,12 @@ class _Optimization:
             return "Not tested: the requested context isn't supported by this model."
         self._progress(target, "search" if self.find_fit else "optimize", 0, 0)
         machine = await self._fresh(model)
+        search_total = None
         if self.find_fit:
             count = 0
 
             async def probe(trial: Config) -> bool:
-                nonlocal count
+                nonlocal count, search_total
                 count += 1
                 self._progress(trial, "search", count, fit_search.MAX_PROBES)
                 limit = await self._limit(model, trial)
@@ -676,6 +702,8 @@ class _Optimization:
                 metrics, reason = await self._launch(trial)
                 if not metrics:
                     raise ProviderError("local_trial_skipped", reason, 409)
+                if metrics["retained"]:
+                    search_total = metrics.get("observed_gpu_layers_total")
                 return metrics["retained"]
 
             target, safe = await fit_search.search(target, machine, probe)
@@ -691,9 +719,16 @@ class _Optimization:
             if safe < max(512, model.max_tokens):
                 return "Not tested: the estimated memory limit is below the minimum permitted context."
             return "No successful prompt retrieval in the bounded search. This is not a measured maximum."
-        trials = optimizer.variants(target, machine)
-        if not trials or trials[0] != target or len(trials) > optimizer.MAX_TRIALS:
-            raise _error("Invalid optimization choices.")
+
+        def choices(total: int | None) -> list[Config]:
+            trials = optimizer.variants(target, machine, gpu_layers_total=total)
+            if not trials or trials[0] != target or len(trials) > optimizer.MAX_TRIALS:
+                raise _error("Invalid optimization choices.")
+            return trials
+
+        trials = choices(search_total)
+        strix = target.engine == "llama" and target.accelerator == "vulkan" and optimizer.strix_halo(machine)
+        prioritize = strix and target.context >= 32768
         details = await asyncio.to_thread(_weights, target, machine)
         ranked = []
         for index, trial in enumerate(trials, 1):
@@ -705,6 +740,9 @@ class _Optimization:
                 metrics, reason = {}, "Not tested: the memory estimate is missing or exceeds the available budget."
             else:
                 metrics, reason = await self._launch(trial)
+            if strix and index == 1 and "observed_gpu_layers_total" in metrics:
+                # Rebuild only the untested tail, using this model's baseline rather than the active server.
+                trials[1:] = choices(metrics["observed_gpu_layers_total"])[1:]
             if metrics.get("retained"):
                 summary["fit_context"] = trial.context
                 if self.index == 1:
@@ -717,6 +755,7 @@ class _Optimization:
                     reason = "No answer checks passed."
             else:
                 metrics.update(retained=False, verified_context=None, generation_tps=None)
+            metrics["context_priority"] = prioritize and not reason and bool(metrics.get("context_input_tps"))
             metadata = dict(run_id=self.id, model_index=self.index, baseline=index == 1, reason=reason,
                             target_context=self.target, find_fit=self.find_fit)
             row = results.record(self.identity, self.original, self.base.accelerator, trial, "optimize", True,
@@ -731,8 +770,12 @@ class _Optimization:
                 ranked.append(row)
         if not ranked:
             return "No validated trial. " + reason
-        best = max(ranked, key=lambda r: (r["metrics"]["quality_passed"], results.score(r)))
+        # One missing timing switches the entire comparison back to short speed. First wins ties.
+        use_input = all(r["metrics"]["context_priority"] for r in ranked)
+        best = max(ranked, key=lambda r: (r["metrics"]["quality_passed"],
+                                          r["metrics"]["context_input_tps"] if use_input else 0, results.score(r)))
         if self.index == 1:
+            self.context_priority = use_input and len(ranked) > 1
             self.already_best = best["settings"] == results._runtime(self.original)
             self.winner = None if self.already_best else best["id"]
         if len(ranked) == 1:
@@ -769,6 +812,9 @@ class _Optimization:
                     raise
             self.bench._check()
         first = self.models[0]["reason"]
+        if self.context_priority:
+            first = ("Ranked by answer checks, then verified long-prompt tokens per second to first token, "
+                     "then median generation speed over three short prompts.")
         if not self.winner:
             if self.already_best:
                 return (first + " The saved settings already ranked first among the active model's trials.").strip()

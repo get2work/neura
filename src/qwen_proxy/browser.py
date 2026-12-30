@@ -368,6 +368,8 @@ class BrowserTransport:
         self._who_lock = asyncio.Lock()
         self._last_owner: tuple[str, str] | None = None  # tab tag, login fingerprint
         self.deleting: contextvars.ContextVar[str | None] = contextvars.ContextVar("deleting", default=None)
+        self.shared_send: contextvars.ContextVar[Callable[[], Awaitable[None]] | None] = contextvars.ContextVar(
+            "shared_send", default=None)
         self._page: CDPPage | None = None
         self._proc: Any = None
         self._lock = asyncio.Lock()
@@ -412,6 +414,11 @@ class BrowserTransport:
 
     async def start(self) -> None:
         await self._ensure()
+
+    @property
+    def attached(self) -> bool:
+        """The existing page only, without probing the browser port."""
+        return not self._closed and self._page is not None and not self._page.closed
 
     async def running(self) -> bool:
         """Whether the account's Chrome runs: a request would not start one."""
@@ -765,6 +772,8 @@ class BrowserTransport:
     async def _human(self, page: CDPPage, *, seen: bool = False, taken: bool | None = None) -> None:
         """Wait for a person; ``seen`` = we already saw the captcha, so if it is gone now it was solved. ``taken``: for the
         request that posts a turn, whether Qwen may have it."""
+        if self.shared_send.get() is not None:
+            raise _met(CaptchaRequired("A paired request cannot be replayed after a challenge"), taken)
         self._note_trouble("captcha")
         if self._cfg().browser_headless:
             BREAKER.note(self.account.id or accounts.DEFAULT, "captcha")
@@ -870,6 +879,14 @@ class BrowserTransport:
                 await guard
                 if expected:
                     self.account.check_usable()
+        if check := self.shared_send.get():
+            if not expected or not args.get("local_token"):
+                raise LoginUnchecked("Missing browser owner")
+            await check()
+            self.account.check_usable()
+            args["redirect"] = "error"  # a redirect could replay the POST outside the send budget
+            if creating:
+                CREATOR.set(expected)
         same = await self._call(page, "start", args)
         if same is not True:
             if expected:
@@ -877,7 +894,20 @@ class BrowserTransport:
             if creating:
                 CREATOR.set(None)
 
-    async def _chat_owner(self, page: CDPPage) -> tuple[str, str]:
+    async def shared_owner(self, *, remember_default: bool = False) -> str:
+        """Confirm a running browser's login without launching it or trying to sign in."""
+        running = RUNNING_ONLY.set(True)
+        try:
+            page = await self._ensure()
+            await self._check_block(page)
+            owner, tag = await self._chat_owner(page, remember_default=remember_default)
+            if await self._call(page, "login_tag") != tag:
+                raise WrongLogin("The browser login changed")
+            return owner
+        finally:
+            RUNNING_ONLY.reset(running)
+
+    async def _chat_owner(self, page: CDPPage, *, remember_default: bool = False) -> tuple[str, str]:
         """Ask Qwen after the waits. The helper compares the tag again in the same JS call that starts the fetch."""
         await self._call(page, "login_tag")  # install the helper also after a reload
         login, tag = await tagged_login(page)
@@ -890,6 +920,8 @@ class BrowserTransport:
             raise LoginUnchecked(login.problem)
         owner = accounts._fingerprint(self.account.id or accounts.DEFAULT, login.email)
         self._last_owner = tag, owner
+        if remember_default and self.account is DEFAULT_WEB:
+            await self.account.check_login(login.email)
         if self.account.id is not None:
             known = await asyncio.to_thread(accounts.confirmed_login, self.account.id)
             if not known:
@@ -982,6 +1014,8 @@ class BrowserTransport:
 
         Returns when the request may be sent once more; ``refuse`` is why it may not (raised as ``error``).
         """
+        if self.shared_send.get() is not None:
+            raise lost  # even without headers, the paired prompt may already be running
         self._note_trouble("lost")
         await self._wait_ready(page)
         if await visible_captcha(page):
@@ -1243,7 +1277,7 @@ class BrowserTransport:
         video = _is_video(payload)
         resent = reloaded = False
         while True:
-            if token is None:
+            if token is None and self.shared_send.get() is None:
                 await self._check_login(page)
             rid = self._new_id()
             await self._start(page, {**args, "headers": self._headers(token, path), "id": rid})

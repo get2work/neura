@@ -43,6 +43,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   A server without these routes (its accounts have no `signin`) gets the commands instead. The page reads `GET /ui/api/accounts` every 15 s
   while it is open, every 2 s while a sign-in is waited for. A save first reads the group again and is refused when it was changed somewhere else, because it replaces the
   whole group. The default accounts have no switch. With a damaged `accounts.json` the page shows what is wrong and changes nothing.
+- **Qwen on paired devices.** In **Accounts** on the host, *Share from this computer* lets you share one signed-in browser account with a particular paired hub. Sharing is off by default, even for hubs with *Manage*. Keep the account's browser running on the host. Use *Switch account* or *Revoke* here to change it. On the hub, *Refresh sharing* and choose *Chat* under *Chat through another computer*. See the [Z13 and Mac walkthrough](LOCAL.md#qwen-on-separate-computers).
 - **Estimated chat usage.** The Usage dialog has a block *Chat usage, estimated*: for each model the messages and tokens
   Neura sent since the last limit and, once enough full periods are recorded, how much of the limit that is. This is
   always a range ("Estimate: 41% to 73% of the limit used"), drawn solid up to its lower end and hatched up to its upper one, with
@@ -237,7 +238,9 @@ Under **Devices**, [pair the apps](LOCAL.md#pair-in-the-app) directly on each co
 
 ### The Chat tab
 
-Talks to the proxy's own `POST /v1/chat/completions` with `stream: true`, the way an agent does (same origin, so the
+**Qwen on device** opens the same separate dialog as **Accounts**. Select the host, review the device ID and fixed web model, then choose **Start chat**. Each **Send** includes this dialog's previous turns, not the main chat's history, attachments or API key. The host makes a new Qwen web request and returns one plain-text reply. No tools, relay to another device or fallback. **Stop** can't recall a message already sent. **Close** clears the dialog, not the host account's Qwen history. [Sharing limits and trust](ACCOUNTS.md#qwen-on-paired-devices).
+
+The main chat talks to the proxy's own `POST /v1/chat/completions` with `stream: true`, the way an agent does (same origin, so the
 CSP's `connect-src 'self'` covers it; `/v1` needs no dashboard token). Qwen chat sends a per-chat agent ID. Local chat omits that ID and the Qwen API key. Check delivery before retrying an interrupted turn.
 
 For local chat choose **Local** in the provider selector and use the exact `local/…` ID. For a [paired device](LOCAL.md#select-a-device), choose its **Remote** group and model; each turn sends history to that device. Switching provider, device, model or project clears the conversation, draft and attachments after confirmation. Local turns do not consume Qwen quota. Only inline user images are supported as attachments, and only with **Allow pictures** enabled.
@@ -347,12 +350,27 @@ The primary listener requires `Sec-Fetch-Site: same-origin` for writes. Browsers
 private HTTP, so the WireGuard listener requires the exact `Origin` (e.g. `http://10.77.0.5:8090`) for every
 write. If `Sec-Fetch-Site` is present it must be `same-origin`. A failed check returns 403.
 
-No dashboard GET starts a model or MCP server, calls Qwen or writes settings. Reading local status can run short hardware probes. That is why listing an MCP
-server's tools (it starts the server) and listing Claude Code's servers (it replaces the import keys) are POSTs
+No dashboard GET starts a model or MCP server or writes settings. That is why listing an MCP server's tools (it starts the server) and listing Claude Code's servers (it replaces the import keys) are POSTs
 **(deviation from the first contract, where both were GETs)**. The same-origin checks stop other tools and pages
-from making changes by accident.
+from making changes by accident. Reading local status can run short hardware probes. Reading [paired Qwen status](#paired-qwen-api) can check the host's default browser login with Qwen; it doesn't send a chat message.
 
 The token is `secrets.token_urlsafe(32)`, made when the app is built and kept only in memory.
+
+### Paired Qwen API
+
+Direct loopback dashboard only, on each computer. Only devices [paired in the app](LOCAL.md#pair-in-the-app) qualify, not manually provisioned peers. POSTs require the [dashboard write checks](#tokens-and-origins), JSON and `confirm: true`.
+
+| Route | What it does |
+|---|---|
+| `GET /ui/api/paired-qwen` | Lists eligible accounts here (`accounts`), paired hubs (`inbound`) and paired hosts (`outbound`). Checks hosts for availability, current grant and model, not their account lists. |
+| `POST /ui/api/paired-qwen/share` | On the host, send the inbound `device` ID, selected `account` ID and its `stamp`, and `expected` (the inbound row's `revision`). Set both `account` and `stamp` to `null` to revoke. |
+| `POST /ui/api/paired-qwen/chat` | On the hub, send the outbound `device` ID, `binding`, `grant`, `model` and `messages`. Returns `{"text":"…"}` without streaming. |
+
+Each `inbound` row has a `revision`: the current `grant` while sharing, a fresh random string of 32 lowercase hex digits after revocation, or `null` if never shared. For every `/share` action (share, switch or revoke), send that value unchanged as `expected`, even when it's `null`.
+
+If Neura can't list outbound hosts, the response has `"roster_error": true`. This doesn't mean access was revoked. Refresh before relying on the list. A shared account is available only while its browser is running on the host.
+
+Each message has only `role` and nonempty `content`. Alternate `user` and `assistant`, starting and ending with `user`. Send at most 64 KiB of UTF-8 text including earlier turns. URLs are plain text only: no URL attachments, lookup or link fetching. The dialog stops at 32 messages counting replies. If the pairing or grant changes, close the dialog and check **Accounts**. A lost reply doesn't prove non-delivery; check before sending again.
 
 ### Local inference API
 
@@ -404,6 +422,17 @@ Only `optimize` accepts these three fields:
 
 Poll `benchmark.busy`, `benchmark.state` and `benchmark.progress` on the same host. When `busy` clears, check the top-level worker `state` too. If resources remain critical, the worker stays stopped with saved settings unchanged. Restart it manually when safe. During optimization, `progress.model_index` starts at 1 for the active model; `phase` is `search` or `optimize`. `models[]` reports each attempted model's `estimated_safe`, `fit_context` and `reason`. A fitted window is not the retained prompt length. `run_id` identifies the batch; `run_ids` lists trial IDs in execution order. Match them to `results[].id` for `settings`, `validated`, `reason` and `metrics` including `verified_context`, `quality_checks`, `quality_passed`, `quality_total` and `generation_tps` where measured. Fit probes aren't separate history rows. `baseline_id` refers to the active model's first tuning trial, not necessarily the saved window.
 
+**Long prompts.** For managed llama.cpp with Vulkan, `plan.tuning_target` is `"strix_halo_395"` on Windows x64 when Neura detects a Ryzen AI Max+ 395 and a shared-memory Radeon 8060S as the only Vulkan device. Specialized trials require a verified, running llama.cpp Vulkan worker; a CPU fallback does not qualify. `hardware.memory_speed_mts` is the reported memory speed when known, not measured bandwidth. The optimizer monitors up to six settings per model including the baseline, keeping precision and manual options fixed. With automatic placement and enough memory, full-offload trials use the layer total reported by llama.cpp (`effective.gpu_layers_total` when available). Neura does not infer it from the static model layout.
+
+| Optimizer `results[].metrics` field | Meaning when available |
+|---|---|
+| `context_ttft_ms` | Time to first token for the retrieval request, in milliseconds. |
+| `context_input_tps` | Verified prompt tokens divided by that wait in seconds. |
+| `context_prompt_tps` | Prompt processing rate in tokens/s from engine telemetry only. |
+| `observed_gpu_layers` | Reported offloaded layers, not the requested setting. |
+
+For `strix_halo_395` at a tested `context` ≥ 32,768, validated settings for each model rank by `quality_passed`, then `context_input_tps` if all have valid rates (`metrics.context_priority: true` on every validated row), then median short-prompt `generation_tps`. Other setups skip the input-rate comparison.
+
 For optimization, only a completed run's changed, validated active-model winner can supply `best_id`. After separate approval send `{"confirm":true,"id":"<best_id>","config_stamp":"<reviewed config_stamp>"}` to `/ui/api/local/benchmark/apply`. The stamp is the top-level snapshot value (64 lowercase hex digits). Echo it unchanged on both optimization requests. It's optional for other benchmark objectives and checked whenever sent. On a stale selection refresh and review again; don't substitute a new stamp automatically. History survives a Neura restart, but optimization approval requires a new run.
 
 **Discovery and reuse.** `hardware.runtimes[]` reports `id`, `engine`, `name`, `source` (`managed`, `assistant`, `current`, `venv` or `system`), `version`, `usable` and `reason`. `assistant` reports `state`, `version` and `model` separately. `telemetry.neura_rss_mb` is nullable current server RSS (Windows working set) in MiB, not worker memory.
@@ -417,6 +446,8 @@ Either nonempty ID pins the engine. No fallback to a different selection; applyi
 The [loopback peer endpoint](LOCAL.md#provision-a-peer) is separate from `/ui/api`: it requires its own peer token, not the page's write token.
 
 Read status again after starting: `starting` is not `ready`. Other states are `off`, `external` (configured, not probed), `stopping`, `stopped` and `error`. Changes during local requests return 409 `local_busy`; missing consent returns 409 `needs_confirmation`. A sample is `{at, model, duration_ms, first_ms, prompt, completion, ok}` with epoch seconds, nullable first-token time and nullable token counts.
+
+**Model progress.** During a managed download or start, `GET /ui/api/local` snapshots can include `model_progress`. Paired devices can report the same sanitized fields: `stage` (`checking`, `downloading`, `verifying`, `loading` or `testing`) and, where applicable, `done_bytes` and `total_bytes`. **Current server** uses byte counts for the download bar. Progress clears on success or error. Check `state` and `verified`, not `inventory[].complete`, for readiness. `error_code: local_accelerator_unverified` means the prompt passed but llama.cpp reported too little hardware detail to verify CPU or GPU use. A mismatch means the reported use conflicts with the selection. See [download and startup guidance](LOCAL.md#large-downloads-and-long-requests).
 
 | Settings | Defaults and bounds |
 |---|---|

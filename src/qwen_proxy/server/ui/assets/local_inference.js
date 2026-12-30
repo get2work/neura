@@ -99,6 +99,7 @@ const FIX = {
   local_disk: "Free space on the proxy host before retrying.",
   local_memory: "Reduce context or concurrency, or choose smaller weights.",
   local_accelerator: "Check the driver or choose another accelerator.",
+  local_accelerator_unverified: "The model loaded. Update Neura and retry with the cached weights.",
   local_architecture: "Update the runtime or choose another model.",
   local_format: "Check the repository format and quantization.",
   local_build: "Update or repair this runtime.",
@@ -151,6 +152,69 @@ function gib(value, label) {
   if (!Number.isFinite(value)) return "";
   const amount = value > 0 && value < 0.01 ? "<0.01" : +value.toFixed(2);
   return `${amount} GiB ${label}`;
+}
+
+const MODEL_STAGES = { __proto__: null, checking: "Checking model files", downloading: "Downloading model",
+  verifying: "Verifying model files", loading: "Loading model into memory", testing: "Testing inference with a short prompt" };
+
+function modelSize(bytes, total = bytes) {
+  const large = bytes >= 1024 ** 3;
+  const scale = large ? 1024 ** 3 : 1024 ** 2;
+  const rounded = +(bytes / scale).toFixed(2);
+  const almost = bytes < total && bytes < rounded * scale && rounded === +(total / scale).toFixed(2);
+  const amount = bytes && !rounded ? "<0.01" : almost ? `<${rounded}` : rounded;
+  return `${amount} ${large ? "GiB" : "MiB"}`;
+}
+
+function createModelProgress() {
+  const stageName = el("strong", { role: "status" });
+  const percent = el("strong", { class: "num" });
+  const title = el("div", { class: "toolbar" }, stageName, percent);
+  const amount = el("span", { class: "num muted" });
+  const value = el("span");
+  const bar = el("div", { class: "track", role: "progressbar" }, value);
+  const node = el("div", { class: "local-progress small", hidden: true });
+
+  function update({ state, model_progress: progress, message }) {
+    const stage = progress?.stage;
+    if (state !== "starting" || typeof stage !== "string" || !MODEL_STAGES[stage]) {
+      if (!node.hidden) fill(node);
+      node.hidden = true;
+      return message;
+    }
+    const { done_bytes: done, total_bytes: total } = progress;
+    const known = (stage === "downloading" || stage === "verifying") && Number.isSafeInteger(done) && done >= 0
+      && Number.isSafeInteger(total) && total > 0 && done <= total;
+    const measured = known && stage === "downloading";
+    const descriptive = (stage === "checking" && /^Checking /.test(message)) || (stage === "verifying" && /^Verifying cached /.test(message));
+    const label = descriptive ? message : MODEL_STAGES[stage];
+    const detail = known ? `${modelSize(done, total)} of ${modelSize(total)} downloaded` : "";
+    if (node.hidden) fill(node, title, bar, amount);
+    node.hidden = false;
+    setText(stageName, label);
+    bar.setAttribute("aria-label", label);
+    amount.hidden = !known;
+    setText(amount, measured && done === total ? `${detail} · Verification pending` : detail);
+    percent.hidden = !measured;
+    if (measured) {
+      // Only the transfer has a denominator. Never round up to a finished download.
+      const pct = Math.floor(done / total * 1000) / 10;
+      setText(percent, done && !pct ? "<0.1%" : `${pct}%`);
+      bar.setAttribute("aria-valuenow", pct);
+      bar.setAttribute("aria-valuetext", `${percent.textContent}, ${amount.textContent}`);
+      value.style.width = `${done / total * 100}%`;
+    } else {
+      setText(percent, "");
+      bar.removeAttribute("aria-valuenow");
+      bar.removeAttribute("aria-valuetext");
+      value.style.width = "";
+    }
+    if (known && /^(Downloading|Verifying) model: [\d,]+ of [\d,]+ bytes$/.test(message)) return "";
+    if (stage === "loading" && message === "Starting the engine and loading local weights") return "";
+    if (stage === "testing" && message === "Checking inference with a short local prompt") return "";
+    return message === label ? "" : message;
+  }
+  return { node, update };
 }
 
 function architecture(info) {
@@ -259,6 +323,7 @@ export function createLocalInference(panel) {
   const status = el("span");
   const current = el("strong", { class: "mono" });
   const activity = note();
+  const progress = createModelProgress();
   const message = el("div", { role: "status", class: "small" });
   const failures = el("ul", { class: "dialog-list small" });
   const start = button("start", "Start server", () => submit("start"), true);
@@ -270,7 +335,8 @@ export function createLocalInference(panel) {
   const chat = el("div", { class: "small" }, "Select this model in ", el("a", { class: "btn-link", href: "#chat", text: "Chat" }), ".");
   const result = outcome();
   const server = el("section", { class: "card local-stack local-server" },
-    el("div", { class: "toolbar" }, el("h3", { text: "Current server" }), status), current, activity, message, failures, alternative, actions, result.node, chat, actual.node);
+    el("div", { class: "toolbar" }, el("h3", { text: "Current server" }), status), current, activity,
+    progress.node, message, failures, alternative, actions, result.node, chat, actual.node);
   const device = el("strong", { class: "small" });
   const capacity = el("span", { class: "num small" });
   const recommendation = note();
@@ -466,7 +532,10 @@ export function createLocalInference(panel) {
 
   function hardwareDetails(hw) {
     setText(device, [hw.gpu, hw.platform === "Darwin" ? "macOS" : hw.platform, hw.arch].filter(Boolean).join(" · "));
-    setText(capacity, [gib(hw.ram_gb, hw.unified ? "unified memory" : "RAM"), !hw.unified && gib(hw.vram_gb, "VRAM"), gib(hw.disk_free_gb, "disk free")].filter(Boolean).join(" · ") || "Memory unknown");
+    const mts = hw.memory_speed_mts;
+    const speed = Number.isInteger(mts) && mts >= 400 && mts <= 16000 && `${mts} MT/s`;
+    setText(capacity, [gib(hw.ram_gb, hw.unified ? "unified memory" : "RAM"), speed, !hw.unified && gib(hw.vram_gb, "VRAM"),
+      gib(hw.disk_free_gb, "disk free")].filter(Boolean).join(" · ") || "Memory unknown");
     recommendation.hidden = Boolean(hw.recommended) || !hw.reason;
     setText(recommendation, recommendation.hidden ? "" : hw.reason);
     caution.hidden = !hw.caution;
@@ -485,7 +554,8 @@ export function createLocalInference(panel) {
     for (const item of runtimes) engines.push([runtimeLabel(item, runtimes), item.usable ? "Detected" : "Unavailable for chat", item.reason].filter(Boolean).join(" · "));
     const gpus = (hw.gpu_devices ?? []).map((gpu) => [gpu.name, gpu.unified ? "shared" : gib(gpu.vram_gb, "VRAM"),
       gpu.runtimes.map((id) => ACCELERATORS[id]).join(", ")].filter(Boolean).join(" · "));
-    setText(detection, [hw.os_version, hw.cpu, gib(hw.ram_available_gb, "available RAM"), !hw.unified && gib(hw.vram_available_gb, "available VRAM"),
+    setText(detection, [hw.os_version, hw.cpu, speed && `Reported memory speed: ${speed} (not measured bandwidth)`,
+      gib(hw.ram_available_gb, "available RAM"), !hw.unified && gib(hw.vram_available_gb, "available VRAM"),
       hw.recommended && hw.reason, detected.length && `Detected APIs: ${detected.join(", ")}`, ...gpus, ...engines].filter(Boolean).join("\n"));
   }
 
@@ -827,8 +897,11 @@ export function createLocalInference(panel) {
       fill(failures, errors.map((entry) => el("li", {}, el("strong", { text: `${target(entry)}: ` }),
         entry.message, " ", FIX[entry.code] || "Review the server plan and try another runtime.")));
     }
-    setText(message, error ? [snapshot.message, !errors.length && FIX[snapshot.error_code]].filter(Boolean).join(" ")
-      : snapshot.message || (phase === "stopped" ? candidate(snapshot.plan, settings) ? "Start the server to make this model available." : "Review the server plan before starting." : ""));
+    const notice = progress.update(snapshot);
+    const needsAdvice = !errors.length || (snapshot.error_code === "local_accelerator_unverified"
+      && !errors.some((entry) => entry.code === snapshot.error_code));
+    setText(message, error ? [notice, needsAdvice && FIX[snapshot.error_code]].filter(Boolean).join(" ")
+      : notice || (phase === "stopped" ? candidate(snapshot.plan, settings) ? "Start the server to make this model available." : "Review the server plan before starting." : ""));
     message.hidden = !message.textContent;
     hardwareDetails(hw);
     chat.hidden = remote || !verified && phase !== "external";

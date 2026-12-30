@@ -37,6 +37,10 @@ def hardware_key(machine: dict) -> str:
     keys = ("platform", "os_version", "arch", "cpu", "ram_gb", "gpu", "gpu_vendor", "vram_gb", "unified",
             "cuda_compute_capability", "driver", "driver_version", "gpu_driver", "drivers")
     identity = {name: machine.get(name) for name in keys}
+    # Keep legacy keys when the host reports no memory speed.
+    speed = machine.get("memory_speed_mts")
+    if type(speed) is int and speed > 0:
+        identity["memory_speed_mts"] = speed
     devices = []
     for gpu in machine.get("gpu_devices", []):
         device = {k: v for k, v in gpu.items() if k not in ("vram_available_gb", "gpu_budget_gb", "gpu_budget_source")}

@@ -1,7 +1,8 @@
-"""Loopback-only pairing controls and the separate, two-operation TLS application."""
+"""Loopback-only pairing controls and the separate, restricted TLS application."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Sequence
@@ -18,7 +19,7 @@ from ..local import devices, transport
 from ..providers.errors import ProviderError
 from ..settings import get_settings
 from ..tools import _DIRECT_DECODER, _valid_strings
-from . import device_api
+from . import device_api, paired_qwen
 from .dashboard import Forbidden
 from .local_api import _direct_dashboard
 
@@ -53,6 +54,8 @@ async def _body(request: Request, limit: int) -> dict:
     try:
         body = _DIRECT_DECODER.decode(data.decode("utf-8"))
         if (length is None or int(length) == len(data)) and isinstance(body, dict) and _valid_strings(body):
+            if "qwen" in body and len(data) > paired_qwen.MAX_BODY:
+                raise ProviderError("too_large", "Request too large.", 413)
             return body
     except (ValueError, RecursionError):
         pass
@@ -72,6 +75,21 @@ def _arguments(body: dict, fields: tuple[str, ...]) -> list:
     return [body[key] for key in fields]
 
 
+async def _while_connected(request: Request, work) -> dict:
+    # Stop also cancels a preflight that hasn't sent the prompt yet.
+    sending = asyncio.create_task(work)
+    leaving = asyncio.create_task(request.receive())
+    try:
+        await asyncio.wait({sending, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        if not sending.done() and leaving.result().get("type") == "http.disconnect":
+            raise ClientDisconnect
+        return await sending
+    finally:
+        sending.cancel()
+        leaving.cancel()
+        await asyncio.gather(sending, leaving, return_exceptions=True)
+
+
 def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     def endpoint(action: str):
         async def pairing(request: Request) -> Response:
@@ -86,6 +104,33 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
             except Exception:
                 raise ProviderError("pairing", "Device pairing unavailable.", 503) from None
         return pairing
+
+    def qwen_endpoint(action: str):
+        async def paired(request: Request) -> Response:
+            if not _direct_dashboard(request):
+                raise Forbidden("Use paired Qwen only on this computer.")
+            try:
+                body = None
+                if action != "status":
+                    limit = paired_qwen.MAX_BODY if action == "chat" else _SMALL
+                    body = await asyncio.wait_for(_body(request, limit), 15)
+                work = paired_qwen.dashboard(request.app, action, body)
+                if action == "chat":
+                    return JSONResponse(await _while_connected(request, work))
+                return JSONResponse(await work)
+            except QwenError as exc:
+                status = exc.http_status
+            except asyncio.TimeoutError:
+                status = 504
+            except Exception:
+                status = 503
+            raise ProviderError("paired_qwen", "Paired Qwen request failed. Refresh and check sharing.", status) from None
+        return paired
+
+    path = "/ui/api/paired-qwen"
+    router.get(path, name="paired_qwen_status")(qwen_endpoint("status"))
+    for action in ("share", "chat"):
+        router.post(f"{path}/{action}", name="paired_qwen_" + action, dependencies=writes)(qwen_endpoint(action))
 
     router.get(_PATH, name="pairing_status")(endpoint("status"))
     for action in _ACTIONS:
@@ -123,6 +168,11 @@ async def _peer(app: FastAPI, request: Request) -> Response:
     body = await _body(request, transport._MAX_REQUEST)
     # A slow upload must not outlive a revocation or gain new permissions.
     scopes &= _authorize(pairing, token)
+    if "qwen" in body:
+        work = paired_qwen.peer(app, token, body)
+        if body["qwen"] == "chat":
+            return JSONResponse(await _while_connected(request, work))
+        return JSONResponse(await work)
     port = get_settings().port
     internal = Request({
         "type": "http", "http_version": "1.1", "scheme": "http", "app": app, "local_peer": True, "paired_peer": True,

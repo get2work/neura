@@ -26,10 +26,12 @@ if TYPE_CHECKING:
 _PROBE_SECONDS = 60
 _INVENTORY_SECONDS = 20
 _OFFER_SECONDS = 90
-_RETRY = {"local_build", "local_accelerator", "local_architecture", "local_format", "local_memory"}
+_RETRY = {"local_build", "local_accelerator", "local_accelerator_unverified", "local_architecture",
+          "local_format", "local_memory"}
 _RECOVERY = {
     "local_build": "Update or repair this engine, or try another build.",
     "local_accelerator": "Check GPU drivers or use a different accelerator.",
+    "local_accelerator_unverified": "Update Neura and retry with the cached weights.",
     "local_architecture": "Update the engine or choose another supported runtime.",
     "local_format": "Check the model repository and weight format.",
     "local_memory": "Free memory, shorten the context or choose smaller weights.",
@@ -39,6 +41,25 @@ _RECOVERY = {
     "local_load": "Check model compatibility and memory before restarting.",
     "local_validation": "Check the model settings and restart to verify inference.",
 }
+
+
+def _model_progress(message: str) -> dict | None:
+    # Decode only the internal progress callback, never a diagnostic or peer message.
+    if message in ("Checking the public model file list on Hugging Face", "Checking cached model files and disk space",
+                   "Checking model configuration and index", "Verifying cached model files offline",
+                   "Checking local model files and available checksums offline", "Using verified cached model files offline"):
+        return {"stage": "checking"}
+    if message == "Starting the engine and loading local weights":
+        return {"stage": "loading"}
+    if message == "Checking inference with a short local prompt":
+        return {"stage": "testing"}
+    count = r"([0-9]{1,3}(?:,[0-9]{3}){0,5})"
+    match = re.fullmatch(rf"(Downloading|Verifying) model: {count} of {count} bytes", message)
+    if match:
+        done, total = (int(s.replace(",", "")) for s in match.groups()[1:])
+        if done <= total and total > 0:
+            return {"stage": match[1].lower(), "done_bytes": done, "total_bytes": total}
+    return None
 
 
 def _proposal(row: dict[str, Any]) -> dict[str, str]:
@@ -244,6 +265,7 @@ class LocalService:
         self._state = "stopped"
         self._engine = self.config.engine if self.config.mode == "managed" else self.config.mode
         self._message = ""
+        self._model_progress: dict | None = None
         self._committing = False
         try:
             from .benchmark import Benchmark
@@ -409,7 +431,17 @@ class LocalService:
         if state == "error" and self._state == "ready":
             message, code = "The managed server is no longer verified. Start it again.", "local_validation"
         worker = self._worker if state == "ready" else None
+        if worker:
+            from . import optimizer
+
+            # Consent describes the running worker, not what Auto might start next.
+            if self._engine == "llama" and self._accelerator == "vulkan" and optimizer.strix_halo(machine):
+                plan["tuning_target"] = "strix_halo_395"
+            else:
+                plan.pop("tuning_target", None)
         settings = asdict(config)
+        if state == "starting" and self._model_progress:
+            details["model_progress"] = self._model_progress.copy()
         return {**details, "settings": settings, "config_stamp": results._digest(settings),
                 "presets": presets(), "hardware": machine,
                 "inventory": inventory, "assistant": _assistant(), "queued": self.queued, "benchmark": benchmark,
@@ -676,6 +708,7 @@ class LocalService:
     def _progress(self, message: str) -> None:
         if self._state == "starting":
             self._message = message
+            self._model_progress = _model_progress(message)
 
     async def _download(self, row: dict[str, Any]) -> None:
         from . import managed, weights
@@ -689,6 +722,7 @@ class LocalService:
             try:
                 await weights.prepare(self.config, engine, root, progress=self._progress)
             finally:
+                self._model_progress = None
                 os.close(lease)
         except weights.WeightError as exc:
             raise ProviderError(exc.code, str(exc), 503) from None
@@ -779,21 +813,31 @@ class LocalService:
             worker = self._worker = managed.Managed()
             runtime = config.updated({"engine": self._engine, "accelerator": self._accelerator})
             options = {"offline": True} if offline else {}
-            await worker.start(runtime, self._engine, accelerator=self._accelerator, update=update,
-                               progress=self._progress, **options)
+            try:
+                await worker.start(runtime, self._engine, accelerator=self._accelerator, update=update,
+                                   progress=self._progress, **options)
+            finally:
+                self._model_progress = None
             if not worker.running:
                 raise ProviderError("local_load", "The managed server exited during startup.")
             if not worker.verified:
                 raise ProviderError("local_validation", "The managed server did not verify inference.")
-            if row.get("optimize") and (effective := getattr(worker, "effective", None)) is not None:
-                from . import runtime_options
+            if row.get("optimize"):
+                from . import optimizer, runtime_options
 
-                expected = runtime_options.requested(runtime, self._engine, self._accelerator)
-                if type(effective.get("context")) is not int or any(
-                    value not in (-1, "auto") and key in effective and effective[key] != value
-                    for key, value in expected.items()
-                ):
-                    raise ProviderError("local_validation", "The running settings do not match the measured settings.")
+                effective = getattr(worker, "effective", None)
+                full = (runtime.accelerator == "vulkan" and runtime.gpu_layers != self.config.gpu_layers
+                        and optimizer.valid_layer_total(runtime, runtime.gpu_layers))
+                if full and (not effective or any(type(effective.get(k)) is not int or effective[k] != runtime.gpu_layers
+                                                  for k in ("gpu_layers", "gpu_layers_total"))):
+                    raise ProviderError("local_validation", "The runtime did not confirm full GPU offload.")
+                if effective is not None:
+                    expected = runtime_options.requested(runtime, self._engine, self._accelerator)
+                    if type(effective.get("context")) is not int or any(
+                        value not in (-1, "auto") and key in effective and effective[key] != value
+                        for key, value in expected.items()
+                    ):
+                        raise ProviderError("local_validation", "The running settings do not match the measured settings.")
             if config.revision and getattr(worker, "revision", None) != config.revision:
                 raise ProviderError("local_format", "The running model does not match the requested revision.")
             if worker.accelerator != self._accelerator:

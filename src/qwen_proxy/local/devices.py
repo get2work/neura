@@ -270,7 +270,7 @@ def snapshot(data: dict) -> dict:
                "telemetry", "profiles", "can_restore", "effective", "requested", "revision"}
     redacted = {"api_key", "key", "secret", "token", "token_env", "logs", "log", "events", "error", "message",
                 "url", "endpoint", "path", "headers", "authorization", "stderr", "stdout", "raw", "prompt_text",
-                "stamp", "config_stamp", "removable", "can_remove", "qwen_verification"}
+                "stamp", "config_stamp", "removable", "can_remove", "qwen_verification", "model_progress"}
 
     def clean(item: Any) -> Any:
         if isinstance(item, dict):
@@ -280,6 +280,15 @@ def snapshot(data: dict) -> dict:
         return item
 
     value = clean({k: v for k, v in data.items() if k in allowed})
+    progress = data.get("model_progress")
+    if value.get("state") == "starting" and isinstance(progress, dict):
+        stage = progress.get("stage")
+        if stage in ("checking", "loading", "testing"):
+            value["model_progress"] = {"stage": stage}
+        elif stage in ("downloading", "verifying"):
+            done, total = progress.get("done_bytes"), progress.get("total_bytes")
+            if type(done) is int and type(total) is int and 0 < total < 2**53 and 0 <= done <= total:
+                value["model_progress"] = {"stage": stage, "done_bytes": done, "total_bytes": total}
     if "config_stamp" in data:
         if not valid_config_stamp(data["config_stamp"]):
             raise ValueError

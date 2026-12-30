@@ -282,6 +282,94 @@ test("Review measured settings at the fitted window, not the target or the faste
   assert.deepEqual(posts, [["/local/benchmark/apply", { confirm: true, id: "win", config_stamp: stamp }]]);
 });
 
+test("Optimizer consent follows the verified worker when Auto falls back from Vulkan to CPU", async (t) => {
+  const data = snapshot();
+  data.settings.accelerator = "auto";
+  data.hardware.gpu = "Radeon 8060S";
+  data.plan.tuning_target = "strix_halo_395";
+  data.accelerator = "cpu";
+  const { input, start, node, show } = setup(t, false, data);
+  const help = node.querySelector(".lab-optimizer");
+  change(input, 32768);
+  start.click();
+  for (const text of [dialog().textContent, help.textContent]) {
+    assert.match(text, /llama\.cpp · v1 · CPU/);
+    assert.doesNotMatch(text, /Vulkan|shared.memory trials|long.prompt input/i);
+    assert.match(text, /correctness checks, then median/);
+  }
+  await answer("Cancel");
+  data.accelerator = "vulkan";
+  show();
+  assert.match(help.textContent, /Vulkan shared-memory trials/);
+  assert.match(help.textContent, /long-prompt input rate/);
+  for (const worker of [{ engine: "vllm" }, { verified: false }, { state: "starting" }]) {
+    Object.assign(data, { engine: "llama", verified: true, state: "ready" }, worker);
+    show();
+    assert.doesNotMatch(help.textContent, /shared.memory trials|long.prompt input/i);
+  }
+});
+
+test("Optimizer explains Vulkan tuning and the timing rule at the tested window before consent", async (t) => {
+  const { data, input, fit, start, show, node, posts } = setup(t);
+  const help = node.querySelector(".lab-optimizer");
+  data.hardware.gpu = "Radeon 8060S";
+  data.accelerator = data.settings.accelerator = "vulkan";
+  show();
+  change(input, 32768);
+  assert.doesNotMatch(help.textContent, /Ryzen|long.prompt input/i, "a GPU name alone does not enable the profile");
+  data.plan.tuning_target = "strix_halo_395";
+  show();
+  const host = /Ryzen AI Max\+ 395 · Radeon 8060S.*Vulkan.*shared.memory.*same precision/i;
+  const rule = /correctness checks.*long.prompt input.*verified prompt tokens.*time to first token.*median/i;
+  assert.match(help.textContent, host);
+  assert.match(help.textContent, rule);
+  change(input, 32767);
+  assert.doesNotMatch(help.textContent, /long.prompt input/i);
+  start.click();
+  assert.match(dialog().textContent, /correctness checks, then median/);
+  await answer("Cancel");
+  change(input, 32768);
+  change(fit, true);
+  start.click();
+  const body = dialog().textContent;
+  assert.match(body, host);
+  assert.match(body, rule);
+  assert.ok(body.includes(fmtInt(32768)));
+  assert.match(body, /smaller.*timing/i);
+  await answer(run);
+  delete data.plan.tuning_target;
+  show();
+  await answer(confirm);
+  assert.deepEqual(posts, [], "changing tuning profile invalidates consent");
+});
+
+test("Long prompt and measured GPU layers accompany the recommendation, baseline, Apply and trial details", async (t) => {
+  const data = snapshot();
+  data.benchmark = completedSearch();
+  const [base, best] = data.benchmark.results;
+  Object.assign(base.metrics, { context_ttft_ms: 80000, context_input_tps: 817.6, observed_gpu_layers: 0, context_priority: true });
+  Object.assign(best.metrics, { context_ttft_ms: 64000, context_input_tps: 1022, context_prompt_tps: 1040, observed_gpu_layers: 17, context_priority: true });
+  const { node, apply, show } = setup(t, false, data);
+  const offer = node.querySelector(".lab-offer").textContent;
+  apply.click();
+  for (const text of [offer, dialog().textContent]) {
+    assert.ok(text.includes(`Long input: ${fmtInt(1022)} tok/s`));
+    assert.ok(text.includes("First token (long): 1 min 4 s"));
+    assert.match(text, /Actual GPU layers: 17.*Baseline.*Actual GPU layers: 0/s);
+    assert.ok(text.includes(`Long input: ${fmtInt(817.6)} tok/s`));
+    assert.ok(text.includes("First token (long): 1 min 20 s"));
+  }
+  assert.match(dialog().textContent, /Ranked by checks passed, then long input rate, then median/);
+  const trial = node.querySelectorAll(".lab-trial")[1].textContent;
+  assert.match(trial, /Long input: .*First token \(long\): 1 min 4 s.*Long prompt \(engine\): .*Actual GPU layers: 17/s);
+  await answer("Cancel");
+  base.metrics.context_priority = false;
+  show();
+  apply.click();
+  assert.match(dialog().textContent, /Ranked by checks passed, then median/);
+  await answer("Cancel");
+});
+
 test("trial history distinguishes skipped prompts from unsuccessful retrieval", (t) => {
   const { data, show, node } = setup(t);
   const bench = data.benchmark = completedSearch();

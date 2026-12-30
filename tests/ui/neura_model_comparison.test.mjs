@@ -185,6 +185,58 @@ test("best per model in this batch only, checks outrank speed, stale extra model
   assert.doesNotMatch(text, /99 tok|200 tok|25 tok|17 tok/);
 });
 
+test("Long input breaks ties after checks, before median speed, only with complete eligible timings", () => {
+  const { node, update } = createComparison();
+  function timed(id, repo, rate, speed, passed = 4) {
+    const row = trial(id, repo, passed, speed);
+    row.context = row.target_context = 32768;
+    Object.assign(row.metrics, { verified_context: 32640, context_input_tps: rate, context_priority: true });
+    return row;
+  }
+  const fast = timed("fast", "A", 408, 40);
+  const long = timed("long", "A", 816, 20);
+  Object.assign(long.metrics, { context_ttft_ms: 40000, observed_gpu_layers: 0 });
+  fast.metrics.context_prompt_tps = 9999;
+  const other = timed("other", "B", 544, 35);
+  const extra = timed("extra", "A", 816, 15);
+  const rows = [fast, long, extra, other, timed("error", "A", 1200, 50, 3),
+    { ...timed("skipped", "A", null, 60), validated: false }, { ...timed("short", "A", 2000, 50), context: 65536 }];
+  const show = () => update([...rows].reverse(), rows.map((row) => row.id));
+  show();
+  assert.deepEqual(columns(node), ["long", "other"]);
+  assert.match(node.textContent, /Ranked by checks passed, then long.*median/);
+  const table = node.querySelector("table").textContent;
+  assert.match(table, /Long input816 tok\/s544 tok\/s/);
+  assert.ok(table.includes("First token (long)40.0 sUnavailable"));
+  assert.match(table, /Actual GPU layers0Unavailable/);
+  assert.doesNotMatch(table, /Long prompt \(engine\)/);
+  for (const invalid of [null, 0, -1, "816", true]) {
+    extra.metrics.context_input_tps = invalid;
+    show();
+    assert.ok(columns(node).includes("fast"), "one missing timing restores median ranking for all trials of A");
+  }
+  extra.metrics.context_input_tps = 816;
+  extra.metrics.context_priority = false;
+  show();
+  assert.ok(columns(node).includes("fast"));
+  assert.ok(node.querySelector("table").textContent.includes(`Long prompt (engine)Unavailable${fmtInt(9999)} tok/s`));
+  extra.metrics.context_priority = true;
+  other.metrics.context_priority = false;
+  show();
+  assert.deepEqual(columns(node), ["other", "long"], "per-model selection precedes cross-model fallback");
+  assert.match(node.textContent, /Ranked by checks passed, then median/);
+  other.metrics.context_priority = true;
+  other.context = 65536;
+  other.metrics.context_input_tps = 2000;
+  show();
+  assert.deepEqual(columns(node), ["long", "other"]);
+  assert.match(node.textContent, /Not directly comparable:/);
+  assert.doesNotMatch(node.textContent, /Ranked by/);
+  other.metrics.verified_context = "32640";
+  update([other], [other.id]);
+  assert.match(node.querySelector("thead").textContent, /Not tested/);
+});
+
 test("only validated extras in a fresh, comparable execution get neutral labels in both views", () => {
   const { node, update } = createComparison();
   const active = { ...trial("a", "A", 3, 24), model_index: 1 };

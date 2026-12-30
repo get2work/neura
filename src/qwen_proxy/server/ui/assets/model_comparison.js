@@ -1,4 +1,4 @@
-import { badge, el, fill, fmtFull, fmtInt, setText } from "./dom.js";
+import { badge, el, fill, fmtDuration, fmtFull, fmtInt, setText } from "./dom.js";
 import { stopOnly } from "./local_devices.js";
 
 const SOURCES = { __proto__: null, managed: "Neura cache", huggingface: "Hugging Face cache", folder: "Local folder" };
@@ -8,7 +8,11 @@ const lower = (value) => typeof value === "string" ? value.toLowerCase() : "";
 const variant = (row) => JSON.stringify([row.engine, lower(row.repo), lower(row.revision),
   row.engine === "llama" && lower(row.quant), row.settings?.model_file || ""]);
 const known = (n) => Number.isFinite(n) && n >= 0;
-const measure = (n, unit = "") => known(n) ? fmtInt(n) + unit : "Unavailable";
+
+export function measure(n, unit = "") {
+  if (!known(n)) return "Unavailable";
+  return unit === " ms" && n >= 1000 ? fmtDuration(n) : fmtInt(n) + unit;
+}
 
 function installed(data, remote) {
   const { engine, settings, inventory } = data;
@@ -115,6 +119,17 @@ export function promptTested(metrics) {
   return [metrics?.context_prompt_tokens, metrics?.verified_context].some((count) => Number.isInteger(count) && count > 0);
 }
 
+export const TRIAL_METRICS = {
+  context_input_tps: ["Long input", " tok/s"], context_ttft_ms: ["First token (long)", " ms"],
+  context_prompt_tps: ["Long prompt (engine)", " tok/s"], observed_gpu_layers: ["Actual GPU layers"],
+};
+
+export function trialMetric(metrics, key) {
+  const value = metrics?.[key];
+  if (key === "observed_gpu_layers") return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return known(value) && value > 0 ? value : null;
+}
+
 function checks({ metrics }) {
   const { quality_passed: passed, quality_total: total } = metrics;
   return Number.isInteger(passed) && Number.isInteger(total) && total > 0 && passed >= 0 && passed <= total
@@ -124,26 +139,42 @@ function checks({ metrics }) {
 function ranked({ metrics, validated, context, reason }) {
   const { quality_checks, quality_version, quality_total, quality_passed, retained, verified_context, generation_tps } = metrics;
   const values = Object.values(quality_checks ?? {});
-  return validated === true && !reason && retained === true && verified_context > 0 && verified_context <= context
+  return validated === true && !reason && retained === true && Number.isInteger(verified_context) && verified_context > 0 && verified_context <= context
     && quality_version === 1 && quality_total === 4 && quality_passed > 0 && values.length === 4
     && values.every((value) => typeof value === "boolean") && values.filter(Boolean).length === quality_passed
     && known(generation_tps) && generation_tps > 0;
 }
 
-function compare(a, b) {
-  return b.metrics.quality_passed - a.metrics.quality_passed || b.metrics.generation_tps - a.metrics.generation_tps;
+function prioritizeInput(rows) {
+  return rows.every(({ metrics }) => metrics.context_priority === true && trialMetric(metrics, "context_input_tps") !== null);
+}
+
+export function rankingSummary(rows) {
+  const eligible = rows.filter(ranked);
+  if (eligible.length < 2 || mismatch(eligible)) return "";
+  return prioritizeInput(eligible) ? "Ranked by checks passed, then long input rate, then median speed at the same tested window."
+    : "Ranked by checks passed, then median speed at the same tested window.";
+}
+
+function sortTrials(rows) {
+  // Decide once per group. A missing time must not change the tie-breaker halfway through a sort.
+  const input = prioritizeInput(rows);
+  return rows.sort(({ metrics: a }, { metrics: b }) => b.quality_passed - a.quality_passed
+    || (input && b.context_input_tps - a.context_input_tps) || b.generation_tps - a.generation_tps);
 }
 
 function bestPerModel(rows) {
-  const best = new Map();
+  const groups = new Map();
   for (const row of rows) {
     const key = variant(row);
-    const saved = best.get(key);
-    // A failed trial is still useful when a model had no validated fit.
-    if (!saved || ranked(row) && !ranked(saved)) best.set(key, row);
-    else if (!mismatch([row, saved]) && compare(row, saved) < 0) best.set(key, row);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
   }
-  return [...best.values()];
+  return [...groups.values()].map((group) => {
+    const first = group.find(ranked);
+    // A failed trial is still useful when a model had no validated fit.
+    return first ? sortTrials(group.filter((row) => !mismatch([first, row])))[0] : group[0];
+  });
 }
 
 function mismatch(rows) {
@@ -186,6 +217,8 @@ function comparisonTable(rows, batch, compareOnly) {
   return el("table", { class: "num", "aria-label": "Model comparison" }, el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Model" }), columns)),
     el("tbody", {},
       line("Checks passed", (row) => el("strong", { text: checks(row) })),
+      Object.entries(TRIAL_METRICS).map(([key, [label, unit]]) => rows.some(({ metrics }) => trialMetric(metrics, key) !== null)
+        && line(label, ({ metrics }) => measure(trialMetric(metrics, key), unit))),
       line("Median speed", ({ metrics }) => el("strong", { text: measure(metrics.generation_tps, " tok/s") })),
       line("First token", ({ metrics }) => measure(metrics.ttft_ms, " ms")),
       line("Target window", (row) => measure(row.target_context, " tokens")),
@@ -230,7 +263,7 @@ export function createComparison() {
       : selected.length === 1 ? "Choose another trial to compare side by side."
         : reason ? `Not directly comparable: ${reason}.`
           : manual ? "Trials shown in selection order. Earlier results are for reference only."
-            : "Ranked by checks passed, then median speed at the same tested window.";
+            : rankingSummary(selected);
     setText(hint, explanation + (selected.length ? " These fixed checks do not measure overall quality. Speed is the median of 3 short runs." : ""));
     fill(table, selected.length > 0 && comparisonTable(selected, batch, compareOnly));
   }
@@ -259,7 +292,7 @@ export function createComparison() {
     compareOnly = new Set(current.filter((row) => active && row.model_index > 1 && row.run_id === active.run_id
       && !mismatch([active, row])).map((row) => row.id));
     automatic = bestPerModel(current);
-    if (!mismatch(automatic)) automatic.sort(compare);
+    if (!mismatch(automatic)) sortTrials(automatic);
     list.update(rows, (row) => trialLabel(row, compareOnly.has(row.id)));
     draw(manual?.filter((id) => rows.some((row) => row.id === id)));
   }

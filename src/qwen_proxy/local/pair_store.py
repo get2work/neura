@@ -42,6 +42,13 @@ def _address(value: str) -> bool:
     return any(address in net for net in _PRIVATE)
 
 
+def browser_id(value: object) -> bool:
+    from .. import accounts
+
+    return value == accounts.DEFAULT or (isinstance(value, str) and value.startswith("browser-")
+                                         and accounts.is_account_id(value))
+
+
 def _validate(data: dict) -> None:
     if not isinstance(data, dict) or data.keys() != {"port", "address", "inbound", "outbound"}:
         raise ValueError
@@ -56,7 +63,21 @@ def _validate(data: dict) -> None:
         inbound = direction == "inbound"
         extra = {"digest"} if inbound else {"token", "endpoint", "sha256"}
         for row in rows:
-            if not isinstance(row, dict) or row.keys() != {"id", "name", *_FLAGS, *extra}:
+            fields = {"id", "name", *_FLAGS, *extra}
+            if not isinstance(row, dict):
+                raise ValueError
+            if inbound and "qwen" in row:
+                fields.add("qwen")
+                share = row["qwen"]
+                if (not isinstance(share, dict) or share.keys() != {"account", "identity", "grant"}
+                        or not browser_id(share["account"]) or not re.fullmatch(r"[0-9a-f]{64}", share["identity"])
+                        or not re.fullmatch(r"[0-9a-f]{32}", share["grant"])):
+                    raise ValueError
+            elif inbound and "qwen_revoked" in row:
+                fields.add("qwen_revoked")
+                if not re.fullmatch(r"[0-9a-f]{32}", row["qwen_revoked"]):
+                    raise ValueError
+            if row.keys() != fields:
                 raise ValueError
             name = row["name"]
             if (not re.fullmatch(r"d-[0-9a-f]{32}", row["id"]) or not isinstance(name, str)

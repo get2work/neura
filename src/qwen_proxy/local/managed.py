@@ -108,9 +108,10 @@ def _command(config: Config, engine: str, installed: Installed, weights: Weights
     flags = runtime_options.arguments(config, engine, accelerator)
     path = str(weights.model)
     if engine == "llama":
+        # b13368 logs GGML model buffers and layer offload at verbosity 4, above the default of 3.
         # --ctx-size is the total shared across slots.
         args = [exe, *bind, "-m", path, "--alias", model, "--offline", "--no-webui", "--jinja",
-                "--no-log-prefix", "--no-log-timestamps", *flags]
+                "--verbosity", "4", "--no-log-prefix", "--no-log-timestamps", *flags]
         cpu = accelerator == "cpu" or config.gpu_layers == 0
         if cpu:
             args.extend(["--device", "none", "--n-gpu-layers", "0"])
@@ -378,6 +379,10 @@ class Managed:
         if (accelerator != "auto" and actual != accelerator
                 or config.gpu_layers > 0 and actual in ("cpu", "unknown")
                 or config.runtime_id and actual == "unknown"):
+            if engine == "llama" and actual == "unknown":
+                raise ProviderError("local_accelerator_unverified",
+                                    "The local prompt passed, but llama.cpp did not report the hardware details "
+                                    "needed to verify CPU or GPU use.", 503)
             raise ProviderError("local_accelerator", "Could not verify inference on the selected accelerator.", 503)
         effective.update(self._evidence.settings())
         if actual != "unknown":

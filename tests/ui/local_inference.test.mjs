@@ -417,6 +417,20 @@ test("Starting the selected runtime remains possible when installation, repair o
   assert.deepEqual(posts, []);
 });
 
+test("Proxy host displays the reported memory speed only while valid", async (t) => {
+  const { panel, data } = await setup(t, "managed");
+  const host = panel.querySelector(".local-hardware");
+  assert.doesNotMatch(host.textContent, /MT\/s/);
+  for (const speed of [8000, null, -1, 0, "8000", 8000.5, 399, 16001, 1e20]) {
+    data.hardware.memory_speed_mts = speed;
+    await click("refresh");
+    if (speed === 8000) {
+      assert.match(host.textContent, /64 GiB unified memory.*8000 MT\/s/);
+      assert.match(host.querySelector("details").textContent, /Reported memory speed: 8000 MT\/s/);
+    } else assert.doesNotMatch(host.textContent, /MT\/s/);
+  }
+});
+
 test("Dashboard distinguishes host VRAM from shared memory and confirmed activity; Off waits for consent", async (t) => {
   const { panel, posts, data } = await setup(t, "managed");
   const host = panel.querySelector(".local-hardware");

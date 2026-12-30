@@ -113,6 +113,17 @@ def test_slot_limit_is_not_total_or_inferred(limit):
         runtime.vllm_limits(_CONFIG, {"max_model_len": limit})
 
 
+@pytest.mark.parametrize("counts", ["42/41", "0/0", "0/42", "1/1234567", "1/SECRET"])
+def test_invalid_or_zero_offload_clears_previous_gpu_proof(counts):
+    proof = Evidence("llama")
+    buffer = b"load_tensors: Vulkan0 model buffer size = 100.00 MiB\n"
+    proof.drain(io.BytesIO(b"load_tensors: offloaded 41/42 layers to GPU\n" + buffer))
+    assert proof.settings() == dict(gpu_layers=41, gpu_layers_total=42)
+    proof.drain(io.BytesIO(f"load_tensors: offloaded {counts} layers to GPU\n".encode() + buffer))
+    assert proof.accelerator == "unknown" and proof.settings() == {}
+    assert "SECRET" not in str(vars(proof))
+
+
 def test_only_report_bounded_runtime_evidence():
     proof = Evidence("llama")
     proof.drain(io.BytesIO(b"load_tensors: offloaded 9/40 layers to GPU\n"
@@ -122,7 +133,8 @@ def test_only_report_bounded_runtime_evidence():
                            b"llama_kv_cache: size = 40.00 MiB (128 cells, 1 layers, 1/1 seqs), "
                            b"K (q8_0): 20.00 MiB, V (f16): 20.00 MiB\n"))
     assert proof.accelerator == "rocm"
-    assert proof.settings() == dict(gpu_layers=9, batch=2048, ubatch=512, flash_attention="on", kv_k="q8_0", kv_v="f16")
+    assert proof.settings() == dict(gpu_layers=9, gpu_layers_total=40, batch=2048, ubatch=512,
+                                    flash_attention="on", kv_k="q8_0", kv_v="f16")
     assert "SECRET" not in str(vars(proof))
     proof = Evidence("vllm")
     proof.drain(io.BytesIO(b"Initializing a V1 LLM engine with config: path=SECRET, kv_cache_dtype=fp8, "
