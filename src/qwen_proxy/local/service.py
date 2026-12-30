@@ -67,6 +67,31 @@ def valid_config_stamp(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
 
 
+def valid_benchmark_target(body: dict) -> bool:
+    if body.get("objective") != "optimize":
+        return not {"target_context", "find_fit", "model_ids"}.intersection(body)
+    target = body.get("target_context")
+    ids = body.get("model_ids", [])
+    return (body.get("extended") is True and type(target) is int and 512 <= target <= 1048576
+            and type(body.get("find_fit", False)) is bool and isinstance(ids, list) and len(ids) <= 3
+            and all(isinstance(item, str) and re.fullmatch("[a-f0-9]{32}", item) for item in ids)
+            and len(set(ids)) == len(ids))
+
+
+def _check_optimization(active: Config, trial: Config, revision: str) -> None:
+    from . import optimizer, weights
+
+    if not optimizer.valid_change(active, trial):
+        raise ProviderError("local_stale", "Only apply optimizations for the active model and engine.", 409)
+    if not trial.weights_id:
+        root = config_dir().absolute() / "local-inference" / trial.engine
+        pinned = trial.updated({"revision": revision})
+        if not weights.cached(trial, trial.engine, root) or (
+            pinned != trial and not weights.cached(pinned, trial.engine, root)
+        ):
+            raise ProviderError("local_disk", "Check the cached weights before applying the optimization.", 409)
+
+
 def _selection(config: Config) -> tuple[str, str]:
     return config.runtime_id, config.weights_id
 
@@ -201,6 +226,7 @@ class LocalService:
         self.active = 0  # held by the registry through the final response write
         self._samples: deque[dict[str, Any]] = deque(maxlen=120)
         self._controls = asyncio.Lock()
+        self._cancelling = False
         self._closed = False
         self._checking = 0
         self._probe: asyncio.Task[dict[str, Any]] | None = None
@@ -497,13 +523,18 @@ class LocalService:
     async def _change(self, action: str, settings: dict[str, Any] | None, confirm: bool,
                       fallback: dict[str, str] | None, remote: bool, config_stamp: str | None) -> None:
         async with self._controls:
-            if config_stamp is not None and config_stamp != results._digest(asdict(self.config)):
+            optimize = action == "benchmark" and settings is not None and settings.get("objective") == "optimize"
+            if (config_stamp is not None or optimize) and config_stamp != results._digest(asdict(self.config)):
                 raise ProviderError("local_stale", "Local settings changed. Refresh and confirm again.", 409)
             self._removal = None
             if remote and action not in ("stop", "cancel") and any(_selection(self.config)):
                 raise ProviderError("forbidden", "Control this installed selection on the host computer.", 403)
             if action == "cancel" and self.benchmark:
-                await self.benchmark.cancel()
+                self._cancelling = True
+                try:
+                    await self.benchmark.cancel()
+                finally:
+                    self._cancelling = False
                 return
             if self.active or self.queued or self._checking or self._closed or self.benchmark and self.benchmark.busy:
                 raise ProviderError("local_busy", "Wait for local requests to finish before changing the server.", 409)
@@ -543,13 +574,9 @@ class LocalService:
                 if not self.benchmark or self.state != "ready" or not settings:
                     raise ProviderError("local_benchmark", "Start and verify a managed server before benchmarking.", 409)
                 if action == "benchmark":
-                    await self.benchmark.start(settings["objective"], settings["extended"])
+                    await self._benchmark(settings, remote)
                 else:
-                    machine = await self._hardware(refresh=True)
-                    config = self.benchmark.recommendation(settings["id"])
-                    if _selection(config) != _selection(self.config):
-                        raise ProviderError("local_stale", "Save the installed selection before applying settings.", 409)
-                    await self._apply(config, machine)
+                    await self._apply(settings["id"], config_stamp)
                 return
             if action == "restore":
                 saved = await asyncio.to_thread(profiles.last_working)
@@ -670,11 +697,42 @@ class LocalService:
         self._expires = 0.0
         self._state, self._message = "stopped", "Model weights downloaded and checked. Start to verify inference."
 
-    async def _apply(self, config: Config, machine: dict) -> None:
+    async def _benchmark(self, settings: dict, remote: bool) -> None:
+        if not valid_benchmark_target(settings):
+            raise ProviderError("local_benchmark", "Invalid benchmark target or mode.", 400)
+        options = {key: settings[key] for key in ("target_context", "find_fit", "model_ids") if key in settings}
+        if "model_ids" in options:
+            options["remote"] = remote
+        if options.get("model_ids"):
+            from . import model_queue
+
+            runtime = self.config.updated({"engine": self._engine, "accelerator": self._accelerator})
+            rows = await self._inventory(refresh=True)
+            await asyncio.to_thread(model_queue.resolve, runtime, rows, options["model_ids"], remote=remote)
+        await self.benchmark.start(settings["objective"], settings["extended"], **options)
+
+    async def _apply(self, result_id: str, config_stamp: str | None) -> None:
+        # The selected result may come from a different run than the current dashboard objective.
+        optimize = any(row.get("id") == result_id and row.get("objective") == "optimize"
+                       for row in self._measurements()["results"])
+        if optimize and config_stamp is None:
+            raise ProviderError("local_stale", "Refresh local settings and confirm again.", 409)
+        machine = await self._hardware(refresh=True)
+        if optimize and self.config.weights_id:
+            await self._inventory(refresh=True)
+        config = self.benchmark.recommendation(result_id)
+        if _selection(config) != _selection(self.config):
+            raise ProviderError("local_stale", "Save the installed selection before applying settings.", 409)
+        if optimize:
+            active = self.config.updated({"engine": self._engine, "accelerator": self._accelerator})
+            await asyncio.to_thread(_check_optimization, active, config, self._worker.revision)
+        if self.state != "ready" or self._closed:
+            raise ProviderError("local_stale", "Restart the managed server and confirm again.", 409)
         # Keep the saved settings intact until the trial passes the same checks as a normal start.
         previous = {"engine": self._engine, "accelerator": self._accelerator, "repo": self.config.resolve(self._engine),
                     "version": self.version, "revision": getattr(self._worker, "revision", None)}
-        choice = {**previous, "accelerator": config.accelerator, "hardware": results.hardware_key(machine)}
+        choice = {**previous, "accelerator": config.accelerator, "hardware": results.hardware_key(machine),
+                  "optimize": optimize}
         await self._stop()
         self._probe = None  # A concurrent dashboard probe may include the original allocation.
         self._state, self._message = "starting", "Applying the measured settings."
@@ -711,6 +769,13 @@ class LocalService:
                     raise ProviderError(match["code"] or "local_stale", match["reason"], 409)
                 if not match["installed"] or match["code"] == "local_build":
                     raise ProviderError("local_build", "The measured engine is no longer installed or compatible.", 409)
+                if row.get("optimize"):
+                    from . import fit_search
+
+                    safe = plan["context"]["safe"]
+                    if (match is not plan["candidates"][0] or not fit_search._memory_known(config, machine)
+                            or type(safe) is not int or safe < config.context):
+                        raise ProviderError("local_memory", "Cannot confirm available memory for this context.", 409)
             worker = self._worker = managed.Managed()
             runtime = config.updated({"engine": self._engine, "accelerator": self._accelerator})
             options = {"offline": True} if offline else {}
@@ -720,6 +785,15 @@ class LocalService:
                 raise ProviderError("local_load", "The managed server exited during startup.")
             if not worker.verified:
                 raise ProviderError("local_validation", "The managed server did not verify inference.")
+            if row.get("optimize") and (effective := getattr(worker, "effective", None)) is not None:
+                from . import runtime_options
+
+                expected = runtime_options.requested(runtime, self._engine, self._accelerator)
+                if type(effective.get("context")) is not int or any(
+                    value not in (-1, "auto") and key in effective and effective[key] != value
+                    for key, value in expected.items()
+                ):
+                    raise ProviderError("local_validation", "The running settings do not match the measured settings.")
             if config.revision and getattr(worker, "revision", None) != config.revision:
                 raise ProviderError("local_format", "The running model does not match the requested revision.")
             if worker.accelerator != self._accelerator:

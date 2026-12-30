@@ -1,8 +1,10 @@
 // The Local tab owns polling and device selection. This view never probes a host on its own.
 import { ask } from "./asking.js";
-import { openDialog } from "./dialog.js";
+import { field, openDialog } from "./dialog.js";
 import { badge, el, fill, fmtBytes, fmtFull, fmtInt, plural, setBadge, setText } from "./dom.js";
 import { stopOnly } from "./local_devices.js";
+import { addGuide } from "./local_options.js";
+import { createComparison, promptTested } from "./model_comparison.js";
 import { button, outcome } from "./setup_parts.js";
 
 export const ASSISTANCE = "Settings → Models & answers → Local assistance";
@@ -39,7 +41,8 @@ const context = (value) => known(value) ? `${fmtInt(value)} tokens` : "";
 const runtime = ({ engine, accelerator, version }) => [ENGINES[engine] || engine, version,
   accelerator === "auto" ? "Automatic accelerator" : accelerator?.toUpperCase()].filter(Boolean).join(" · ");
 const describe = (row) => [runtime(row), row.quant, context(row.context)].filter(Boolean).join(" · ");
-const goal = (name) => GOALS[name] || name;
+const OPTIMIZE = "Optimize for context";
+const goal = (name) => name === "optimize" ? OPTIMIZE : GOALS[name] || name;
 
 function picker(label, options, onchange) {
   const select = el("select", { class: "select", "aria-label": label, onchange },
@@ -51,11 +54,12 @@ function picker(label, options, onchange) {
 const SOURCES = { __proto__: null, managed: "Managed by Neura", huggingface: "Hugging Face cache", folder: "Local folder" };
 
 const validId = (value) => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+const shortRevision = (value) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value) ? value.slice(0, 10) + "…" : value;
 
 function inventoryRow(item, select) {
   const files = Array.isArray(item.files) ? item.files.length : item.files;
   const state = item.complete == null ? "Unknown" : item.complete ? "Complete" : "Incomplete";
-  const details = [item.location, runtime(item), item.quant, item.revision && `Revision ${item.revision}`, known(files) && plural(files, "file"),
+  const details = [item.location, runtime(item), item.quant, item.revision && `Revision ${shortRevision(item.revision)}`, known(files) && plural(files, "file"),
     known(item.bytes) && fmtBytes(item.bytes), item.projector != null && `Projector: ${item.projector === true ? "Yes" : item.projector || "No"}`];
   const use = button("Use model", () => select(row, use), "btn btn-small btn-primary");
   const remove = button("Remove model", () => select(row, remove), "btn btn-small btn-danger");
@@ -70,7 +74,7 @@ function inventoryRow(item, select) {
   actions.hidden = use.hidden && remove.hidden;
   const node = el("li", { class: "lab-model" }, el("div", {},
     toolbar(el("strong", { text: item.repo }), badge(state, item.complete ? "ok" : "unknown"), source && badge(source, "outline")),
-    note(details.filter(Boolean).join(" · ")), item.reason && note(item.reason),
+    el("p", { class: "panel-sub", text: details.filter(Boolean).join(" · "), title: item.revision }), item.reason && note(item.reason),
     Array.isArray(item.files) && item.files.length > 0 && el("details", {}, el("summary", { text: "File names" }), note(item.files.join("\n")))),
     actions);
   const row = { node, item, use, remove };
@@ -118,30 +122,34 @@ function createInventory(select, remote, onUse) {
   return { node, update, sync, current: (row) => rows.includes(row) };
 }
 
+function review(title, body, label, style = "btn btn-primary") {
+  return new Promise((resolve) => {
+    openDialog(title, (dlg) => {
+      const cancel = button("Cancel", dlg.close);
+      const yes = button(label, () => {
+        yes.disabled = true;
+        resolve(true);
+        dlg.close();
+      }, style);
+      dlg.dialog.addEventListener("close", () => resolve(false));
+      return { body, actions: [cancel, yes], focus: cancel };
+    });
+  });
+}
+
 function reviewRemoval(item, preview) {
   if (!preview || preview.id !== item.id || preview.source !== item.source || preview.repo !== item.repo || preview.revision !== item.revision
     || typeof preview.scope !== "string" || !preview.scope.trim() || !validId(preview.offer)
     || !Number.isSafeInteger(preview.files) || preview.files < 1 || !Number.isSafeInteger(preview.bytes) || preview.bytes < 0) {
     throw new Error("The removal preview no longer matches. Refresh the inventory.");
   }
-  return new Promise((resolve) => {
-    openDialog("Remove model from this computer?", (dlg) => {
-      const cancel = button("Cancel", dlg.close);
-      const yes = button("Confirm removal", () => {
-        yes.disabled = true;
-        resolve(true);
-        dlg.close();
-      }, "btn btn-primary btn-danger");
-      dlg.dialog.addEventListener("close", () => resolve(false));
-      const body = [el("p", { class: "setup-question" }, el("strong", { text: item.repo }), " · ", SOURCES[item.source],
-        item.location && [" · ", item.location], el("br"), "Revision ", item.revision, " · ", describe(item),
-        item.settings?.model_file && [el("br"), item.settings.model_file]),
-        el("p", { class: "setup-question" }, el("strong", { text: `${plural(preview.files, "file")} · ${fmtBytes(preview.bytes)} (${fmtInt(preview.bytes)} bytes)` })),
-        el("p", { class: "setup-question", text: preview.scope }),
-        el("p", { class: "setup-question", text: "Close other apps using this cache first. They may need to download the model again." })];
-      return { body, actions: [cancel, yes], focus: cancel };
-    });
-  });
+  const body = [el("p", { class: "setup-question" }, el("strong", { text: item.repo }), " · ", SOURCES[item.source],
+    item.location && [" · ", item.location], el("br"), "Revision ", item.revision, " · ", describe(item),
+    item.settings?.model_file && [el("br"), item.settings.model_file]),
+    el("p", { class: "setup-question" }, el("strong", { text: `${plural(preview.files, "file")} · ${fmtBytes(preview.bytes)} (${fmtInt(preview.bytes)} bytes)` })),
+    el("p", { class: "setup-question", text: preview.scope }),
+    el("p", { class: "setup-question", text: "Close other apps using this cache first. They may need to download the model again." })];
+  return review("Remove model from this computer?", body, "Confirm removal", "btn btn-primary btn-danger");
 }
 
 function createMonitor(detect) {
@@ -219,6 +227,47 @@ function settingsText(settings) {
     Number.isInteger(settings?.gpu_layers) && `GPU layers: ${settings.gpu_layers === -1 ? "Auto" : settings.gpu_layers}`].filter(Boolean).join(" · ");
 }
 
+function tuningText(settings, saved) {
+  const changes = [];
+  const was = saved?.tuning ?? {};
+  const now = settings?.tuning ?? {};
+  for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+    if (was[key] !== now[key]) changes.push(`${key.replaceAll("_", " ")}: ${now[key] ?? "Auto"}`);
+  }
+  return changes.join(" · ");
+}
+
+function scoreText(metrics, includeRetention = true) {
+  const { generation_tps, quality_passed, quality_total, verified_context, retained } = metrics ?? {};
+  return [quality_total > 0 && known(quality_passed) && `Checks: ${quality_passed}/${quality_total}`,
+    `Median generation: ${measure(generation_tps, " tok/s")}`,
+    includeRetention && retained && verified_context > 0 && `Retained prompt: ${context(verified_context)}`].filter(Boolean).join(" · ");
+}
+
+function measuredWinner(row, { benchmark, settings, engine, accelerator }) {
+  const repo = settings.model || benchmark.models?.[0]?.model;
+  const { metrics } = row;
+  return row.objective === "optimize" && benchmark.objective === "optimize" && benchmark.state === "complete" && !row.reason
+    && row.run_id === benchmark.run_id && row.model_index === 1 && benchmark.run_ids?.includes(row.id)
+    && row.target_context === benchmark.target_context && row.find_fit === benchmark.find_fit && (!repo || row.repo === repo)
+    && row.engine === engine && row.accelerator === accelerator && row.validated === true
+    && row.context === row.settings?.context && row.context === benchmark.fit_context
+    && row.context <= benchmark.target_context && (benchmark.find_fit || row.context === benchmark.target_context)
+    && metrics?.retained === true && metrics.verified_context > 0 && metrics.verified_context <= row.context
+    && metrics.quality_passed > 0 && metrics.quality_passed <= metrics.quality_total && metrics.generation_tps > 0;
+}
+
+function optimizedChoice(best, data) {
+  const { settings, benchmark } = data;
+  const baseline = benchmark.results.find((row) => row.id === benchmark.baseline_id && row.objective === "optimize"
+    && !row.stale && row.validated && row.context === best.context && row.metrics?.retained);
+  const comparison = baseline && (baseline.id === best.id ? "Baseline settings selected"
+    : `Baseline at the same window: ${scoreText(baseline.metrics, false)}`);
+  const lower = best.context < benchmark.target_context && `Below the requested ${context(benchmark.target_context)}`;
+  return [best.repo || settings.model || data.model_id, [describe(best), lower].filter(Boolean).join(" · "), settingsText(best.settings),
+    tuningText(best.settings, settings), scoreText(best.metrics), comparison].filter(Boolean);
+}
+
 function resultRow(row, metric, peak, best) {
   const { metrics } = row;
   const value = reading(metrics, metric);
@@ -227,11 +276,22 @@ function resultRow(row, metric, peak, best) {
     const n = reading(metrics, key);
     return known(n) && `${label}: ${measure(n, suffix)}`;
   });
-  if (typeof metrics?.retained === "boolean") facts.push(`Retained: ${metrics.retained ? "Yes" : "No"}`);
-  const label = [goal(row.objective), describe(row)].filter(Boolean).join(" · ");
-  const details = el("details", { "data-id": row.id }, el("summary", { text: label }),
-    note([fmtFull(row.at), row.repo, row.revision, settingsText(row.settings)].filter(Boolean).join(" · ")),
-    note(facts.filter(Boolean).join(" · ") || "No measurements reported."));
+  const optimized = row.objective === "optimize";
+  if (optimized && !promptTested(metrics)) facts.push("Retained: Not tested");
+  else if (typeof metrics?.retained === "boolean") facts.push(`Retained: ${metrics.retained ? "Yes" : "No"}`);
+  if (optimized) {
+    for (const [key, passed] of Object.entries(metrics?.quality_checks ?? {})) {
+      facts.push(`${key.replaceAll("_", " ")}: ${passed ? "Pass" : "Fail"}`);
+    }
+    if (row.reason) facts.push(row.reason);
+  }
+  const label = [goal(row.objective), optimized && row.repo, describe(row)].filter(Boolean).join(" · ");
+  const tuning = optimized && [settingsText(row.settings), row.baseline ? "Baseline" : tuningText(row.settings),
+    metrics?.quality_total > 0 && `${metrics.quality_passed}/${metrics.quality_total} checks`].filter(Boolean).join(" · ");
+  const details = el("details", { "data-id": row.id }, el("summary", {}, label, tuning && [el("br"), tuning]),
+    note([fmtFull(row.at), !optimized && row.repo, row.revision, !optimized && settingsText(row.settings)].filter(Boolean).join(" · ")),
+    optimized && note(scoreText(metrics)),
+    note(facts.filter(Boolean).join(optimized ? "\n" : " · ") || "No measurements reported."));
   const meter = known(value) && peak > 0 && el("meter", { class: "usage-meter", max: peak, value, "aria-hidden": "true" });
   return el("li", { class: "lab-trial" }, details,
     el("div", { class: "lab-score num" }, row.stale ? badge("Stale", "warn") : row.validated === false ? badge("Unverified", "warn") : row === best && badge("Recommended", "ok"),
@@ -273,6 +333,63 @@ function createHistory() {
   return { node, update };
 }
 
+function createOptimizer(start, changed, withTarget, remote) {
+  const input = el("input", { class: "input num", type: "number", id: "local-target_context", min: 512, max: 1048576,
+    step: 1, autocomplete: "off", required: true });
+  const target = field("Target context (tokens)", input);
+  target.node.querySelector(".inline-error").setAttribute("aria-live", "polite");
+  const slider = addGuide(target.node, input, "context", { slider: true,
+    help: "Choose the full window for history, prompt and reply. Enter an exact number or use the slider for common sizes.",
+    recommendation: "Start with the saved context. Set tuning options back to Auto for more trials. Explicit values stay fixed." });
+  const fit = el("input", { type: "checkbox", id: "local-find_fit", "aria-describedby": "local-fit-hint" });
+  const check = el("label", { class: "check", for: fit.id }, fit, "Find a fit");
+  const run = button(OPTIMIZE, start, "btn btn-primary");
+  const host = note();
+  const hint = el("p", { class: "panel-sub", id: "local-fit-hint", text:
+    "Rank by correctness checks, then median generation speed. Find a fit tests smaller windows if needed. Review before applying." });
+  const node = el("div", { class: "lab-optimizer", role: "group", "aria-label": OPTIMIZE },
+    toolbar(target.node, check, run), hint, host);
+  const read = () => ({ target_context: Number(input.value), ...(fit.checked && { find_fit: true }) });
+  input.addEventListener("input", changed);
+  input.addEventListener("change", changed);
+  fit.addEventListener("change", changed);
+  let selection;
+  function update(data, best) {
+    // A worker can stop and restart several times without changing the user's selection.
+    const key = JSON.stringify([data.host, data.device, data.host_id, data.device_id, data.settings, data.model_id]);
+    if (selection !== key) {
+      const bench = data.benchmark;
+      // A completed run can outlive its setup. Only a current recommendation belongs to this selection.
+      const resume = bench?.objective === "optimize" && (bench.state === "running" || bench.state === "complete" && best)
+        && validId(bench.run_id)
+        && Number.isInteger(bench.target_context) && bench.target_context >= 512 && bench.target_context <= 1048576
+        && typeof bench.find_fit === "boolean";
+      input.value = String(resume ? bench.target_context : data.settings.context ?? "");
+      fit.checked = Boolean(resume && bench.find_fit);
+      selection = key;
+    }
+  }
+  function sync(data, blocked) {
+    const { settings, config_stamp, plan } = data;
+    const native = plan?.context?.native;
+    const size = Number(input.value);
+    const error = !/^\d+$/.test(input.value) || size < 512 || size > 1048576 ? `Enter a whole number from 512 to ${fmtInt(1048576)}.`
+      : size < settings.max_tokens ? `Use at least ${context(settings.max_tokens)} to cover Max output.`
+        : !fit.checked && native > 0 && size > native ? `The model maximum is ${context(native)}. Choose a smaller target or check Find a fit.` : "";
+    target.set(settings.mode === "managed" ? error : "");
+    const hold = settings.memory_override ? "Turn off memory override and save before optimizing."
+      : typeof config_stamp !== "string" || !/^[a-f0-9]{64}$/.test(config_stamp) ? "Refresh the saved setup before optimizing." : "";
+    const device = [!remote && "This proxy", data.hardware?.gpu, runtime(data)].filter(Boolean).join(" · ");
+    const notice = "Local chat may pause for a long time. Keep Neura running. You can still use Qwen or other devices.";
+    setText(host, withTarget([device, hold || notice].filter(Boolean).join(" · ")));
+    input.disabled = fit.disabled = blocked;
+    run.disabled = blocked || Boolean(error || hold) || data.active !== 0 || data.queued !== 0
+      || !["idle", "complete", "error", "cancelled"].includes(data.benchmark?.state);
+    slider();
+  }
+  return { node, run, read, update, sync };
+}
+
 function identity(data) {
   const hw = data.hardware || {};
   // A new sample of free memory or disk space doesn't mean a new device.
@@ -282,7 +399,15 @@ function identity(data) {
 }
 
 const STARTUP = "Startup may install or update a private runtime and download tens of GB of weights. Check free space, data costs and model license terms.";
-function question(action, data, objective, best) {
+function queueLabels(data, ids) {
+  return ids.map((id) => {
+    const item = data.inventory?.find((row) => row.id === id);
+    const label = item && [item.repo, item.settings?.model_file, item.quant, SOURCES[item.source], item.location].filter(Boolean).join(" · ");
+    return { label, revision: item?.revision };
+  });
+}
+
+function question(action, data, objective, best, target) {
   const { settings } = data;
   const model = [settings.model || data.model_id, describe(settings)].filter(Boolean).join(" · ");
   const warning = settings.memory_override ? " Memory checks are overridden. This can freeze the host." : "";
@@ -290,16 +415,44 @@ function question(action, data, objective, best) {
   if (action === "restore") return ["Restore the previous setup?", `Replace the saved settings with the last working setup, stop any managed server and start the restored model now. Automatic start, automatic updates and memory override will be off. ${STARTUP}`, "Restore setup"];
   if (action === "download") return ["Download model files?", `Stop any managed server and download weights for ${model}. The server will stay stopped. This can transfer tens of GB. Check disk space, data costs and model license terms.`, "Download files"];
   if (action === "benchmark/apply") {
-    const choice = [best.repo || settings.model || data.model_id, describe(best), settingsText(best.settings)].filter(Boolean).join(" · ");
-    return ["Apply the recommendation?", `Stop the current server and restart offline with ${choice}. Save these settings only after startup checks pass. If they fail, the proxy will try to restore the previous server.${warning}`, "Apply settings"];
+    const choice = best.objective === "optimize" ? optimizedChoice(best, data)
+      : [best.repo || settings.model || data.model_id, describe(best), settingsText(best.settings)].filter(Boolean);
+    return ["Apply the recommendation?", ["Stop the current server and restart offline with:",
+      choice.flatMap((line, index) => index ? [el("br"), line] : el("strong", { text: line })),
+      `Save these settings only after startup checks pass. If they fail, the proxy will try to restore the previous server.${warning}`], "Apply settings"];
+  }
+  if (objective === "optimize") {
+    const device = [data.hardware?.gpu, runtime(data), settings.quant, settingsText(settings)].filter(Boolean).join(" · ");
+    const window = target.find_fit ? "Find a fit adds a limited search for smaller windows, not a guaranteed maximum." : "Test only this exact window.";
+    const extra = queueLabels(data, target.model_ids || []);
+    return ["Optimize for context?", [
+      `Current model: ${settings.model || data.model_id}`,
+      device,
+      extra.length > 0 && [`${plural(extra.length, "model")} for comparison only:`, extra.map(({ label, revision }) =>
+        [el("br"), label, revision && [" · ", el("span", { title: revision, text: shortRevision(revision) })]])],
+      [el("strong", { text: `Target: ${context(target.target_context)}` }), el("br"), window],
+      "Test 1 to 6 eligible configurations per model with fixed accelerator, concurrency and precision. Synthetic prompts run locally, offline.",
+      "Check retention near the limit. Rank by 4 correctness checks, then median generation speed over 3 short prompts.",
+      [el("strong", { text: "Trials interrupt local chat" }), " and may restart the server. Neura restores the original setup."],
+      "Only the current model’s winner can be applied, after your review.",
+    ], "Run benchmark"];
   }
   if (action === "benchmark") return ["Run a local benchmark?", `${goal(objective)} · ${model}. Synthetic prompts will use the managed server offline. Trials interrupt local chat and may restart the server. Results are not applied automatically.${warning}`, "Run benchmark"];
 }
 
-function describeProgress(bench) {
-  const { index, total, context: size, message } = bench.progress ?? {};
-  return [...new Set([goal(bench.objective), known(index) && total > 0 && `Trial ${index} of ${total}`, context(size),
-    message, bench.message].filter(Boolean))].join(" · ");
+function describeProgress(bench, remote) {
+  const { index, total, context: size, message, phase, settings, model_index, model_total, model } = bench.progress ?? {};
+  const optimizing = bench.objective === "optimize";
+  const progress = optimizing && !bench.busy && bench.state !== "running" ? [] : [model_index > 0 && model_total > 0 && `Model ${model_index} of ${model_total}`, model,
+    index > 0 && total > 0 && `${phase === "search" ? "Fit probe" : "Trial"} ${index} of ${total}`,
+    index > 0 && context(size), optimizing && settingsText(settings), optimizing && tuningText(settings), !remote && message];
+  const sizes = optimizing && [bench.target_context > 0 && `Requested: ${context(bench.target_context)}`,
+    known(bench.estimated_safe) && `Estimated safe: ${context(bench.estimated_safe)}`,
+    bench.fit_context > 0 && `Largest tested fit: ${context(bench.fit_context)}`].filter(Boolean).join(" · ");
+  const trial = progress.filter(Boolean).join(" · ");
+  const detail = remote ? bench.state === "error" && "Benchmark failed. Check Neura on the host device for details." : bench.message;
+  return [goal(bench.objective), sizes, trial, !progress.includes(detail) && detail]
+    .filter(Boolean).join(optimizing ? "\n" : " · ");
 }
 
 export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, remote, withTarget = (text) => text, onUse }) {
@@ -313,26 +466,36 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
   const controls = toolbar(restart, restore, download);
   const status = el("span");
   const progress = note();
+  const models = note();
   const help = note();
   const removal = outcome();
   const told = outcome();
-  const performance = button("Find Maximum Performance", () => submit("benchmark", "generation"), "btn btn-primary");
+  const performance = button("Find Maximum Performance", () => submit("benchmark", "generation"));
   const capacity = button("Find Maximum Context", () => submit("benchmark", "context"));
   const objective = picker("Benchmark objective", Object.entries(GOALS));
   const run = button("Run benchmark", () => submit("benchmark", objective.value));
   const cancel = button("Cancel benchmark", () => submit("benchmark/cancel"));
   const apply = button("Apply recommendation", () => submit("benchmark/apply"));
-  const recommendation = el("span");
+  const heading = el("strong");
+  const details = el("span", { class: "panel-sub" });
+  const recommendation = el("span", { role: "status" }, heading, details);
   const offer = toolbar(recommendation, apply);
   const history = createHistory();
+  const comparison = createComparison();
+  const optimizer = createOptimizer(() => submit("benchmark", "optimize"), editTarget, withTarget, remote);
+  comparison.queue.addEventListener("change", editTarget);
+  function editTarget() {
+    revision++;
+    sync();
+  }
   let trialState;
   const trials = el("details", { class: "lab-bench" }, el("summary", {}, "Benchmarks ", status),
-    el("div", { class: "local-stack" }, progress, cancel, help,
-      toolbar(performance, capacity, el("span", { class: "spacer" }), objective, run), offer, history.node));
+    el("div", { class: "local-stack" }, progress, cancel, models, help, optimizer.node, comparison.queue, offer,
+      toolbar(performance, capacity, el("span", { class: "spacer" }), objective, run), comparison.node, history.node));
   const node = el("section", { class: "card local-lab local-stack", "aria-label": "Models, host activity and benchmarks", hidden: true },
     inventory.node, removal.node, monitor.node, controls, told.node, trials);
   progress.setAttribute("role", "status");
-  offer.classList.add("small");
+  offer.classList.add("small", "lab-offer");
 
   function removalHold(item) {
     if (remote || data.can_remove !== true) return "Remove models from the dashboard on the host computer.";
@@ -376,14 +539,24 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     performance.disabled = capacity.disabled = run.disabled = objective.disabled = blocked || !ready || unavailable;
     cancel.hidden = !testing;
     cancel.disabled = busy || refreshing || changed || !managed || bench?.state !== "running";
-    apply.disabled = blocked || !ready || unavailable || !best;
+    optimizer.sync(data, run.disabled);
+    comparison.configure(data, remote, optimizer.run.disabled);
+    const optimized = best?.objective === "optimize";
+    const choice = optimizer.read();
+    const mismatch = optimized && (choice.target_context !== bench.target_context || Boolean(choice.find_fit) !== Boolean(bench.find_fit));
+    apply.disabled = run.disabled || !best || optimized && (optimizer.run.disabled || mismatch);
+    const reset = mismatch ? `Set the target to ${context(bench.target_context)} with Find a fit ${bench.find_fit ? "on" : "off"}, or run again.` : "";
+    const lines = optimized ? optimizedChoice(best, data) : best ? [describe(best)] : [];
+    setText(heading, optimized ? "Recommended for the current model: " : best && `Recommended for ${goal(best.objective)}: `);
+    setText(details, [...lines, reset].filter(Boolean).join("\n"));
     setText(help, restricted ? "Run and apply benchmarks on the host computer for this selection."
       : changed ? "Save or discard changes before using these controls."
       : unavailable ? "Benchmarks unavailable."
         : testing ? "Wait for the benchmark to finish before changing the server."
           : !ready ? "Start a managed server and wait for verified inference to run benchmarks."
             : waiting ? "Wait for active and queued requests to finish."
-              : "Test generation speed or context retention, or choose a different objective. Trials can interrupt local chat.");
+              : "");
+    help.hidden = !help.textContent;
   }
 
   async function selectModel(row, control) {
@@ -433,19 +606,32 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     }
   }
 
+  function confirmAction(title, message, label) {
+    if (!Array.isArray(message)) return ask(title, withTarget(message), label);
+    const [first, ...rest] = message;
+    const body = [withTarget(first), ...rest].filter(Boolean).map((line) => el("p", { class: "setup-question" }, line));
+    return review(title, body, label);
+  }
+
   async function submit(action, selected) {
     if (busy || !data) return;
-    const control = { detect, restart, download, restore, benchmark: run, "benchmark/cancel": cancel, "benchmark/apply": apply }[action];
+    const optimizing = selected === "optimize";
+    const control = { detect, restart, download, restore, benchmark: optimizing ? optimizer.run : run, "benchmark/cancel": cancel, "benchmark/apply": apply }[action];
     sync();
     if (control.disabled) return;
     const before = revision;
     const target = scope;
-    const extended = selected === "context" || selected === "sustained";
+    const extended = optimizing || selected === "context" || selected === "sustained";
     const configStamp = data.config_stamp;
-    const prompt = question(action, data, selected, best);
+    const reviewTarget = optimizing || action === "benchmark/apply" && best?.objective === "optimize";
+    const ids = optimizing ? [...comparison.selected()] : [];
+    const choice = reviewTarget ? { ...optimizer.read(), ...(ids.length && { model_ids: ids }) } : null;
+    const selection = () => JSON.stringify([optimizer.read(), comparison.selected(), queueLabels(data, ids)]);
+    const reviewed = reviewTarget && selection();
+    const prompt = question(action, data, selected, best, choice);
     let withdrawn = false;
     const current = () => {
-      if (revision === before && !dirty()) return true;
+      if (revision === before && !dirty() && (!reviewTarget || reviewed === selection())) return true;
       withdrawn = true;
       told.say("The setup or server changed. Review it before trying again.", "error");
       return false;
@@ -454,12 +640,15 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     let sent = false;
     try {
       told.say("");
-      if (prompt && (!await ask(prompt[0], withTarget(prompt[1]), prompt[2]) || !current())) return;
+      if (prompt && (!await confirmAction(...prompt) || !current())) return;
       if (extended) {
         const warning = `${goal(selected)} can use large amounts of memory and power for a long time. The host may heat up, swap or become unresponsive. Save your work first.`;
-        if (!await ask("Allow an extended trial?", withTarget(warning), "Run extended trial") || !current()) return;
+        const message = optimizing ? [warning, `Target: ${context(choice.target_context)}. Allow for up to 6 variants per model`
+          + `${choice.find_fit ? " plus up to 6 fit probes each" : ""}.`,
+          "Keep Neura running. You can still use Qwen or other devices."] : warning;
+        if (!await confirmAction("Allow an extended trial?", message, "Run extended trial") || !current()) return;
       }
-      const body = action === "benchmark" ? { confirm: true, objective: selected, extended }
+      const body = action === "benchmark" ? { confirm: true, objective: selected, extended, ...choice }
         : action === "benchmark/apply" ? { confirm: true, id: best.id } : prompt ? { confirm: true } : {};
       if (prompt && configStamp !== undefined) body.config_stamp = configStamp;
       sent = true;
@@ -490,11 +679,13 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     const bench = data.benchmark || {};
     const rows = Array.isArray(bench.results) ? bench.results : [];
     best = rows.find((row) => row.id && row.id === bench.best_id && !row.stale && row.validated !== false);
+    if (best && (best.objective === "optimize" || bench.objective === "optimize") && !measuredWinner(best, data)) best = null;
+    optimizer.update(data, best);
     const key = identity(data);
     const reset = scope !== key;
     scope = key;
     const stamp = JSON.stringify([scope, data.config_stamp, data.state, data.verified, data.active, data.queued, data.can_restore, bench.state, bench.busy, best, dirty(),
-      data.can_remove, data.assistant]);
+      bench.run_id, bench.target_context, bench.fit_context, bench.find_fit, bench.baseline_id, data.plan?.context?.native, data.can_remove, data.assistant]);
     if (stamp !== previous) revision++;
     previous = stamp;
     if (reset || refreshing) {
@@ -506,20 +697,26 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     inventory.update(data.inventory, reset);
     monitor.update(data, reset);
     const state = bench.state || "";
+    const reports = Array.isArray(bench.models) ? bench.models : [];
     if (reset || state !== trialState) {
       if (bench.busy || ["running", "cancelling", "error"].includes(state)) trials.open = true;
-      else if (reset) trials.open = state === "complete" && rows.length > 0;
+      else if (reset) trials.open = state === "complete" && (rows.length > 0 || reports.length > 0);
       trialState = state;
     }
     status.hidden = !state;
     setBadge(status, state.charAt(0).toUpperCase() + state.slice(1), { running: "accent", error: "bad", complete: "ok", cancelling: "warn" }[state]);
-    const description = state === "idle" ? "" : describeProgress(bench);
-    setText(progress, state === "running" ? withTarget(description) : description);
+    setText(models, reports.map(({ model, estimated_safe, fit_context, reason }) => [model,
+      known(estimated_safe) && `Estimated safe: ${context(estimated_safe)}`,
+      fit_context > 0 ? `Largest tested fit: ${context(fit_context)}` : !bench.busy && "No fit verified", reason]
+      .filter(Boolean).join(" · ")).join("\n"));
+    models.hidden = !models.textContent;
+    const description = state === "idle" && !bench.target_context ? "" : describeProgress(bench, remote);
+    setText(progress, state === "running" || state === "error" ? withTarget(description) : description);
     progress.hidden = !progress.textContent;
     progress.className = state === "error" ? "inline-error" : "panel-sub";
     offer.hidden = !best;
-    setText(recommendation, best ? `Recommended for ${goal(best.objective)}: ${describe(best)}` : "");
     history.update(rows, best, reset);
+    comparison.update(rows, bench.run_ids);
     sync();
   }
   return { node, update };

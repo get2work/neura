@@ -138,12 +138,16 @@ def retrieval(fault=""):
             answer = answer.replace(keys[1], "wrong")
         if fault == "reasoning":
             answer = "no answer"
+        if fault == "empty_answer":
+            answer = ""
         stop = finish("length" if fault == "length" else "stop")
         if fault == "truncated":
             stop["truncated"] = True
         if fault == "timings":
             stop["timings"] = {"truncated": True}
         counts = usage(token_count(render(body)) + {"short": -1, "long": 1}.get(fault, 0))
+        if fault == "completion":
+            counts["usage"] = {"prompt_tokens": counts["usage"]["prompt_tokens"]}
         return stream(delta(reasoning=" ".join(keys)), delta(content=answer[:5]), delta(content=answer[5:]),
                       stop, *([] if fault == "missing" else [counts]))
 
@@ -195,11 +199,15 @@ async def test_reported_truncation_aborts_context_check(local, fault):
     assert error.value.code == "local_context" and local.requests[-1][0] == CHAT
 
 
-@pytest.mark.parametrize("fault", ["middle", "reasoning", "length", "short", "long", "missing"])
+@pytest.mark.parametrize("fault", ["middle", "reasoning", "empty_answer", "length", "short", "long", "missing", "completion"])
 async def test_never_certify_truncation_absent_usage_or_missing_retrieval(local, fault):
     local.reply = retrieval(fault)
     result = await measure(local, CONFIG, "llama", context=4096)
     assert result["verified_context"] is None and result["retained"] is False
+    if fault in ("middle", "reasoning"):
+        assert result["miss_tokens"] == result["prompt_tokens"]
+    else:
+        assert result.get("miss_tokens") is None
 
 
 async def test_mlx_distinct_responses_and_chat_template_counts_fail_closed(local):

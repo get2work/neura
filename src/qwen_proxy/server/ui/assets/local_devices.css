@@ -82,3 +82,50 @@
   .local-devices .device-target .select { width: 100%; }
   .local-devices .device-card { padding: var(--s-2); }
 }
+
+.local-lab :is(.model-queue, .model-comparison) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+}
+.local-lab .model-queue .panel-sub { margin: var(--s-1) 0; }
+.local-lab .model-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: var(--s-2);
+  max-height: 16rem;
+  padding: var(--s-1);
+  overflow: auto;
+}
+.local-lab .model-options .check {
+  align-items: start;
+  padding: var(--s-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+.local-lab .model-options input { flex: none; margin: 3px 0 0; }
+.local-lab .model-options .check:has(:checked) { border-color: var(--accent-line); background: var(--accent-soft); }
+.local-lab .model-options .check:has(:disabled) { cursor: not-allowed; color: var(--text-muted); }
+.local-lab :is(.model-options, .model-comparison) small {
+  display: block;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+.local-lab .model-comparison summary { color: var(--accent-ink); }
+.local-lab .model-comparison .table-wrap { max-height: 30rem; box-shadow: none; }
+.local-lab .model-comparison table { table-layout: fixed; min-width: 18rem; }
+.local-lab .model-comparison table:has(th:nth-child(3)) { min-width: 29rem; }
+.local-lab .model-comparison table:has(th:nth-child(4)) { min-width: 39rem; }
+.local-lab .model-comparison table:has(th:nth-child(5)) { min-width: 49rem; }
+.local-lab .model-comparison :is(th, td) { padding: 6px var(--s-2); }
+.local-lab .model-comparison th { white-space: normal; color: var(--text); }
+.local-lab .model-comparison th:first-child { width: 8rem; left: 0; }
+.local-lab .model-comparison thead th { z-index: 1; font-size: var(--text-sm); vertical-align: top; }
+.local-lab .model-comparison thead th:first-child { z-index: 2; }
+.local-lab .model-comparison tbody th { top: auto; font-weight: var(--weight-medium); }
+.local-lab .model-comparison .badge { margin: var(--s-1) var(--s-1) 0 0; white-space: normal; }
+@media (max-width: 740px) {
+  .local-lab .model-comparison th:first-child { width: 6rem; }
+  .local-lab .model-comparison .table-wrap { max-height: 70vh; }
+}

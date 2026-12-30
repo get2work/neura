@@ -410,7 +410,8 @@ def _measurement(config: Config, hw: dict, row: dict) -> None:
     version = runtime["version"] if runtime else hw.get("installed_engines", hw.get("installed_versions", {})).get(engine)
     quant = config.llama_quant if engine == "llama" else ""
     actual = replace(config, engine=engine, accelerator=accelerator)
-    settings = (results._runtime(actual), asdict(actual), results._runtime(config), asdict(config))
+    resolved = (results._runtime(actual), asdict(actual))
+    settings = (*resolved, results._runtime(config), asdict(config))
     objective = config.profile if config.profile in ("throughput", "context", "power", "quality") else "generation"
     metric = results._OBJECTIVES[objective]
     parallel = config.concurrency if objective == "throughput" else 1
@@ -422,12 +423,20 @@ def _measurement(config: Config, hw: dict, row: dict) -> None:
                 or version and sample.get("version") != version
                 or not version and not (runtime and meets(engine, sample.get("version"), row["minimum"]))
                 or sample.get("context") != config.context or sample.get("settings") not in settings
-                or sample.get("workload", results._WORKLOAD) != results._WORKLOAD
                 or config.revision and sample.get("revision") != config.revision
                 or sample.get("repo", row["repo"]) != row["repo"] or not isinstance(sample.get("metrics"), dict)):
             continue
         metrics = sample["metrics"]
-        if metrics.get("retained") is False:
+        if sample.get("objective") == "optimize":
+            # Optimization proves retention at these settings but isn't a comparable ranking workload.
+            if (sample.get("workload") == results._OPTIMIZATION and sample.get("validated") is True
+                    and sample.get("model_index") == 1 and sample.get("extended") is True
+                    and sample["settings"] in resolved and sample.get("repo") == row["repo"]
+                    and sample.get("hardware") == results.hardware_key(hw) and results.score(sample) is not None
+                    and results.calibrated(config, {**metrics, "prompt_tokens": metrics.get("context_prompt_tokens")})):
+                row["verified_context"] = max(metrics["verified_context"], row.get("verified_context", 0))
+            continue
+        if sample.get("workload", results._WORKLOAD) != results._WORKLOAD or metrics.get("retained") is False:
             continue
         verified = metrics.get("verified_context")
         if metrics.get("retained") is True:

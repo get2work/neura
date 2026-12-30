@@ -79,8 +79,11 @@ def selection(request: Request, body: dict, *, text: bool) -> Route | None:
     return Route(goal[0] if goal else "", allowed, bindings)
 
 
-def current(service: LocalService, config: Config) -> None:
-    if eventlog.stopping() or service._closed or service._controls.locked() or service.config is not config:
+def current(service: LocalService, config: Config, route: Route | None = None) -> None:
+    # Cancel holds the control lock through rollback but cannot retarget an explicit peer.
+    peer = route is not None and not route.goal and "here" not in route.allowed
+    locked = service._controls.locked() and not (peer and service._cancelling)
+    if eventlog.stopping() or service._closed or locked or service.config is not config:
         raise ProviderError("local_stale", "The local server is changing. Check the settings and retry.", 409)
 
 
@@ -251,14 +254,14 @@ def _choose(rows: list[dict], route: Route, prepared: Prepared) -> dict:
 async def _dispatch(route: Route, service: LocalService, config: Config, prepared: Prepared) -> Response | str:
     from . import devices
 
-    current(service, config)
+    current(service, config, route)
     rows = []
     if "here" in route.allowed:
         here = await service.snapshot()
         rows.append({"id": "here", "snapshot": here, "allow_inference": True, "allow_automatic": True,
                      "online": True, "latency_ms": 0})
     if any(key != "here" for key in route.allowed):
-        current(service, config)
+        current(service, config, route)
         if route.bindings is None:
             rows.extend(await devices.overview())
         else:
@@ -266,7 +269,7 @@ async def _dispatch(route: Route, service: LocalService, config: Config, prepare
             if {row["id"]: row.get("binding") for row in remote} != route.bindings:
                 raise devices.stale()
             rows.extend(remote)
-    current(service, config)
+    current(service, config, route)
     try:
         chosen = _choose(rows, route, prepared)
     except (ValueError, KeyError, AttributeError, TypeError, RecursionError, OverflowError):
@@ -281,7 +284,7 @@ async def _dispatch(route: Route, service: LocalService, config: Config, prepare
 async def dispatch(turn: Turn, route: Route, service: LocalService, config: Config) -> Response | None:
     from .adapter import _connected
 
-    current(service, config)
+    current(service, config, route)
     worker = service._worker
     prepared = _prepare(turn)
     try:

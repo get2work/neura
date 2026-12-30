@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from ..errors import InvalidRequest
-from ..local.service import LocalService, valid_config_stamp
+from ..local.service import LocalService, valid_benchmark_target, valid_config_stamp
 from ..mcp.http import _local_request
 from ..settings import get_settings
 from .provider_api import _trusted
@@ -183,9 +183,13 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     @router.post("/ui/api/local/benchmark", dependencies=writes)
     async def local_benchmark(request: Request) -> dict[str, Any]:
         local = _trusted(request).local
-        body = await _body(request, "confirm", "objective", "extended", "config_stamp")
+        body = await _body(request, "confirm", "objective", "extended", "config_stamp",
+                           "target_context", "find_fit", "model_ids")
         if not isinstance(body.get("objective"), str) or not isinstance(body.get("extended"), bool):
             raise InvalidRequest("Send a benchmark objective and an extended flag.")
+        if not valid_benchmark_target(body):
+            raise InvalidRequest("Only extended optimization accepts a target (512–1048576 tokens), a find_fit flag "
+                                 "and up to three distinct inventory IDs.")
         await local.change("benchmark", settings=body, confirm=body.get("confirm", False),
                            remote=not _here(request), config_stamp=body.get("config_stamp"))
         return await _snapshot(request, local)

@@ -14,10 +14,15 @@ from .config import Config
 
 _LIMIT = 64
 _WORKLOAD = 1
+# A median after long retrieval isn't the single workload used for device routing.
+_OPTIMIZATION = 2
+_FIELDS = {"key", "base", "workload", "objective", "extended", "at", "hardware", "engine", "accelerator",
+           "settings", "context", "version", "quant", "repo", "revision", "metrics", "validated"}
+_RUN_FIELDS = {"run_id", "model_index", "baseline", "target_context", "find_fit", "reason"}
 _OBJECTIVES = {
     "generation": "generation_tps", "prompt": "prompt_tps", "throughput": "throughput_tps",
     "context": "verified_context", "sustained": "sustained_tps", "power": "tokens_per_watt",
-    "quality": "weight_bits", "model": "weights_gb",
+    "quality": "weight_bits", "model": "weights_gb", "optimize": "generation_tps",
 }
 _TUNABLE = ("engine", "accelerator", "gpu_layers", "context", "concurrency")
 
@@ -63,9 +68,34 @@ def _base(config: Config, accelerator: str) -> str:
     return _digest({"settings": _runtime(config), "accelerator": accelerator})
 
 
+def calibrated_count(config: Config, sample: dict, count: int | None) -> bool:
+    # Match workload._run's output reservation and _calibrate's tolerance exactly.
+    budget = config.context - min(config.max_tokens, 128, config.context // 8)
+    return (type(count) is int and type(sample.get("prompt_tokens")) is int and sample["prompt_tokens"] == count
+            and budget - max(12, budget // 50) <= count <= budget)
+
+
+def calibrated(config: Config, sample: dict) -> bool:
+    return sample.get("retained") is True and calibrated_count(config, sample, sample.get("verified_context"))
+
+
 def score(row: dict) -> float | None:
-    if not row["validated"] or row.get("stale"):
+    if row["validated"] is not True or row.get("stale"):
         return None
+    if row["objective"] == "optimize":
+        from . import quality
+
+        metrics = row["metrics"]
+        checks = metrics.get("quality_checks")
+        if (row["extended"] is not True or row.get("reason") or metrics.get("retained") is not True
+                or metrics.get("parallel") != 1 or metrics.get("repetitions") != 3
+                or type(metrics.get("quality_version")) is not int or metrics["quality_version"] != quality.VERSION
+                or type(metrics.get("quality_total")) is not int or metrics["quality_total"] != len(quality.CHECKS)
+                or not isinstance(checks, dict) or len(checks) != metrics["quality_total"]
+                or not all(type(v) is bool for v in checks.values())
+                or type(metrics.get("quality_passed")) is not int or not metrics["quality_passed"]
+                or metrics["quality_passed"] != sum(checks.values())):
+            return None
     value = row["metrics"].get(_OBJECTIVES[row["objective"]])
     if type(value) in (int, float) and 0 < value < 1e15:
         return value
@@ -73,20 +103,40 @@ def score(row: dict) -> float | None:
 
 
 def record(current: dict, original: Config, accelerator: str, config: Config, objective: str,
-           extended: bool, metrics: dict, validated: bool) -> dict:
+           extended: bool, metrics: dict, validated: bool, *, optimization: dict | None = None) -> dict:
     row = {**current, "objective": objective, "extended": extended, "workload": _WORKLOAD,
            "base": _base(original, accelerator), "accelerator": config.accelerator,
            "context": config.context, "settings": _runtime(config)}
+    if objective == "optimize":
+        row.update(workload=_OPTIMIZATION, **(optimization or {}))
     row.update(key=_digest(row), at=int(time.time()), metrics=metrics, validated=validated)
     return dict(row, id=_digest(row))
 
 
 def candidate(row: dict, config: Config, accelerator: str, current: dict) -> Config | None:
-    if row["workload"] != _WORKLOAD or not current or any(row[k] != value for k, value in current.items()):
+    optimize = row["objective"] == "optimize"
+    if (row["workload"] != (_OPTIMIZATION if optimize else _WORKLOAD)
+            or not current or any(row[k] != value for k, value in current.items())):
         return None
     try:
-        trial = config.updated({key: row["settings"][key] for key in _TUNABLE})
-    except (ProviderError, TypeError, KeyError):
+        keys = (*_TUNABLE, "tuning") if optimize else _TUNABLE
+        trial = config.updated({key: row["settings"][key] for key in keys})
+        if optimize:
+            from . import optimizer
+
+            if row["id"] != _digest({k: v for k, v in row.items() if k not in ("id", "stale")}):
+                return None
+            base = config.updated({"engine": current["engine"], "accelerator": accelerator})
+            limit = optimizer.target(base, row["target_context"], find_fit=row["find_fit"])
+            metrics = row["metrics"]
+            evidence = dict(metrics, prompt_tokens=metrics.get("context_prompt_tokens"))
+            if (row["model_index"] != 1 or type(row["model_index"]) is not int
+                    or row["extended"] is not True or type(row["context"]) is not int
+                    or not optimizer.valid_change(base, trial) or trial.context > limit.context
+                    or not row["find_fit"] and trial.context != limit.context
+                    or row["validated"] and not calibrated(trial, evidence)):
+                return None
+    except (ProviderError, TypeError, KeyError, ValueError):
         return None
     if (_runtime(trial) != row["settings"] or trial.engine != current["engine"]
             or trial.accelerator != row["accelerator"] or trial.context != row["context"]):
@@ -116,9 +166,7 @@ def load() -> list[dict]:
             digest = row.pop("id", None)
             if (digest == _digest(row) and row.get("objective") in _OBJECTIVES
                     and type(row.get("validated")) is bool and isinstance(row.get("metrics"), dict)
-                    and row.keys() == {"key", "base", "workload", "objective", "extended", "at", "hardware",
-                                       "engine", "accelerator", "settings", "context", "version", "quant", "repo",
-                                       "revision", "metrics", "validated"}):
+                    and row.keys() == (_FIELDS | _RUN_FIELDS if row["objective"] == "optimize" else _FIELDS)):
                 saved.append(dict(row, id=digest))
         return saved
     except (OSError, ValueError, TypeError, RecursionError):

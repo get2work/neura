@@ -229,7 +229,7 @@ Expand **Compare runtimes** in the plan, then a candidate row to see the minimum
 
 After failure, review the reason for each attempt. **Review alternative** shows the proposed engine, accelerator and repository before consent. Check the actual running version after an update: a failed replacement can leave a compatible previous runtime in use only if it too passes startup verification.
 
-**Host activity** separates [whole-host memory from server RSS](LOCAL.md#read-memory-usage) and shows queue counts. **Requested and effective settings** separates launch choices from runtime reports. See [profiles, advanced tuning, offline trials and recovery](LOCAL.md) before using **Benchmarks**. A short startup check is not a long-context retrieval test.
+**Host activity** separates [whole-host memory from server RSS](LOCAL.md#read-memory-usage) and shows queue counts. **Requested and effective settings** separates launch choices from runtime reports. Use **Benchmarks → Optimize for context** to [test a target window and compare installed models](LOCAL.md#optimize-for-context) on the selected host. A short startup check is not a long-context retrieval test.
 
 Under **Devices**, [pair the apps](LOCAL.md#pair-in-the-app) directly on each computer. Device cards show host readings by refresh and model performance by request. With **Manage** access, check **Setup and server actions** before changing a model. Switching targets reloads the dashboard and loses unsaved drafts. **Device chat** has a separate one-prompt destination and authorization, not a global route.
 
@@ -360,7 +360,7 @@ All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POS
 
 | Method and path | Body and effect |
 |---|---|
-| `GET /ui/api/local` | Read `settings`, `presets`, `hardware`, `plan`, `state`, `engine`, `accelerator`, `verified`, `model_id`, `version`, `message`, `error_code`, `failures`, `fallback`, `active`, `queued`, `samples`, `models`, `telemetry`, `inventory`, `assistant`, `can_remove`, `profiles`, `can_restore`, `requested`, `effective`, `revision` and `benchmark`. No model server contact. |
+| `GET /ui/api/local` | Read `settings`, `config_stamp`, `presets`, `hardware`, `plan`, `state`, `engine`, `accelerator`, `verified`, `model_id`, `version`, `message`, `error_code`, `failures`, `fallback`, `active`, `queued`, `samples`, `models`, `telemetry`, `inventory`, `assistant`, `can_remove`, `profiles`, `can_restore`, `requested`, `effective`, `revision` and `benchmark`. No model server contact. |
 | `POST /ui/api/local/plan` | `{"settings":{"mode":"managed","context":4096}}` previews a merge with saved settings. Returns `hardware` and `plan` (`candidates`, `breakdown`, `suggested`, `warnings`, `profile`, `context`, `tuning_schema`). No save, install, download or launch. |
 | `POST /ui/api/local/check` | `{"url":"http://127.0.0.1:1234/v1"}` lists server IDs in `models` without saving. `{}` checks the current target. |
 | `POST /ui/api/local` | `{"settings":{"mode":"external","preset":"custom","alias":"desk","url":"http://127.0.0.1:1234/v1","model":"example-id"}}` merges settings. Substitute the discovered ID. Changes stop the managed worker; saving alone does not launch one. Add top-level `"confirm":true` after consent for managed settings, enabling automation or enabling `memory_override`. |
@@ -374,13 +374,37 @@ All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POS
 | `POST /ui/api/local/download` | `{"confirm":true}` stops the worker, downloads and checks weights, leaves it stopped. |
 | `POST /ui/api/local/restart` | `{"confirm":true}` stops and starts the saved managed setup. |
 | `POST /ui/api/local/restore` | `{"confirm":true}` replaces settings and starts the last verified setup with automation and memory override off. |
-| `POST /ui/api/local/benchmark` | `{"confirm":true,"objective":"generation","extended":false}` schedules trials. Objectives: `generation`, `prompt`, `throughput`, `quality`, `model`, `context`, `sustained`. See [extended trials](LOCAL.md#run-and-interpret-a-benchmark). |
+| `POST /ui/api/local/benchmark` | `{"confirm":true,"objective":"generation","extended":false}` schedules trials. Objectives: `generation`, `prompt`, `throughput`, `quality`, `model`, `context`, `sustained`, `power`, `optimize`. `sustained` and `optimize` require `extended:true`; optimization also requires a target and stamp (below). |
 | `POST /ui/api/local/benchmark/cancel` | `{}` requests cancellation. Check `benchmark.busy` and worker state after cleanup. |
-| `POST /ui/api/local/benchmark/apply` | `{"confirm":true,"id":"<best_id>"}` with the reviewed `benchmark.best_id`. Recheck status; stale results require a new trial. |
+| `POST /ui/api/local/benchmark/apply` | `{"confirm":true,"id":"<best_id>"}` with the reviewed `benchmark.best_id`. For optimization also include `config_stamp`. Poll for startup and check saved settings; a failed apply can restore the previous worker. |
 | `GET /ui/api/local/pairing` | Direct loopback only. Sharing status, private addresses, invitation expiry and inbound/outbound lists. No code or credentials. Outbound flags are ceilings, not actual access. Use `GET /ui/api/local/devices` to check live grants. |
 | `POST /ui/api/local/pairing/{action}` | Direct loopback only. `invite` (name, address, grants) returns the one-time code and expiry. `cancel` takes `{}`. `join` (code, name), `permissions` (id, grants, expected), `revoke` (inbound id) and `forget` (outbound id) update the link. Use all three boolean fields in `grants`: `allow_inference`, `allow_management`, `allow_automatic`. For `permissions`, send the exact prior values of all three grants reviewed on the host for this hub in `expected`. If they are stale (409), refresh and review the grants again before retrying. |
 | `GET /ui/api/local/devices` | Poll configured private peers for `devices` (identity, address, grants, availability, latency and filtered snapshot). |
-| `POST /ui/api/local/device` | `{"device":"studio","method":"GET","path":"/local","body":{}}` reads the selected management target. Include its `binding` alongside `device` to reject a changed destination. For a permitted POST use the corresponding `/local…` path and body above. No `/local/check`, removal, installed IDs, external URLs or nested device actions. For settings or preview specify `mode` as `managed` or `off`. |
+| `POST /ui/api/local/device` | `{"device":"studio","method":"GET","path":"/local","body":{}}` reads the selected management target. Include its `binding` alongside `device` to reject a changed destination. For a permitted POST use the corresponding `/local…` path and body above. No `/local/check`, removal, nonempty `runtime_id` or `weights_id`, external URLs or nested device actions. For settings or preview specify `mode` as `managed` or `off`. |
+
+**Optimize for context.** Read the target host's snapshot first. Require an idle, verified managed worker with memory override off. Show the host, active model, [trial limits and interruption](LOCAL.md#optimize-for-context) before consent. Example `POST /ui/api/local/benchmark` body (replace placeholders):
+
+```json
+{
+  "confirm": true,
+  "objective": "optimize",
+  "extended": true,
+  "config_stamp": "<config_stamp from the reviewed host snapshot>",
+  "target_context": 800000,
+  "find_fit": true,
+  "model_ids": ["<additional inventory id>"]
+}
+```
+
+Only `optimize` accepts these three fields:
+
+- `target_context` (required): integer 512–1,048,576 per slot, at least `settings.max_tokens`.
+- `find_fit` (boolean, default false): permit smaller measured windows instead of requiring the exact target.
+- `model_ids` (default `[]`): up to three distinct `inventory[].id` strings (32 lowercase hex digits each), in order, **excluding** the active model. Use complete, usable, distinct weights for the active engine. Outside direct loopback, use only Neura-managed installations and `managed` inventory rows. Device relay POSTs need management permission; use the peer's stamp and inventory in the inner `body`, not the hub's. The outer `binding` identifies the destination, not its settings.
+
+Poll `benchmark.busy`, `benchmark.state` and `benchmark.progress` on the same host. When `busy` clears, check the top-level worker `state` too. If resources remain critical, the worker stays stopped with saved settings unchanged. Restart it manually when safe. During optimization, `progress.model_index` starts at 1 for the active model; `phase` is `search` or `optimize`. `models[]` reports each attempted model's `estimated_safe`, `fit_context` and `reason`. A fitted window is not the retained prompt length. `run_id` identifies the batch; `run_ids` lists trial IDs in execution order. Match them to `results[].id` for `settings`, `validated`, `reason` and `metrics` including `verified_context`, `quality_checks`, `quality_passed`, `quality_total` and `generation_tps` where measured. Fit probes aren't separate history rows. `baseline_id` refers to the active model's first tuning trial, not necessarily the saved window.
+
+For optimization, only a completed run's changed, validated active-model winner can supply `best_id`. After separate approval send `{"confirm":true,"id":"<best_id>","config_stamp":"<reviewed config_stamp>"}` to `/ui/api/local/benchmark/apply`. The stamp is the top-level snapshot value (64 lowercase hex digits). Echo it unchanged on both optimization requests. It's optional for other benchmark objectives and checked whenever sent. On a stale selection refresh and review again; don't substitute a new stamp automatically. History survives a Neura restart, but optimization approval requires a new run.
 
 **Discovery and reuse.** `hardware.runtimes[]` reports `id`, `engine`, `name`, `source` (`managed`, `assistant`, `current`, `venv` or `system`), `version`, `usable` and `reason`. `assistant` reports `state`, `version` and `model` separately. `telemetry.neura_rss_mb` is nullable current server RSS (Windows working set) in MiB, not worker memory.
 

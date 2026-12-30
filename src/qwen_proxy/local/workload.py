@@ -156,6 +156,7 @@ class _Sample:
     prompt_tps: float | None
     generation_tps: float | None
     retained: bool | None
+    miss_tokens: int | None
 
 
 def _positive(value) -> bool:
@@ -252,11 +253,14 @@ async def _infer(worker, config: Config, prompt: _Prompt, limit: int) -> _Sample
     speed = None
     if frames > 1 and completion and completion > 1 and finish > first:
         speed = (completion - 1) / (finish - first)
-    retained = None
+    retained = miss_tokens = None
     if prompt.answer:
-        retained = (count == prompt.count and completion is not None and reason == "stop"
-                    and "".join(parts).split() == prompt.answer)
-    return _Sample(start, first, end, count, completion, cached, rate, speed, retained)
+        answer = "".join(parts).split()
+        calibrated = count == prompt.count and completion is not None and reason == "stop"
+        retained = calibrated and answer == prompt.answer
+        if calibrated and answer and not retained:
+            miss_tokens = count
+    return _Sample(start, first, end, count, completion, cached, rate, speed, retained, miss_tokens)
 
 
 def _summary(samples: list[_Sample]) -> dict:
@@ -273,7 +277,9 @@ def _summary(samples: list[_Sample]) -> dict:
     completion = total(s.completion for s in samples)
     cached = total(s.cached for s in samples)
     retained = None if samples[0].retained is None else all(s.retained for s in samples)
-    return {"prompt_tokens": prompt, "completion_tokens": completion,
+    # Only a complete wrong answer at a confirmed size can drive a smaller fit probe.
+    miss = {"miss_tokens": samples[0].miss_tokens} if len(samples) == 1 and samples[0].miss_tokens else {}
+    return {**miss, "prompt_tokens": prompt, "completion_tokens": completion,
             "ttft_ms": mean((s.first - s.start) * 1000 for s in samples), "total_ms": elapsed * 1000,
             "generation_tps": mean(s.generation_tps for s in samples), "prompt_tps": mean(s.prompt_tps for s in samples),
             "throughput_tps": completion / elapsed if completion and elapsed > 0 else None,

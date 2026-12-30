@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 from copy import deepcopy
 from time import perf_counter
 from typing import TYPE_CHECKING
 
 from ..providers.errors import ProviderError
 from ..settings import config_dir
-from . import context, managed, planning, results, weights, workload
+from . import compatibility, context, fit_search, managed, model_queue, optimizer, planning, results
+from . import runtime_options, weights, workload
 from .config import Config
 
 if TYPE_CHECKING:
@@ -18,6 +20,7 @@ if TYPE_CHECKING:
 
 _CONTEXTS = (8192, 32768, 65536, 131072, 262144, 524288, 1048576)
 _POLL = 1.0
+_CRITICAL_C = 95
 _PEAKS = {"ram_used_gb": "peak_ram_gb", "vram_used_gb": "peak_vram_gb", "swap_used_gb": "peak_swap_gb",
           "temperature_c": "peak_temperature_c", "power_w": "peak_power_w", "cpu_percent": "peak_cpu_percent",
           "gpu_percent": "peak_gpu_percent"}
@@ -32,8 +35,10 @@ def _number(value) -> bool:
 
 
 class _Monitor:
-    def __init__(self, swap: float | None) -> None:
+    def __init__(self, swap: float | None, *, strict: bool = True) -> None:
         self.swap = swap
+        self.strict = strict
+        self.last = {}
         self.peaks = dict.fromkeys(_PEAKS.values())
         self.measuring = False
         self.power = 0.0
@@ -49,6 +54,7 @@ class _Monitor:
             raise _error("Stopped because host telemetry failed.") from None
         if not isinstance(sample, dict) or not any(v is not None for v in sample.values()):
             raise _error("Stopped because host telemetry is unavailable.")
+        self.last = sample
         for key, peak in _PEAKS.items():
             value = sample.get(key)
             if _number(value):
@@ -56,17 +62,29 @@ class _Monitor:
         free = sample.get("ram_available_gb")
         if sample.get("pressure") == "critical" or sample.get("oom") or _number(free) and free < 0.5:
             raise _error("Stopped because of critical memory pressure.")
-        if sample.get("thermal") == "critical" or (self.peaks["peak_temperature_c"] or 0) >= 95:
+        if sample.get("thermal") == "critical" or (self.peaks["peak_temperature_c"] or 0) >= _CRITICAL_C:
             raise _error("Stopped because of critical temperature.")
         swap = sample.get("swap_used_gb")
         if _number(swap):
             self.swap = swap if self.swap is None else min(self.swap, swap)
             if swap - self.swap >= 1:
                 raise _error("Stopped because swap use grew by at least 1 GiB.")
+        if self.strict and (not _number(free) and sample.get("pressure") != "normal"
+                            or self.swap is not None and not _number(swap)):
+            raise _error("Stopped because host safety telemetry is unavailable.")
         watts = sample.get("power_w")
         if active and self.measuring and _number(watts) and watts:
             self.power += watts
             self.readings += 1
+
+    async def recheck(self) -> None:
+        # Trial temperature peaks can subside after unloading. Keep the swap baseline.
+        fresh = _Monitor(self.swap)
+        await fresh.sample()
+        now = fresh.last
+        if ((self.peaks["peak_temperature_c"] or 0) >= _CRITICAL_C and not _number(now.get("temperature_c"))
+                or any(self.last.get(k) == "critical" and now.get(k) != "normal" for k in ("thermal", "pressure"))):
+            raise _error("Could not confirm host safety after unloading the model.")
 
     def finish(self, metrics: dict) -> None:
         watts = self.power / self.readings if self.readings else None
@@ -75,17 +93,21 @@ class _Monitor:
 
 
 def _unchanged(config: Config, machine: dict, engine: str, worker) -> bool:
+    return _installed(config, machine, engine, worker.version, worker.revision)
+
+
+def _installed(config: Config, machine: dict, engine: str, version: str, revision: str) -> bool:
     if config.weights_id:
         local = planning.selected_weights(config, machine)
-        if not local or local["revision"] != worker.revision:
+        if not local or local["revision"] != revision:
             return False
     if not config.runtime_id:
-        return machine.get("installed_engines", {}).get(engine) == worker.version
+        return machine.get("installed_engines", {}).get(engine) == version
     runtime = planning.selected_runtime(config, machine)
     if not runtime or runtime.get("usable") is not True or engine != config.engine:
         return False
     # llama-server's build may be known only to the verified worker.
-    return runtime.get("version") == worker.version or engine == "llama" and runtime.get("version") == ""
+    return runtime.get("version") == version or engine == "llama" and runtime.get("version") == ""
 
 
 def _option(config: Config, machine: dict) -> dict:
@@ -147,7 +169,8 @@ class Benchmark:
         self._progress = {"index": 0, "total": 0, "context": None, "message": ""}
         self._current = {}
         self._device = ""
-        self._swap: float | None = None
+        self._monitor = _Monitor(None)
+        self._optimization: _Optimization | None = None
 
     @property
     def busy(self) -> bool:
@@ -167,6 +190,8 @@ class Benchmark:
             if not scan or not scan.done() or scan.cancelled() or scan.exception():
                 return {}, ""
             machine = {**machine, "library": scan.result()}
+        if self._optimization and service._worker.accelerator != service._accelerator:
+            return {}, ""
         if not _unchanged(service.config, machine, service.engine, service._worker):
             return {}, ""
         return results.identity(service.config, machine, service.engine, service._worker), service._accelerator
@@ -174,15 +199,27 @@ class Benchmark:
     def snapshot(self) -> dict:
         current, accelerator = self._identity()
         rows = deepcopy(self._rows)
+        run = self._optimization
         for row in rows:
-            row["stale"] = results.candidate(row, self.service.config, accelerator, current) is None
+            historical = row["objective"] == "optimize" and (
+                not run or self._state != "complete" or not run.active(row))
+            row["stale"] = historical or results.candidate(row, self.service.config, accelerator, current) is None
         fresh = [row for row in rows if not row["stale"] and row["validated"]]
         ranked = [row for row in fresh if row["objective"] == self._objective and row["extended"] == self._extended
                   and results.score(row) is not None]
-        best = max(ranked, key=results.score, default=None)
+        if self._objective == "optimize":
+            best = next((row for row in ranked if run and row["id"] == run.winner
+                         and run.original == self.service.config), None)
+            fresh = ranked
+        else:
+            best = max(ranked, key=results.score, default=None)
         verified = max((r["metrics"]["verified_context"] for r in fresh if r["metrics"].get("verified_context")), default=None)
         return {"state": self._state, "busy": self.busy, "message": self._message, "objective": self._objective,
-                "extended": self._extended, "progress": dict(self._progress), "results": rows,
+                "run_id": run.id if run else None, "run_ids": list(run.ids) if run else [],
+                "baseline_id": run.baseline if run else None, "target_context": run.target if run else None,
+                "find_fit": run.find_fit if run else False, "models": deepcopy(run.models) if run else [],
+                "fit_context": run.fit if run else None, "estimated_safe": run.estimate if run else None,
+                "extended": self._extended, "progress": deepcopy(self._progress), "results": rows,
                 "best_id": best["id"] if best else None, "verified_context": verified}
 
     def recommendation(self, id: str) -> Config:
@@ -190,12 +227,15 @@ class Benchmark:
         if not self.busy:
             for row in self._rows:
                 if row["id"] == id and results.score(row) is not None:
+                    if "optimize" in (self._objective, row["objective"]) and self.snapshot()["best_id"] != id:
+                        break
                     trial = results.candidate(row, self.service.config, accelerator, current)
                     if trial:
                         return trial
         raise ProviderError("local_stale", "No current validated result. Run a new benchmark.", 409)
 
-    async def start(self, objective: str, extended: bool) -> None:
+    async def start(self, objective: str, extended: bool, *, target_context: int | None = None,
+                    find_fit: bool = False, model_ids: list[str] | None = None, remote: bool = False) -> None:
         service = self.service
         if not isinstance(objective, str) or objective not in results._OBJECTIVES or type(extended) is not bool:
             raise ProviderError("local_benchmark", "Choose a supported objective and benchmark mode.", 400)
@@ -209,10 +249,24 @@ class Benchmark:
             raise _error("Confirm an extended trial to measure sustained performance.")
         if objective == "context" and extended and not context.native(service.config):
             raise _error("An extended test requires a known native context limit.")
+        run = None
+        if objective == "optimize":
+            from .service import valid_benchmark_target
+
+            ids = [] if model_ids is None else model_ids
+            if not valid_benchmark_target(dict(objective=objective, extended=extended, target_context=target_context,
+                                               find_fit=find_fit, model_ids=ids)):
+                raise ProviderError("local_benchmark", "Confirm an extended test and choose a fixed context.", 400)
+            base = service.config.updated({"engine": service.engine, "accelerator": service._accelerator})
+            optimizer.target(base, target_context, find_fit=find_fit)
+            run = _Optimization(self, base, target_context, find_fit, list(ids), remote)
+        elif target_context is not None or find_fit is not False or model_ids is not None:
+            raise ProviderError("local_benchmark", "Only optimization accepts a target, fit search or model queue.", 400)
+        self._optimization = run
         self._objective, self._extended = objective, extended
         self._state, self._message = "running", "Checking the host."
         self._progress = {"index": 0, "total": 0, "context": None, "message": ""}
-        self._current, self._device, self._swap = {}, service._accelerator, None
+        self._current, self._device, self._monitor = {}, service._accelerator, _Monitor(None)
         self._task = asyncio.create_task(self._run(service.engine))
 
     async def cancel(self) -> None:
@@ -234,9 +288,16 @@ class Benchmark:
         startup = None
         if launch:
             started = perf_counter()
-            await worker.start(trial, trial.engine, accelerator=trial.accelerator, progress=self._report,
+            progress = self._report
+            if self._optimization:
+                # The cache loader can include local file names in its progress messages.
+                self._report("Starting and verifying the cached model.")
+                progress = lambda _: None
+            await worker.start(trial, trial.engine, accelerator=trial.accelerator, progress=progress,
                                update=False, offline=True)
             startup = (perf_counter() - started) * 1000
+        if self._optimization:
+            return await self._optimization.measure(worker, trial, monitor, startup)
         if (not worker.verified or not worker.running or worker.accelerator != trial.accelerator
                 or worker.version != self._current["version"] or worker.revision != self._current["revision"]):
             raise _error("The verified engine or model changed. Restart the managed server.")
@@ -266,8 +327,8 @@ class Benchmark:
         return dict(metrics, parallel=parallel, repetitions=len(samples), startup_ms=startup,
                     startup_mode="cached" if launch else "already_running")
 
-    async def _trial(self, trial: Config, original: Config, weights: dict) -> dict:
-        monitor = _Monitor(self._swap)
+    async def _sample(self, trial: Config) -> dict:
+        monitor = self._monitor = _Monitor(self._monitor.swap, strict=self._optimization is not None)
         await monitor.sample()
         self._check()
         service = self.service
@@ -280,19 +341,25 @@ class Benchmark:
                 await asyncio.wait({task}, timeout=_POLL)
                 if not task.done():
                     await monitor.sample()
-            metrics = task.result()
             await monitor.sample()
+            metrics = task.result()
         finally:
             self._operation = None
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self._check()
-        self._swap = monitor.swap
         monitor.finish(metrics)
+        return metrics
+
+    async def _trial(self, trial: Config, original: Config, weights: dict) -> dict:
+        metrics = await self._sample(trial)
         metrics.update(weights)
         row = results.record(self._current, original, self._device, trial, self._objective, self._extended,
                              metrics, metrics["retained"] is not False)
+        return await self._save(row)
+
+    async def _save(self, row: dict) -> dict:
         try:
             self._rows = await asyncio.to_thread(results.save, self._rows, row)
         except OSError:
@@ -301,7 +368,7 @@ class Benchmark:
 
     async def _machine(self) -> dict:
         machine = await self.service._hardware(refresh=True)
-        if self.service.config.weights_id:
+        if self.service.config.weights_id or self._optimization and self._optimization.queue:
             machine = {**machine, "library": await self.service._inventory(refresh=True)}
         return machine
 
@@ -361,12 +428,21 @@ class Benchmark:
 
     async def _restore(self, engine: str) -> None:
         service = self.service
+        self._report("Checking host safety before restoring the original local server.")
+        if service._worker:
+            await service._stop()
+        if service._closed:
+            return
+        try:
+            await self._monitor.recheck()
+        except ProviderError as exc:
+            service._message = (exc.message + " The original server is stopped. Saved settings are unchanged."
+                                " Restart it manually when memory and temperature are safe.")
+            raise _error(service._message) from None
+        if service._closed:
+            return
         self._report("Restoring the original local server.")
         try:
-            if service._worker:
-                await service._stop()
-            if service._closed:
-                return
             row = {"engine": engine, "accelerator": self._device, "repo": self._current["repo"],
                    "version": self._current["version"], "revision": self._current["revision"]}
             restore = asyncio.create_task(service._attempt(row, update=False, offline=True))
@@ -395,13 +471,22 @@ class Benchmark:
             config = service.config.updated({"engine": engine, "accelerator": self._device})
             self._message = "Testing the current model offline."
             try:
-                message = await self._run_trials(config, machine)
+                if self._optimization:
+                    message = await self._optimization.run(machine)
+                else:
+                    message = await self._run_trials(config, machine)
                 self._check()
             finally:
                 # Cancellation targets only the workload, never a worker stop or rollback.
                 if service._worker is not worker or service.state != "ready":
                     await self._restore(engine)
             self._check()
+            if self._optimization:
+                machine = await self._machine()
+                self._check()
+                if (service.state != "ready" or not _unchanged(service.config, machine, engine, service._worker)
+                        or results.identity(service.config, machine, engine, service._worker) != self._current):
+                    raise _error("The original engine, hardware or model changed. No recommendation.")
         except asyncio.CancelledError:
             state, message = "cancelled", "Benchmark cancelled. Saved settings are unchanged."
         except ProviderError as exc:
@@ -410,3 +495,284 @@ class Benchmark:
             state, message = "error", "The local benchmark failed. Check the managed server."
         self._state, self._message = state, message
         self._report("")
+
+
+class _Optimization:
+    """One in-memory consent boundary. Saved measurements alone can never authorize Apply."""
+
+    def __init__(self, bench: Benchmark, base: Config, target: int, find_fit: bool, queue: list[str], remote: bool):
+        self.bench, self.base = bench, base
+        self.original = bench.service.config
+        self.target, self.find_fit = target, find_fit
+        self.queue, self.remote = queue, remote
+        self.id = secrets.token_hex(16)
+        self.ids: list[str] = []
+        self.models: list[dict] = []
+        self.baseline = self.winner = None
+        self.already_best = False
+        self.fit = self.estimate = None
+        self.identity = {}
+        self.index = 0
+
+    def active(self, row: dict) -> bool:
+        return (row["objective"] == "optimize" and row["run_id"] == self.id and row["id"] in self.ids
+                and row["model_index"] == 1 and row["context"] == self.fit
+                and row["target_context"] == self.target and row["find_fit"] is self.find_fit)
+
+    def _verify(self, worker, trial: Config) -> None:
+        self.bench._check()
+        if (worker.verified is not True or worker.running is not True or worker.accelerator != trial.accelerator
+                or worker.version != self.identity["version"] or worker.revision != self.identity["revision"]):
+            raise _error("The verified accelerator, engine or model changed during optimization.")
+        expected = runtime_options.requested(trial, trial.engine, trial.accelerator)
+        effective = getattr(worker, "effective", None)
+        if effective is not None:
+            if type(effective.get("context")) is not int or effective["context"] != trial.context:
+                raise _error("The engine did not confirm the requested context.")
+            for key, value in expected.items():
+                if key in effective and value not in (-1, "auto") and (
+                        type(value) is not type(effective[key]) or effective[key] != value):
+                    raise ProviderError("invalid_settings", "The engine did not confirm the tuning settings.", 409)
+
+    async def measure(self, worker, trial: Config, monitor: _Monitor, startup: float) -> dict:
+        from . import quality
+
+        endpoint = worker.url, worker.model, worker.api_key
+
+        def verify():
+            self._verify(worker, trial)
+            if endpoint != (worker.url, worker.model, worker.api_key):
+                raise _error("The model endpoint changed during optimization.")
+
+        async def sample(length: int | None):
+            data = await workload.measure(worker, trial, trial.engine, context=length, parallel=1,
+                                          progress=self.bench._report)
+            verify()
+            if (not _number(data.get("total_ms")) or any(not _number(value) for key, value in data.items()
+                                                         if key != "retained" and value is not None)):
+                raise _error("Incomplete local measurement. No recommendation.")
+            return data
+
+        self._verify(worker, trial)
+        monitor.measuring = trial.accelerator != "cpu"
+        retrieval = await sample(trial.context)
+        retained = retrieval.get("miss_tokens") is None and results.calibrated(trial, retrieval)
+        miss = (retrieval.get("retained") is False and retrieval.get("verified_context") is None
+                and results.calibrated_count(trial, retrieval, retrieval.get("miss_tokens")))
+        completion = retrieval.get("completion_tokens")
+        if (not (retained or miss) or type(completion) is not int
+                or not 1 <= completion <= min(trial.max_tokens, 128, trial.context // 8)):
+            raise ProviderError("local_context", "Could not validate the calibrated prompt.", 409)
+        evidence = dict(startup_mode="cached", startup_ms=startup, parallel=1, retained=retained,
+                        context_prompt_tokens=retrieval.get("prompt_tokens"),
+                        verified_context=retrieval["verified_context"] if retained else None)
+        if self.bench._progress["phase"] == "search" or not retained:
+            return evidence
+        try:
+            answers = await quality.evaluate(worker, trial, progress=self.bench._report)
+        except ProviderError as exc:
+            # An ungradable answer affects this trial only. Never retry a transport or safety failure here.
+            if exc.code != "local_benchmark" or exc.http_status != 502:
+                raise
+            verify()
+            return dict(evidence, generation_tps=None, quality_passed=None)
+        verify()
+        samples = [await sample(None) for _ in range(3)]
+        monitor.measuring = False
+        if not all(s.get("generation_tps") and s.get("throughput_tps") and _number(s.get("ttft_ms")) for s in samples):
+            return dict(evidence, **answers, generation_tps=None, repetitions=3)
+        # Keep the median-speed sample's actual token counts, throughput and time to first token together.
+        median = sorted(samples, key=lambda s: s["generation_tps"])[1]
+        return dict(median, **evidence, **answers, repetitions=3)
+
+    def _check_host(self, model: Config, machine: dict) -> None:
+        current = self.bench._current
+        if (self.bench.service.config != self.original or results.hardware_key(machine) != current["hardware"]
+                or not _installed(self.base, machine, self.base.engine, current["version"], current["revision"])):
+            raise _error("The host, engine installation or active weights changed. Start a new test.")
+        if self.index > 1:
+            key = self.queue[self.index - 2]
+            selected = model_queue.resolve(self.base, machine["library"], [key], remote=self.remote)
+            if selected != [model]:
+                raise _error("The comparison weights changed. Refresh the model library.")
+        if not model.weights_id:
+            root = config_dir().absolute() / "local-inference" / model.engine
+            pinned = model if model.revision else model.updated({"revision": current["revision"]})
+            if not weights.cached(model, model.engine, root) or (
+                    pinned != model and not weights.cached(pinned, model.engine, root)):
+                raise _error("Cannot restart offline. Check the cached weights before optimizing.")
+        option = _option(model, machine)
+        allocation = option.get("allocation")
+        if not fit_search._memory_known(model, machine) or (
+                allocation and model.accelerator != "cpu" and not _number(allocation.get("gpu_budget_gb"))):
+            raise _error("Cannot verify the available memory budget. No optimization recommended.")
+        if (not option.get("installed") or not option.get("compatible") or option.get("code") not in ("", "local_memory")
+                or not compatibility.meets(model.engine, current["version"], option["minimum"])):
+            raise _error("The selected runtime, accelerator or weights cannot be used offline.")
+
+    async def _release(self) -> None:
+        service = self.bench.service
+        if service._worker:
+            await service._stop()
+            # Don't share a dashboard probe that started with the previous model still allocated.
+            service._probe = service._scan = None
+        self.bench._check()
+
+    async def _fresh(self, model: Config) -> dict:
+        await self._release()
+        machine = await self.bench._machine()
+        await asyncio.to_thread(self._check_host, model, machine)
+        self.bench._check()
+        return machine
+
+    def _progress(self, trial: Config, phase: str, index: int, total: int) -> None:
+        self.bench._progress = dict(model_index=self.index, model_total=1 + len(self.queue), model=self.identity["repo"],
+                                    phase=phase, index=index, total=total, context=trial.context,
+                                    settings=results._runtime(trial), message="Checking the offline installation and memory.")
+
+    async def _limit(self, model: Config, trial: Config) -> int | None:
+        if (not optimizer.valid_change(model, trial) or trial.context > self.target
+                or not self.find_fit and trial.context != self.target):
+            raise _error("The trial does not match the requested model or context.")
+        machine = await self._fresh(model)
+        safe = await asyncio.to_thread(fit_search._estimate, trial, machine)
+        self.bench._check()
+        return safe
+
+    async def _launch(self, trial: Config) -> tuple[dict, str]:
+        try:
+            metrics = await self.bench._sample(trial)
+        except ProviderError as exc:
+            if exc.code == "invalid_settings":
+                return {}, "The runtime did not support or confirm these settings."
+            raise
+        if not metrics["retained"]:
+            return metrics, "The model did not verify retrieval at the calibrated prompt length."
+        return metrics, ""
+
+    async def _model(self, model: Config, summary: dict) -> str:
+        self.identity = dict(self.bench._current, repo=summary["model"],
+                             quant=model.llama_quant if model.engine == "llama" else "",
+                             revision=model.revision or self.bench._current["revision"])
+        try:
+            target = optimizer.target(model, self.target, find_fit=self.find_fit)
+        except ProviderError:
+            return "Not tested: the requested context isn't supported by this model."
+        self._progress(target, "search" if self.find_fit else "optimize", 0, 0)
+        machine = await self._fresh(model)
+        if self.find_fit:
+            count = 0
+
+            async def probe(trial: Config) -> bool:
+                nonlocal count
+                count += 1
+                self._progress(trial, "search", count, fit_search.MAX_PROBES)
+                limit = await self._limit(model, trial)
+                if limit is None or limit < max(512, model.max_tokens):
+                    raise ProviderError("local_trial_skipped", "No usable memory estimate for this model.", 409)
+                if trial.context > limit:
+                    # A falling budget rules out this size, but says nothing about retrieval.
+                    return False
+                metrics, reason = await self._launch(trial)
+                if not metrics:
+                    raise ProviderError("local_trial_skipped", reason, 409)
+                return metrics["retained"]
+
+            target, safe = await fit_search.search(target, machine, probe)
+        else:
+            safe = await asyncio.to_thread(fit_search._estimate, target, machine)
+        self.bench._check()
+        summary["estimated_safe"] = safe
+        if self.index == 1:
+            self.estimate = safe
+        if safe is None:
+            return "Not tested: the model limits or memory budget could not be estimated."
+        if target is None:
+            if safe < max(512, model.max_tokens):
+                return "Not tested: the estimated memory limit is below the minimum permitted context."
+            return "No successful prompt retrieval in the bounded search. This is not a measured maximum."
+        trials = optimizer.variants(target, machine)
+        if not trials or trials[0] != target or len(trials) > optimizer.MAX_TRIALS:
+            raise _error("Invalid optimization choices.")
+        details = await asyncio.to_thread(_weights, target, machine)
+        ranked = []
+        for index, trial in enumerate(trials, 1):
+            if trial.context != target.context:
+                raise _error("The requested trial context changed.")
+            self._progress(trial, "optimize", index, len(trials))
+            limit = await self._limit(model, trial)
+            if limit is None or trial.context > limit:
+                metrics, reason = {}, "Not tested: the memory estimate is missing or exceeds the available budget."
+            else:
+                metrics, reason = await self._launch(trial)
+            if metrics.get("retained"):
+                summary["fit_context"] = trial.context
+                if self.index == 1:
+                    self.fit = trial.context
+                if metrics.get("quality_passed") is None:
+                    reason = "An answer was invalid or incomplete. No quality score for this trial."
+                elif not metrics.get("generation_tps"):
+                    reason = "Three complete speed measurements weren't available."
+                elif not metrics.get("quality_passed"):
+                    reason = "No answer checks passed."
+            else:
+                metrics.update(retained=False, verified_context=None, generation_tps=None)
+            metadata = dict(run_id=self.id, model_index=self.index, baseline=index == 1, reason=reason,
+                            target_context=self.target, find_fit=self.find_fit)
+            row = results.record(self.identity, self.original, self.base.accelerator, trial, "optimize", True,
+                                 {**metrics, **details}, not reason, optimization=metadata)
+            if not reason and results.score(row) is None:
+                raise _error("Incomplete answer checks. No recommendation.")
+            await self.bench._save(row)
+            self.ids.append(row["id"])
+            if self.index == 1 and index == 1:
+                self.baseline = row["id"]
+            if not reason:
+                ranked.append(row)
+        if not ranked:
+            return "No validated trial. " + reason
+        best = max(ranked, key=lambda r: (r["metrics"]["quality_passed"], results.score(r)))
+        if self.index == 1:
+            self.already_best = best["settings"] == results._runtime(self.original)
+            self.winner = None if self.already_best else best["id"]
+        if len(ranked) == 1:
+            return "Only one setting validated. No speed comparison. Clear relevant tuning back to Auto to try more."
+        return ""
+
+    async def run(self, machine: dict) -> str:
+        extras = await asyncio.to_thread(model_queue.resolve, self.base, machine.get("library", []), self.queue,
+                                         remote=self.remote)
+        models = [self.base, *extras]
+        for self.index, model in enumerate(models, 1):
+            await asyncio.to_thread(self._check_host, model, machine)
+        await self.bench._monitor.sample()
+        self.bench._check()
+        worker = self.bench.service._worker
+        if (self.bench.service.state != "ready" or worker.accelerator != self.base.accelerator
+                or worker.revision != self.bench._current["revision"] or worker.version != self.bench._current["version"]
+                or self.base.revision and self.base.revision != worker.revision):
+            raise _error("The original server is no longer verified. Start a new test.")
+        for self.index, model in enumerate(models, 1):
+            summary = dict(model=model.resolve(model.engine), fit_context=None, estimated_safe=None, reason="")
+            self.models.append(summary)
+            try:
+                summary["reason"] = await self._model(model, summary)
+            except ProviderError as exc:
+                if exc.code == "local_trial_skipped":
+                    summary["reason"] = exc.message
+                elif exc.code == "local_context":
+                    summary["fit_context"] = None
+                    if self.index == 1:
+                        self.fit = None
+                    summary["reason"] = "Could not verify the prompt size, token usage or complete reply for this model."
+                else:
+                    raise
+            self.bench._check()
+        first = self.models[0]["reason"]
+        if not self.winner:
+            if self.already_best:
+                return (first + " The saved settings already ranked first among the active model's trials.").strip()
+            return first + " No recommendation for the active model. Settings are unchanged."
+        note = f"Verified a smaller setting of {self.fit} tokens, not a maximum. " if self.fit < self.target else ""
+        return (note + (first or "Ranked by answer checks, then median generation speed over three short prompts.")
+                + " Four synthetic checks are not a general quality score. Settings are unchanged.")

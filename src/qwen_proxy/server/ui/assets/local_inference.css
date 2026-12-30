@@ -64,6 +64,16 @@
 #panel-local .local-hardware .icon, #panel-local .local-setup .mono.small { color: var(--accent-ink); }
 #panel-local #local-found { flex: 1 1 170px; min-width: 0; }
 
+#panel-local .lab-optimizer { display: grid; gap: var(--s-1); min-width: 0; }
+#panel-local .lab-optimizer .toolbar { align-items: end; gap: var(--s-2) var(--s-4); margin-bottom: var(--s-1); }
+#panel-local .lab-optimizer .field { flex: 1 1 19rem; }
+#panel-local .lab-optimizer .local-slider-pair > .input { flex: 0 1 15ch; }
+#panel-local .lab-optimizer .check { min-height: 36px; }
+#panel-local .lab-optimizer .btn { align-self: end; white-space: normal; }
+#panel-local .lab-offer { padding: var(--s-3); background: var(--accent-soft); border-radius: var(--r-sm); }
+#panel-local .lab-offer > span { flex: 1 1 25rem; min-width: 0; }
+#panel-local .lab-offer > .btn { align-self: center; }
+
 @media (max-width: 960px) and (min-width: 901px), (max-width: 740px) {
   #panel-local .local-layout { display: flex; flex-direction: column; align-items: stretch; }
   #panel-local .local-stack { gap: var(--s-2); }
@@ -72,6 +82,9 @@
 }
 @media (max-width: 480px) {
   #panel-local .local-stack.card { padding: var(--s-3); }
+  #panel-local .lab-optimizer .field { flex-basis: 100%; }
+  #panel-local .lab-optimizer .btn { flex: 1 1 auto; }
+  #panel-local .lab-optimizer :is(.check, .btn) { min-height: 44px; }
   #panel-local .segmented { width: 100%; }
   #panel-local .seg-btn { padding: 0 6px; }
   #panel-local .setup-choice > span { flex-direction: column; }

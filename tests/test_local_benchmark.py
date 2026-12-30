@@ -19,7 +19,8 @@ class Rig:
         self.host = {"platform": "Windows", "os_version": "11", "arch": "x86_64", "cpu": "Test CPU",
                      "ram_gb": 256, "ram_available_gb": 240, "disk_free_gb": 1, "cuda_available": True,
                      "installed_engines": {"llama": "b13810"}, "gpu_devices": [{"name": "Test GPU",
-                     "driver_version": "1.2", "vendor": "nvidia", "vram_gb": 128, "runtimes": ["cuda"]}]}
+                     "driver_version": "1.2", "vendor": "nvidia", "vram_gb": 128, "vram_available_gb": 120,
+                     "runtimes": ["cuda"]}]}
         self.reading = {"power_w": 50, "ram_used_gb": 16, "vram_used_gb": 8, "swap_used_gb": 1,
                         "cpu_percent": 25, "gpu_percent": 97, "temperature_c": 66, "pressure": "normal"}
         self.starts = []
