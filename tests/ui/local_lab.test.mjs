@@ -230,6 +230,34 @@ test("only verified, idle managed servers can benchmark; running trials stay can
   assert.match(node.querySelector(".inline-error").textContent, /Memory pressure too high/);
 });
 
+test("Preinstalled remote setups block changes and trials, not cancellation or local control", async (t) => {
+  const { data, show, button, calls } = setup(t, true);
+  data.benchmark = { state: "complete", best_id: "one", results: [result("one", {})] };
+  for (const key of ["weights_id", "runtime_id"]) {
+    data.settings[key] = "a".repeat(32);
+    show();
+    for (const text of ["Restart server", "Restore last setup", "Download weights", speed, context, run, apply]) {
+      assert.ok(button(text).disabled, text);
+      button(text).dispatchEvent(new Event("click"));
+      assert.equal(dialog(), null);
+    }
+    delete data.settings[key];
+    show();
+    assert.equal(button(run).disabled, false);
+  }
+  data.settings.runtime_id = "b".repeat(32);
+  data.benchmark = { state: "running", busy: true };
+  show();
+  button("Cancel benchmark").click();
+  await idle();
+  assert.deepEqual(calls, [["/local/benchmark/cancel", {}]]);
+  const local = setup(t);
+  local.data.settings.weights_id = "a".repeat(32);
+  local.show();
+  assert.equal(local.button(run).disabled, false);
+  assert.equal(local.button("Restart server").disabled, false);
+});
+
 test("apply uses exactly the fresh recommended ID and rejects a replaced, stale or unvalidated trial", async (t) => {
   const { data, show, button, calls } = setup(t);
   const first = result("first", { generation_tps: 17 });

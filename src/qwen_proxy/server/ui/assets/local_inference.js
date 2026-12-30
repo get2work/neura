@@ -4,7 +4,7 @@ import { ask } from "./asking.js";
 import { field } from "./dialog.js";
 import { el, fill, fmtTime, poller, setBadge, setText, stateBox } from "./dom.js";
 import { icon } from "./icons.js";
-import { createLocalDevices } from "./local_devices.js";
+import { createLocalDevices, stopOnly } from "./local_devices.js";
 import { ASSISTANCE, createLocalLab } from "./local_lab.js";
 import { addGuide, contextDetails, createLocalOptions, createRuntimeDetails, same, suggestions } from "./local_options.js";
 import { createLocalPerformance } from "./local_performance.js";
@@ -237,6 +237,7 @@ export function createLocalInference(panel) {
   const remote = get !== dashboardGet;
   const destination = () => remote ? devices.node.querySelector(".device-target strong")?.textContent : "This proxy";
   let host;
+  const withTarget = (text) => remote ? `${host}. ${text}` : text;
   function post(path, body, options = {}) {
     const here = () => watch.active && host && host === destination();
     if (!here()) throw new Error("The setup device changed. Reload before making changes.");
@@ -244,7 +245,7 @@ export function createLocalInference(panel) {
   }
   const modeOnly = (config = draft()) => !busy && !stale && data.settings.mode === "off" && config.mode === "managed"
     && same(config, { ...data.settings, mode: "managed" });
-  const lab = createLocalLab({ refresh: refreshStatus, dirty: () => busy || stale || hasDraft(), modeOnly, post, remote, onUse: useModel });
+  const lab = createLocalLab({ refresh: refreshStatus, dirty: () => busy || stale || hasDraft(), modeOnly, post, remote, withTarget, onUse: useModel });
   let labBlocked;
   const actual = createRuntimeDetails();
   const performance = createLocalPerformance();
@@ -768,6 +769,7 @@ export function createLocalInference(panel) {
     planning.show(plan, dirty, ineligible, config);
     planning.node.inert = busy || stale;
     setText(start, !config.runtime_id && launchAction(choice) || "Start server");
+    const restricted = stopOnly(remote, data.settings);
     const blocked = busy || stale || data.active > 0 || data.queued > 0 || data.benchmark?.busy || ["stopping", "downloading"].includes(data.state)
       || ["running", "cancelling"].includes(data.benchmark?.state);
     const running = data.state === "ready" || data.state === "starting";
@@ -776,16 +778,17 @@ export function createLocalInference(panel) {
     stop.hidden = !running && data.state !== "error";
     stop.disabled = blocked;
     update.hidden = Boolean(config.runtime_id || data.settings.runtime_id) || data.state === "starting" || (!running && Boolean(launchAction(choice)));
-    start.disabled = blocked || dirty || ineligible || errors.length > 0;
+    start.disabled = restricted || blocked || dirty || ineligible || errors.length > 0;
     update.disabled = update.hidden || start.disabled;
     fallback.hidden = alternative.hidden = !data.fallback || pinned || !!data.settings.runtime_id || !!data.settings.weights_id;
     fallback.disabled = fallback.hidden || blocked || dirty || !fallbackOffer(data.fallback);
     find.disabled = remote || stale || busy || errors.includes("url");
-    preview.disabled = stale || busy || errors.length > 0;
-    save.disabled = blocked || !dirty || errors.length > 0 || Boolean(plan && (config.autostart || pinned) && ineligible);
+    preview.disabled = restricted || stale || busy || errors.length > 0;
+    save.disabled = restricted || blocked || !dirty || errors.length > 0 || Boolean(plan && (config.autostart || pinned) && ineligible);
     discard.disabled = busy || !dirty;
     footer.hidden = off && !dirty;
-    setText(feedback, stale ? "Refresh status before saving." : errors.length ? "Check the highlighted fields."
+    setText(feedback, stale ? "Refresh status before saving." : restricted ? "Change this selection on the host computer."
+      : errors.length ? "Check the highlighted fields."
       : plan && pinned && ineligible ? "Resolve the plan warnings before saving this selection."
       : plan && config.autostart && ineligible ? "Turn off automatic start or resolve the plan warnings."
       : dirty ? data.active || data.queued ? "Wait for local requests to finish." : "Unsaved changes" : "");
@@ -813,7 +816,7 @@ export function createLocalInference(panel) {
     setText(current, off ? "" : model_id);
     const runtime = settings.mode === "external" ? `${settings.model} · External hardware unknown` : [ENGINES[engine], version,
       verified ? `${ACCELERATORS[snapshot.accelerator] || "Accelerator unverified"} · Inference verified` : "Unverified"].filter(Boolean).join(" · ");
-    setText(activity, off ? "Local chat is off. Qwen stays available independently." : `${runtime} · ${active} active`);
+    setText(activity, withTarget(off ? "Local chat is off. Qwen stays available independently." : `${runtime} · ${active} active`));
     alternative.hidden = fallback.hidden = !snapshot.fallback;
     setText(alternative, snapshot.fallback ? `Alternative: ${target(snapshot.fallback)}` : "");
     message.className = error ? "inline-error" : "small";
@@ -834,7 +837,7 @@ export function createLocalInference(panel) {
     performance.update(snapshot.samples, off ? "" : model_id);
     performance.node.hidden = off && !snapshot.samples?.length;
     jump.hidden = !snapshot.samples?.length;
-    content.hidden = stale = false;
+    server.hidden = content.hidden = stale = false;
     state.hide();
     setText(updated, `Updated ${fmtTime(new Date())}`);
     sync(true);
@@ -849,7 +852,8 @@ export function createLocalInference(panel) {
       if (before === revision) render(snapshot);
     } catch (error) {
       if (before !== revision) return;
-      stale = true;
+      server.hidden = stale = true;
+      if (!remote) devices.update(null);
       state.error(error.status === 404 ? "Update the proxy to use Local models." : error.message, () => watch.now());
       sync();
     }
@@ -897,7 +901,7 @@ export function createLocalInference(panel) {
       const phase = data.state;
       if (prompt) {
         asking = true;
-        const approved = await ask(prompt[0], remote ? `${host}. ${prompt[1]}` : prompt[1], prompt[2]);
+        const approved = await ask(prompt[0], withTarget(prompt[1]), prompt[2]);
         asking = false;
         if (!approved || !stillHere()) return;
         if (proposed && !same(proposed, fallbackOffer(data.fallback))) throw new Error("The alternative changed. Review it again before starting.");

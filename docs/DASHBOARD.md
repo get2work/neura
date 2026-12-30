@@ -229,7 +229,7 @@ After failure, review the reason for each attempt. **Review alternative** shows 
 
 **Host activity** separates [whole-host memory from server RSS](LOCAL.md#read-memory-usage) and shows queue counts. **Requested and effective settings** separates launch choices from runtime reports. See [profiles, advanced tuning, offline trials and recovery](LOCAL.md) before using **Benchmarks**. A short startup check is not a long-context retrieval test.
 
-With [private devices](LOCAL.md#private-devices), check **Setup and server actions** before changing a model. Switching targets reloads the dashboard and loses unsaved drafts. **Device chat** has a separate one-prompt destination and authorization, not a global route.
+Under **Devices**, [pair the apps](LOCAL.md#pair-in-the-app) directly on each computer. Device cards show host readings by refresh and model performance by request. With **Manage** access, check **Setup and server actions** before changing a model. Switching targets reloads the dashboard and loses unsaved drafts. **Device chat** has a separate one-prompt destination and authorization, not a global route.
 
 **Recent performance** groups the last 120 local samples in memory by public model ID, not by engine or settings. The graphs show up to 30 recent requests for the selected ID, oldest first, with median and peak. Total time and time to first token (TTFT) are measured at the proxy from the upstream send, including failed attempts when measured. TTFT can include reasoning and does not measure when you first saw text; non-streamed requests have no TTFT measurement. Output speed is reported completion tokens divided by total seconds for successful turns, including the wait. **Request details** shows individual times, results and input and output token counts. Gaps mean missing measurements, not zero.
 
@@ -238,11 +238,11 @@ With [private devices](LOCAL.md#private-devices), check **Setup and server actio
 Talks to the proxy's own `POST /v1/chat/completions` with `stream: true`, the way an agent does (same origin, so the
 CSP's `connect-src 'self'` covers it; `/v1` needs no dashboard token). Qwen chat sends a per-chat agent ID. Local chat omits that ID and the Qwen API key. Check delivery before retrying an interrupted turn.
 
-For local chat choose **Local** in the provider selector and use the exact `local/…` ID. Switching provider, model or project clears the conversation, draft and attachments after confirmation. Local turns do not consume Qwen quota. Only inline user images are supported as attachments, and only with **Allow pictures** enabled.
+For local chat choose **Local** in the provider selector and use the exact `local/…` ID. For a [paired device](LOCAL.md#select-a-device), choose its **Remote** group and model; each turn sends history to that device. Switching provider, device, model or project clears the conversation, draft and attachments after confirmation. Local turns do not consume Qwen quota. Only inline user images are supported as attachments, and only with **Allow pictures** enabled.
 
 Qwen chat turns count against the same Qwen limits
 as your agents' turns: the chat limit on the web models, the weekly Agent limit on `code/` models; they show up in
-Requests. The picker uses `GET /v1/models` for Qwen (web chat, each project, Qwen Code) and `GET /v1/models?provider=local` for Local. Replies stream
+Requests. The picker uses `GET /v1/models` for Qwen (web chat, each project, Qwen Code) and `GET /v1/models?provider=local` for this computer, plus `GET /ui/api/local/devices` for eligible remote models. Replies stream
 with the reasoning collapsed above the answer, Markdown built as DOM (links only for http, https and mailto), code
 blocks coloured by `highlight.js` (a small tokenizer for C-like, Python, shell, SQL, JSON, CSS, HTML/XML, YAML/TOML
 and diff; text nodes only; plain above 60 000 characters), and the first-token time, total and token counts under
@@ -303,7 +303,7 @@ go back into the box; later turns are removed).
 | What | Where | How long |
 |---|---|---|
 | Appearance (`{"mode", "accent", "custom"}`) | `localStorage["qwen-proxy.theme"]` | until changed |
-| The chat's chosen model | `localStorage["qwen-proxy.chat.model"]` | until changed |
+| The chat's chosen model | `localStorage["qwen-proxy.chat.model"]` | until changed; for remote models only the Local provider is remembered |
 | The page's copy of the conversation and attachments | page memory | until starting over, a reload or closing the tab |
 | Setup device ID | `sessionStorage` (`qwen-proxy.local-device`) | this tab, across reloads |
 | Managed profiles, last verified configuration and benchmark results | `local-profiles/`, `local_last_working.json`, `local_benchmarks.json` in the proxy configuration directory | across restarts; up to 64 benchmark records |
@@ -354,7 +354,7 @@ The token is `secrets.token_urlsafe(32)`, made when the app is built and kept on
 
 ### Local inference API
 
-All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POSTs also require the [dashboard write checks](#tokens-and-origins) and JSON. These controls can install and run programs on the proxy computer. Successful calls return a status snapshot except for plan and removal previews, the device list and relayed responses. Don't put credentials in settings, URLs, model IDs or diagnostic reports.
+All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POSTs also require the [dashboard write checks](#tokens-and-origins) and JSON. These controls can install and run programs on the proxy computer. Successful calls return a status snapshot except for plan and removal previews, pairing, the device list and relayed responses. Don't put credentials in settings, URLs, model IDs or diagnostic reports.
 
 | Method and path | Body and effect |
 |---|---|
@@ -375,8 +375,10 @@ All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POS
 | `POST /ui/api/local/benchmark` | `{"confirm":true,"objective":"generation","extended":false}` schedules trials. Objectives: `generation`, `prompt`, `throughput`, `quality`, `model`, `context`, `sustained`. See [extended trials](LOCAL.md#run-and-interpret-a-benchmark). |
 | `POST /ui/api/local/benchmark/cancel` | `{}` requests cancellation. Check `benchmark.busy` and worker state after cleanup. |
 | `POST /ui/api/local/benchmark/apply` | `{"confirm":true,"id":"<best_id>"}` with the reviewed `benchmark.best_id`. Recheck status; stale results require a new trial. |
+| `GET /ui/api/local/pairing` | Direct loopback only. Sharing status, private addresses, invitation expiry and inbound/outbound lists. No code or credentials. Outbound flags are ceilings, not actual access. Use `GET /ui/api/local/devices` to check live grants. |
+| `POST /ui/api/local/pairing/{action}` | Direct loopback only. `invite` (name, address, grants) returns the one-time code and expiry. `cancel` takes `{}`. `join` (code, name), `permissions` (id, grants, expected), `revoke` (inbound id) and `forget` (outbound id) update the link. Use all three boolean fields in `grants`: `allow_inference`, `allow_management`, `allow_automatic`. For `permissions`, send the exact prior values of all three grants reviewed on the host for this hub in `expected`. If they are stale (409), refresh and review the grants again before retrying. |
 | `GET /ui/api/local/devices` | Poll configured private peers for `devices` (identity, address, grants, availability, latency and filtered snapshot). |
-| `POST /ui/api/local/device` | `{"device":"studio","method":"GET","path":"/local","body":{}}` reads the selected management target. For a permitted POST use the corresponding `/local…` path and body above. No `/local/check`, removal, installed IDs, external URLs or nested device actions. For settings or preview specify `mode` as `managed` or `off`. |
+| `POST /ui/api/local/device` | `{"device":"studio","method":"GET","path":"/local","body":{}}` reads the selected management target. Include its `binding` alongside `device` to reject a changed destination. For a permitted POST use the corresponding `/local…` path and body above. No `/local/check`, removal, installed IDs, external URLs or nested device actions. For settings or preview specify `mode` as `managed` or `off`. |
 
 **Discovery and reuse.** `hardware.runtimes[]` reports `id`, `engine`, `name`, `source` (`managed`, `assistant`, `current`, `venv` or `system`), `version`, `usable` and `reason`. `assistant` reports `state`, `version` and `model` separately. `telemetry.neura_rss_mb` is nullable current server RSS (Windows working set) in MiB, not worker memory.
 

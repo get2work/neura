@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from ..errors import QwenError
@@ -48,17 +48,30 @@ def _failure(status: int) -> JSONResponse:
     return JSONResponse({"error": {"code": "local_peer", "message": "Device request failed."}}, status_code=status)
 
 
+def guard_peer_errors(app: FastAPI) -> None:
+    # Internal controls re-enter the dashboard. Its normal error reporter logs exception text.
+    report = app.exception_handlers[Exception]
+
+    async def guarded(request: Request, exc: Exception) -> Response:
+        if request.scope.get("local_peer"):
+            return _failure(exc.http_status if isinstance(exc, QwenError) else 502)
+        return await report(request, exc)
+
+    for kind, handler in app.exception_handlers.items():
+        if handler is report:
+            app.add_exception_handler(kind, guarded)
+
+
 def _scope(request: Request, method: str, path: str) -> dict:
     headers = [(b"host", request.headers["host"].encode()), (b"content-type", b"application/json")]
-    return {"type": "http", "http_version": "1.1", "scheme": "http", "app": request.app,
+    return {"type": "http", "http_version": "1.1", "scheme": "http", "app": request.app, "local_peer": True,
             "method": method, "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"",
             "server": request.scope["server"], "client": request.scope["client"], "headers": headers}
 
 
-async def _execute(request: Request, action: dict, scopes: set[str]) -> Response:
+async def _execute(request: Request, action: dict, scopes: set[str], secret: str) -> Response:
     # Re-enter the actual dashboard handlers and all their guards with only the validated action.
     scope = _scope(request, action["method"], "/ui/api" + action["path"])
-    scope["local_peer"] = True
     scope["headers"].extend([(b"x-qp-token", request.app.state.ui.token.encode()),
                              (b"sec-fetch-site", b"same-origin")])
     body = json.dumps(action["body"], allow_nan=False).encode()
@@ -87,21 +100,22 @@ async def _execute(request: Request, action: dict, scopes: set[str]) -> Response
         data.pop("fallback", None)
     reply = JSONResponse(data, headers={"X-QP-Local-Allow": ",".join(sorted(scopes))})
     local = request.app.state.providers.local
-    if any(key and key.encode() in reply.body for key in (local.api_key, request.headers[devices.PEER_HEADER])):
+    if any(key and key.encode() in reply.body for key in (local.api_key, secret, request.app.state.ui.token)):
         return _failure(502)
     return reply
 
 
 class _Inference(Response):
-    def __init__(self, registry, body: dict) -> None:
+    def __init__(self, request: Request, registry, body: dict, secret: str) -> None:
         super().__init__()
+        self.scope = _scope(request, "POST", devices.PEER_PATH)
+        self.private = (secret.encode(), request.app.state.ui.token.encode())
         self.registry = registry
         self.turn = body["inference"]
         self.expected = body.get("expected")
 
     async def __call__(self, scope, receive, send) -> None:
-        request = Request(scope, receive)
-        clean = Request(_scope(request, "POST", devices.PEER_PATH), receive)
+        clean = Request(self.scope, receive)
         # Off /v1 the request recorder is absent. Keep the registry slot through the last write,
         # including a cancelled SSE stream, without recording a second request.
         with ExitStack() as stack:
@@ -124,11 +138,37 @@ class _Inference(Response):
                     reply = _failure(exc.http_status)
                 except Exception:
                     reply = _failure(502)
-            await reply(clean.scope, receive, send)
+            if any(key in getattr(reply, "body", b"") for key in self.private):
+                reply = _failure(502)
+
+            async def guarded(message):
+                if any(key in message.get("body", b"") for key in self.private):
+                    raise devices.forbidden()
+                await send(message)
+
+            await reply(clean.scope, receive, guarded)
+
+
+async def dispatch(request: Request, body: dict, scopes: set[str], secret: str) -> Response:
+    registry = _trusted(request)
+    if body.keys() in ({"inference", "automatic"}, {"inference", "automatic", "expected"}):
+        if ("inference" not in scopes or type(body["automatic"]) is not bool
+                or body["automatic"] and "automatic" not in scopes):
+            raise devices.forbidden()
+        devices.check_completion(body["inference"])
+        return _Inference(request, registry, body, secret)
+    devices.check_control(body, management="management" in scopes)
+    try:
+        return await _execute(request, body, scopes, secret)
+    except Exception:
+        raise ProviderError("local_peer", "Device operation failed.", 502) from None
 
 
 def add_device_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     from .app import _json_body
+    from .pair_api import add_routes
+
+    add_routes(router, writes)
 
     @router.get("/ui/api/local/devices")
     async def local_devices(request: Request) -> dict:
@@ -147,16 +187,4 @@ def add_device_routes(router: APIRouter, writes: Sequence[Any]) -> None:
     @router.post(devices.PEER_PATH, include_in_schema=False)
     async def local_peer(request: Request) -> Response:
         scopes = _permissions(request)
-        registry = _trusted(request)
-        body = await _json_body(request)
-        if body.keys() in ({"inference", "automatic"}, {"inference", "automatic", "expected"}):
-            if ("inference" not in scopes or type(body["automatic"]) is not bool
-                    or body["automatic"] and "automatic" not in scopes):
-                raise devices.forbidden()
-            devices.check_completion(body["inference"])
-            return _Inference(registry, body)
-        devices.check_control(body, management="management" in scopes)
-        try:
-            return await _execute(request, body, scopes)
-        except Exception:
-            raise ProviderError("local_peer", "Device operation failed.", 502) from None
+        return await dispatch(request, await _json_body(request), scopes, request.headers[devices.PEER_HEADER])

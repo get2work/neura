@@ -1,7 +1,9 @@
 // Only the management target persists across reloads. Chat permissions last for one prompt.
 import { ask } from "./asking.js";
+import { deviceGraphs } from "./device_graphs.js";
 import { field } from "./dialog.js";
-import { el, fill, fmtBytes, fmtInt, poller, setBadge, setText } from "./dom.js";
+import { el, fill, fmtBytes, fmtInt, poller, setText } from "./dom.js";
+import { createPairing, peerID } from "./pairing.js";
 
 const KEY = "qwen-proxy.local-device";
 const HERE = "here";
@@ -9,11 +11,12 @@ const ROUTES = {
   auto: "Balanced", generation: "Generation speed", quality: "Quality", context: "Long context",
   latency: "Low latency", throughput: "Throughput", power: "Power efficiency",
 };
-const idOK = (id) => typeof id === "string" && id.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
+export const idOK = (id) => typeof id === "string" && id.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
 const join = (...items) => items.filter(Boolean).join(" · ");
 const units = (n, unit) => Number.isFinite(n) ? `${fmtInt(n)} ${unit}` : "";
-const label = ({ id, name, address }) => id === HERE ? "This proxy (here)" : join(`${name || id} (${id})`, address);
-const bound = (row) => row.id === HERE || (typeof row.binding === "string" && /^[0-9a-f]{64}$/.test(row.binding));
+export const label = ({ id, name, address }) => id === HERE ? "This proxy (here)" : join(`${name || peerID(id)} (${peerID(id)})`, address);
+export const bound = (row) => row.id === HERE || (typeof row.binding === "string" && /^[0-9a-f]{64}$/.test(row.binding));
+export const stopOnly = (remote, settings) => remote && Boolean(settings?.runtime_id || settings?.weights_id);
 const canManage = (row) => row?.allow_management === true && bound(row);
 const sameHost = (row, other) => row.id === other?.id && row.binding === other.binding && label(row) === label(other);
 const note = (text) => el("p", { class: "panel-sub", text });
@@ -39,7 +42,7 @@ function deviceFacts(snapshot) {
   const runtimes = Array.isArray(hw.runtimes) ? hw.runtimes.filter((item) => item && item.source !== "managed") : [];
   const detected = runtimes.map((item) => join(item.name || item.engine, item.version, item.usable === false && "Unavailable for chat"));
   const inventory = Array.isArray(snapshot.inventory) ? snapshot.inventory.map((item) => join(item?.repo, item?.location, item?.quant,
-    fmtBytes(item?.bytes), item?.complete === false && "partial")) : null;
+    Number.isFinite(item?.bytes) && fmtBytes(item.bytes), item?.complete === false && "partial")) : null;
   return [
     ["OS", join(hw.platform === "Darwin" ? "macOS" : hw.platform, hw.os_version, hw.arch)],
     ["CPU", join(hw.cpu, units(live.cpu_percent, "% busy"))], ["GPU", join(hw.gpu, units(live.gpu_percent, "% busy"))],
@@ -62,22 +65,29 @@ function deviceCard(id, current) {
   const status = el("span");
   const address = note();
   const model = note();
+  const graphs = deviceGraphs();
   const facts = el("dl", { class: "kv" });
   const details = el("details", {}, el("summary"), facts);
   const node = el("article", { class: `device-card${current ? " device-current" : ""}`, "data-device": id },
-    el("div", { class: "toolbar" }, title, el("span", { class: "spacer" }), status), address, model, details);
+    el("div", { class: "toolbar" }, title, el("span", { class: "spacer" }), status), address, model, graphs.node, details);
   let shown;
   function update(device) {
     const { name, online, latency_ms, snapshot, error } = device;
-    setText(title, name || id);
-    setText(address, join(device.address, id, units(latency_ms, "ms")));
-    setBadge(status, online == null ? "Checking" : online ? "Online" : "Offline", online == null ? "unknown" : online ? "ok" : "bad");
+    setText(title, name || peerID(id));
+    setText(address, join(device.address, peerID(id), units(latency_ms, "ms")));
+    setText(status, online == null ? "Checking" : online ? "Online" : "Offline");
+    status.className = `device-state ${online == null ? "muted" : online ? "badge-ok" : "badge-bad"}`;
+    graphs.update(device);
     const state = snapshot?.state === "ready" ? snapshot.verified === true ? "Ready · Verified" : "Unverified" : snapshot?.state;
-    setText(model, online == null ? "Reading status…" : !online ? error || "Not reachable" : join(snapshot?.model_id, state,
-      units(snapshot?.active, "active")) || "No status reported");
+    setText(model, online == null ? "Reading status…" : !online ? error || "Not reachable"
+      : state === "off" ? "Local chat off" : join(snapshot?.model_id, state, units(snapshot?.active, "active")) || "No status reported");
     details.hidden = !snapshot;
-    if (!snapshot) return;
-    setText(details.firstElementChild, `${online ? "Details" : "Last known details"} for ${name || id}`);
+    if (!snapshot) {
+      shown = undefined;
+      fill(facts);
+      return;
+    }
+    setText(details.firstElementChild, `${online ? "Details" : "Last known details"} for ${name || peerID(id)}`);
     const access = join(device.allow_management && "Management", device.allow_inference && "Inference",
       device.allow_inference && device.allow_automatic && "Automatic");
     const rows = [["Access", access || "View only"], ...deviceFacts(snapshot)];
@@ -89,13 +99,13 @@ function deviceCard(id, current) {
   return { node, update };
 }
 
-function eligible({ online, allow_inference, snapshot, error }) {
+export function eligible({ online, allow_inference, snapshot, error }) {
   const id = snapshot?.model_id;
   return !error && online === true && allow_inference === true && snapshot?.state === "ready" && snapshot.verified === true
     && snapshot.settings?.mode === "managed" && typeof id === "string" && id.length <= 70 && /^local\/[a-z0-9]+(?:[-.][a-z0-9]+)*$/.test(id);
 }
 
-function bindings(rows) {
+export function bindings(rows) {
   const pairs = rows.filter((row) => row.id !== HERE).map((row) => `${row.id}:${row.binding}`);
   return pairs.length ? { "X-Local-Bindings": pairs.join(",") } : {};
 }
@@ -222,20 +232,19 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
   const problem = el("div", { role: "status", class: "inline-error" });
   const cards = el("div", { class: "device-grid" });
   const views = new Map();
-  const check = el("button", { class: "btn", type: "button", text: "Refresh devices", onclick() { watch.now(); refresh(); } });
+  const pairing = createPairing({ get, post, changed: () => watch.now() });
+  const check = el("button", { class: "btn", type: "button", text: "Refresh devices", onclick() { pairing.refresh(); watch.now(); refresh(); } });
   const chat = deviceChat(() => watch.active && !switching, () => { watch.now(); refresh(); });
-  const node = el("section", { class: "card local-stack local-devices", hidden: local },
+  const controls = el("div", { class: "toolbar device-target" }, el("label", { for: picker.id, text: "Setup and server actions" }), picker, target);
+  const pinned = el("p", { class: "panel-sub device-warning", role: "status", text:
+    "This device uses preinstalled files. Remote setup supports Stop only for this selection. To change or start it, open Neura on that computer." });
+  const node = el("section", { class: "card local-stack local-devices" },
     el("div", { class: "toolbar" }, el("h3", { text: "Devices" }), el("span", { class: "spacer" }), check),
-    cards, chat.node, el("div", { class: "toolbar device-target" }, el("label", { for: picker.id, text: "Setup and server actions" }), picker, target),
-    !local && note("Remote setup supports Managed and Off only. Connect and Find models require this proxy."), problem);
+    pairing.node, cards, chat.node, controls,
+    !local && note("Remote setup supports Managed and Off only. Connect and Find models require this proxy."), pinned, problem);
   const current = () => remotes.find((row) => row.id === selected);
 
   function draw() {
-    node.hidden = local && !remotes.length;
-    if (node.hidden) {
-      chat.update([]);
-      return;
-    }
     const selectedRow = local ? here : current();
     const rows = [here, ...remotes];
     const key = JSON.stringify(rows.map((row) => [row.id, label(row), canManage(row)]));
@@ -255,7 +264,8 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
         }
       }
     }
-    cards.hidden = !remotes.length;
+    controls.hidden = local && !remotes.length;
+    pinned.hidden = !stopOnly(!local, selectedRow?.snapshot?.settings);
     setText(target, selectedRow ? `Target: ${label(selectedRow)}` : "Target unavailable. Switch back to this proxy.");
     setText(problem, unavailable ? "Could not refresh device status. Remote actions are unavailable."
       : selectedRow && !bound(selectedRow) ? "Device identity unavailable. Refresh devices or switch back to this proxy."
@@ -274,7 +284,7 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
     if (!watch.active || switching || id === selected || !canManage(next) || (id !== HERE && unavailable)) return;
     switching = true;
     try {
-      const warning = dirty() || chat.dirty() ? "You have unsaved changes. " : "";
+      const warning = dirty() || chat.dirty() || pairing.dirty() ? "You have unsaved changes. " : "";
       if (!await ask("Switch setup device?", `${warning}Reload the dashboard for ${label(next)}? Unsaved work in every tab will be lost.`, "Switch and reload")) return;
       if (!watch.active) return;
       if (id !== HERE && (unavailable || !remotes.some((row) => sameHost(row, next) && canManage(row)))) {
@@ -320,16 +330,16 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
   const watch = poller(async () => {
     pending = discover();
     await pending;
-    if (!local && remotes.length && watch.active) {
+    if (!local && watch.active) {
       try {
         here.snapshot = await get("/local");
-        here.online = true;
       } catch {
-        here.online = false;
+        here.snapshot = null;
       }
+      here.online = Boolean(here.snapshot);
       draw();
     }
-  }, () => remotes.length || !local ? 15000 : 60000);
+  }, 5000);
 
   async function remote(method, path, body = {}, options = {}) {
     const initial = current();
@@ -341,7 +351,7 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
         && row.binding === setupBinding && sameHost(row, target);
     }
     if (!available()) throw new Error("Selected device unavailable for management. Refresh devices or switch back to this proxy.");
-    if (!/^\/local(?:\/[a-z0-9_-]+)*$/.test(path) || path === "/local/device" || path === "/local/devices") {
+    if (!/^\/local(?:\/[a-z0-9_-]+)*$/.test(path) || path === "/local/device" || path === "/local/devices" || path.startsWith("/local/pairing")) {
       throw new Error("Unsupported device action.");
     }
     if (path === "/local/check" || body.settings?.mode === "external") throw new Error("Remote devices support managed models only.");
@@ -361,14 +371,16 @@ export function createLocalDevices({ refresh, dirty, get, post }) {
     const row = local ? here : current();
     if (!row) return;
     row.snapshot = snapshot;
-    if (local) row.online = true;
+    if (local) row.online = Boolean(snapshot);
     revision++;
     draw();
   }
 
-  if (!local) draw();
+  draw();
   return {
-    node, update, start: watch.start, stop: watch.stop,
+    node, update,
+    start() { watch.start(); pairing.start(); },
+    stop() { watch.stop(); pairing.stop(); },
     get: local ? get : (path, options) => remote("GET", path, {}, options),
     post: local ? post : (path, body, options) => remote("POST", path, body, options),
   };

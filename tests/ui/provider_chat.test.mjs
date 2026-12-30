@@ -20,6 +20,8 @@ test("Chat never forwards a draft from a missing model and separates Qwen models
   const responses = { session: { token: "test" }, usage: { updated_at: new Date().toISOString() },
     models: { data: ["qwen3-max", "qwen/qwen3-max", "qwen3-max@docs", "code/coder"].map((id) => ({ id })).concat(local) },
     "models?provider=local": { data: [local] },
+    devices: { devices: [{ id: "studio", name: "Studio", address: "https://10.0.0.2:8443", binding: "a".repeat(64), online: true,
+      allow_inference: true, snapshot: { model_id: local.id, state: "ready", verified: true, settings: { mode: "managed" } } }] },
     completions: { choices: [{ message: { content: "answer" } }] } };
   await loadDashboard(t, responses, "#chat");
   const turns = () => fetch.mock.calls.filter(({ arguments: [url] }) => url === "/v1/chat/completions").map(({ arguments: [, opts] }) => ({ ...JSON.parse(opts.body), authorization: opts.headers.Authorization }));
@@ -71,6 +73,8 @@ test("Chat never forwards a draft from a missing model and separates Qwen models
   assert.notEqual(code.agent_id, project.agent_id);
   assert.deepEqual(code.messages, [{ role: "user", content: "code" }]);
 
+  const discovery = () => fetch.mock.calls.filter(({ arguments: [url] }) => url === "/ui/api/local/devices");
+  assert.equal(discovery().length, 0);
   const provider = byId("chat-provider");
   const switchTo = (value) => {
     provider.value = value;
@@ -103,6 +107,19 @@ test("Chat never forwards a draft from a missing model and separates Qwen models
   const posted = fetch.mock.calls.filter(({ arguments: [url] }) => url === "/v1/chat/completions").at(-1).arguments[1];
   assert.deepEqual(posted.headers, { "Content-Type": "application/json", Accept: "text/event-stream" });
   assert.equal(posted.credentials, "omit");
+  assert.equal(discovery().length, 1, "Local also checks connected devices");
+  const options = discovery()[0].arguments[1];
+  assert.deepEqual(options.headers, { Accept: "application/json" });
+  assert.equal(options.credentials, "omit");
+  choose(model.options.find((opt) => opt.textContent.includes("studio")).value);
+  assert.match(document.querySelector("dialog").textContent, /Studio.*clears this conversation/);
+  confirm();
+  const peer = await send("on studio");
+  assert.deepEqual(peer, { model: local.id, stream: true, messages: [{ role: "user", content: "on studio" }], authorization: undefined });
+  const last = fetch.mock.calls.filter(({ arguments: [url] }) => url === "/v1/chat/completions").at(-1).arguments[1];
+  assert.deepEqual(last.headers, { "Content-Type": "application/json", Accept: "text/event-stream",
+    "X-Local-Device": "studio", "X-Local-Bindings": `studio:${"a".repeat(64)}` });
+  assert.equal(last.credentials, "omit");
   switchTo("qwen");
   confirm();
   await idle();
@@ -111,4 +128,10 @@ test("Chat never forwards a draft from a missing model and separates Qwen models
   const again = await send("back");
   assert.deepEqual(again.messages, [{ role: "user", content: "back" }]);
   assert.notEqual(again.agent_id, code.agent_id);
+  assert.equal(again.authorization, "Bearer test-key");
+  assert.equal(discovery().length, 1);
+  switchTo("local");
+  confirm();
+  await idle();
+  assert.equal(model.value, "", "choosing Local again does not opt back in to the remote device");
 });

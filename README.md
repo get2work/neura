@@ -15,7 +15,7 @@ Neura is independent of Qwen. Review the [disclaimer](#disclaimer) and [security
 
 - **OpenAI-compatible API on your own Qwen account.** Chat completions with streaming, reasoning (`reasoning_content`), web search and Qwen's other chat modes, picked by [model suffix](#models). By default Qwen web requests run in a real Chrome tab on chat.qwen.ai, signed in with your login.
 - **[Qwen Code route](#qwen-code-route).** With a Plus or Pro plan, agent turns can go to Qwen Code's API (api.qwen.ai) instead: no browser and no captcha.
-- **[Local models](#local-models).** Run chat on this computer instead, using an existing server or a managed engine. Choose `local/<slug>` explicitly; a failed local turn never goes to Qwen.
+- **[Local models](#local-models).** Run chat here or on a [paired computer](#pair-a-mac-and-a-z13). Choose `local/<slug>` explicitly; a failed local turn never goes to Qwen.
 - **[Tool calling](#tool-calling)** for OpenAI clients (`tools` / `tool_calls`).
 - **[Dashboard](#dashboard)** at `http://127.0.0.1:8090/ui`: limits and health, requests with a timing breakdown, logs, projects, chats, MCP servers, models and settings, in light or dark mode, with a built-in chat.
 - **[File attachments](#file-attachments)** in chat requests: PDF, Word, Excel, PowerPoint, text and code files and images, uploaded to Qwen for you.
@@ -437,14 +437,24 @@ The dashboard cannot change your Qwen account settings or shut down the server. 
 
 **Hardware.** Check **Detect hardware** on the inference host. Managed options include llama.cpp (CPU or supported GPU), MLX-VLM on Apple silicon and vLLM on supported Linux NVIDIA systems. Auto selection depends on drivers, model format and free memory. A memory estimate is not a successful load: start with one slot and verify a short response before increasing context or concurrency.
 
-Start `neura` and open [Local models](http://127.0.0.1:8090/ui#local) on the printed dashboard port. Local turns need no Qwen login. The proxy normally starts a Qwen browser in the background; to skip that, set `QWEN_BROWSER=0` for this run. This is not an offline switch.
+Open **Local models** in the Neura app, or start `neura` and open [Local models](http://127.0.0.1:8090/ui#local) on the printed dashboard port. Local turns need no Qwen login. The proxy normally starts a Qwen browser in the background; to skip that, set `QWEN_BROWSER=0` for this run. This is not an offline switch.
 
-Run **one Neura instance on each inference host**. Hardware detection, downloads and inference run there, not on the device viewing the dashboard. From another computer, use [SSH forwarding or trusted WireGuard](docs/PROVIDERS.md#local-inference). Don't expose the engine or enter a remote server URL.
+Run **one Neura instance on each inference host**. Hardware detection, downloads and inference run there, not on the device viewing the dashboard. For a second computer, [pair the apps](#pair-a-mac-and-a-z13). Don't expose the engine or enter a remote server URL.
 
 - **Already running a model?** Choose **Connect**, enter its loopback address (for example `http://127.0.0.1:1234/v1`), choose **Find models** and use the exact server ID. Give it an alias such as `desk` and **Save changes**.
 - **Want the proxy to run it?** Choose **Managed**, a preset and **Preview plan**. Review the recommended engine, memory, download size and licence. Save, then confirm the start action. This can install software and download tens of GB. Wait for **Inference verified** and try a short message. See [hardware choices and a Mac smoke test](docs/PROVIDERS.md#managed-models).
 
-Use the displayed `local/…` ID (for example `local/desk`) in Chat, your OpenAI client or MCP. Keep the prefix: a bare model name is not a local request. Each proxy manages one local target at a time. See [context limits, profiles and benchmarks](docs/LOCAL.md) before increasing the limits: a native 1M window is not a measured retrieval result. To choose another managed host per request, an administrator can opt into [private devices](docs/LOCAL.md#private-devices). See [connection and request examples](docs/PROVIDERS.md#local-inference) and the [dashboard controls](docs/DASHBOARD.md#local-models). **Providers** controls Qwen concurrency. **Settings → Models & answers → Local assistance** is a separate [repair and review helper](#local-assistance), not a chat route.
+Use the displayed `local/…` ID (for example `local/desk`) in Chat, your OpenAI client or MCP. Keep the prefix: a bare model name is not a local request. Each proxy manages one local target at a time. See [context limits, profiles and benchmarks](docs/LOCAL.md) before increasing the limits: a native 1M window is not a measured retrieval result. See [connection and request examples](docs/PROVIDERS.md#local-inference) and the [dashboard controls](docs/DASHBOARD.md#local-models). **Providers** controls Qwen concurrency. **Settings → Models & answers → Local assistance** is a separate [repair and review helper](#local-assistance), not a chat route.
+
+### Pair a Mac and a Z13
+
+To use a model on the Z13 from your Mac, open **Local models → Devices** in Neura on both computers. Use a trusted private IPv4 network. No terminal, reverse proxy or configuration file is needed.
+
+1. **Z13:** Choose **Pair with another Neura instance**. Check the network address, enable **Chat inference** and choose **Create code**. Enable **Manage** only if you trust the Mac to install software and change model settings.
+2. **Mac:** Choose **Add device**, paste the code and choose **Connect device**. Share the code privately: anyone who redeems it first within five minutes keeps access until revoked.
+3. Check the Z13's graphs under **Devices**. Once its **Managed** model is verified and running, open **Chat → Local** on the Mac and choose the model under the Z13's **Remote** group. Each turn sends the conversation to the Z13.
+
+Pair once per direction. For access from the Z13 to the Mac too, repeat with roles reversed. Neura reuses the link when both apps are running at the saved address. See [permissions, automatic startup, reconnecting and revocation](docs/LOCAL.md#private-devices).
 
 ## Qwen Code route
 

@@ -2,6 +2,7 @@
 import { ask } from "./asking.js";
 import { openDialog } from "./dialog.js";
 import { badge, el, fill, fmtBytes, fmtFull, fmtInt, plural, setBadge, setText } from "./dom.js";
+import { stopOnly } from "./local_devices.js";
 import { button, outcome } from "./setup_parts.js";
 
 export const ASSISTANCE = "Settings → Models & answers → Local assistance";
@@ -301,7 +302,7 @@ function describeProgress(bench) {
     message, bench.message].filter(Boolean))].join(" · ");
 }
 
-export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, remote, onUse }) {
+export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, remote, withTarget = (text) => text, onUse }) {
   let data, best, previous, scope, revision = 0, busy = false, refreshing = false;
   const detect = button("Detect hardware", () => submit("detect"));
   const monitor = createMonitor(detect);
@@ -361,7 +362,8 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     const changed = dirty();
     const waiting = data.active > 0 || data.queued > 0;
     const occupied = busy || refreshing || testing || waiting || ["starting", "stopping", "downloading"].includes(data.state);
-    const blocked = occupied || changed;
+    const restricted = stopOnly(remote, data.settings);
+    const blocked = occupied || changed || restricted;
     inventory.sync(occupied, changed, modeOnly(), removalHold);
     detect.disabled = busy || refreshing || changed || testing;
     controls.hidden = !managed && !data.can_restore;
@@ -375,7 +377,8 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     cancel.hidden = !testing;
     cancel.disabled = busy || refreshing || changed || !managed || bench?.state !== "running";
     apply.disabled = blocked || !ready || unavailable || !best;
-    setText(help, changed ? "Save or discard changes before using these controls."
+    setText(help, restricted ? "Run and apply benchmarks on the host computer for this selection."
+      : changed ? "Save or discard changes before using these controls."
       : unavailable ? "Benchmarks unavailable."
         : testing ? "Wait for the benchmark to finish before changing the server."
           : !ready ? "Start a managed server and wait for verified inference to run benchmarks."
@@ -451,10 +454,10 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     let sent = false;
     try {
       told.say("");
-      if (prompt && (!await ask(...prompt) || !current())) return;
+      if (prompt && (!await ask(prompt[0], withTarget(prompt[1]), prompt[2]) || !current())) return;
       if (extended) {
         const warning = `${goal(selected)} can use large amounts of memory and power for a long time. The host may heat up, swap or become unresponsive. Save your work first.`;
-        if (!await ask("Allow an extended trial?", warning, "Run extended trial") || !current()) return;
+        if (!await ask("Allow an extended trial?", withTarget(warning), "Run extended trial") || !current()) return;
       }
       const body = action === "benchmark" ? { confirm: true, objective: selected, extended }
         : action === "benchmark/apply" ? { confirm: true, id: best.id } : prompt ? { confirm: true } : {};
@@ -510,7 +513,8 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     }
     status.hidden = !state;
     setBadge(status, state.charAt(0).toUpperCase() + state.slice(1), { running: "accent", error: "bad", complete: "ok", cancelling: "warn" }[state]);
-    setText(progress, state === "idle" ? "" : describeProgress(bench));
+    const description = state === "idle" ? "" : describeProgress(bench);
+    setText(progress, state === "running" ? withTarget(description) : description);
     progress.hidden = !progress.textContent;
     progress.className = state === "error" ? "inline-error" : "panel-sub";
     offer.hidden = !best;

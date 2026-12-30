@@ -48,7 +48,7 @@ async function setup(t, devices = [remote()], selected = null) {
     data.calls.push([init.method, url, init.body && JSON.parse(init.body)]);
     if (url === "/ui/api/local/devices") return data.failed ? Response.json({}, { status: 503 }) : Response.json({ devices: data.devices });
     if (url === "/ui/api/local/device") return data.action ?? Response.json(data.devices[0].snapshot);
-    return Response.json(data.here);
+    return data.here instanceof Response ? data.here : Response.json(data.here);
   });
   const ui = createLocalDevices({ get, post, refresh() { data.refreshed++; }, dirty: () => data.dirty });
   document.body.append(ui.node);
@@ -67,9 +67,13 @@ async function setup(t, devices = [remote()], selected = null) {
   return Object.assign(data, ui);
 }
 
-test("empty or absent roster stays quiet, local calls and options are unchanged, hiding stops discovery", async (t) => {
+test("empty roster still shows this host, local calls and options are unchanged, hiding stops discovery", async (t) => {
   const ui = await setup(t, []);
-  assert.ok(ui.node.hidden);
+  assert.equal(ui.node.hidden, false);
+  assert.equal(ui.node.querySelectorAll("article").length, 1);
+  assert.ok(ui.node.querySelector('[data-device="here"] .device-graphs'));
+  assert.ok(ui.node.querySelector(".device-target").hidden);
+  assert.ok(ui.node.querySelector(".device-chat").hidden);
   assert.equal(ui.get, get);
   assert.equal(ui.post, post);
   assert.deepEqual(ui.calls, [["GET", "/ui/api/local/devices", undefined]]);
@@ -81,7 +85,8 @@ test("empty or absent roster stays quiet, local calls and options are unchanged,
   ui.start();
   await idle();
   assert.equal(ui.calls.length, 2);
-  assert.ok(ui.node.hidden);
+  assert.equal(ui.node.hidden, false);
+  assert.match(ui.node.textContent, /Could not refresh device status/);
   assert.deepEqual(ui.chats, []);
 });
 
@@ -175,7 +180,8 @@ test("lost, malformed and missing device lists still let the user return home", 
   ui.failed = true;
   t.mock.timers.tick(15000);
   await idle();
-  assert.ok(ui.calls.every(([, path]) => path === "/ui/api/local/devices"));
+  assert.ok(ui.calls.every(([method, path]) => method === "GET" && ["/ui/api/local/devices", "/ui/api/local"].includes(path)));
+  assert.equal(ui.node.querySelector(".device-target").hidden, false);
   choose("picker", "here");
   await answer("Switch and reload");
   assert.equal(ui.storage.size, 0);
@@ -185,6 +191,9 @@ test("lost, malformed and missing device lists still let the user return home", 
 test("single-turn device chat works with the hub off; uses only its prompt and exact destination, never credentials", async (t) => {
   const ui = await setup(t, [remote("lab", { allow_management: false })]);
   ui.update({ ...ui.here, settings: { mode: "off" }, state: "off" });
+  const here = ui.node.querySelector('[data-device="here"]');
+  assert.match(here.textContent, /Local chat off/);
+  assert.doesNotMatch(here.textContent, /local\/muse/);
   choose("destination", "lab");
   choose("prompt", "Draft");
   control("send").click();
@@ -401,4 +410,58 @@ test("opening Local models on a failed remote read keeps the switcher reachable 
   await answer("Switch and reload");
   assert.equal(ui.reloads, 1);
   assert.deepEqual(ui.chats, []);
+});
+
+test("device cards sample once per refresh, show missing readings and clear offline plots", async (t) => {
+  const ui = await setup(t);
+  const [here, lab] = ui.node.querySelectorAll(".device-graphs");
+  const metric = (node, i) => node.querySelectorAll(".device-metric")[i];
+  assert.match(metric(here, 0).getAttribute("aria-label"), /CPU.*Not reported/);
+  assert.match(metric(lab, 3).textContent, /21 tok\/s/);
+  ui.update({ ...ui.here, telemetry: { cpu_percent: 0, gpu_percent: null } });
+  assert.match(metric(here, 0).textContent, /0%/);
+  assert.match(metric(here, 1).getAttribute("aria-label"), /Not reported/);
+  ui.devices[0].snapshot.telemetry.cpu_percent = 41;
+  t.mock.timers.tick(5000);
+  await idle();
+  assert.match(metric(lab, 0).textContent, /41%/);
+  ui.devices[0].online = false;
+  t.mock.timers.tick(5000);
+  await idle();
+  assert.ok(lab.hidden);
+  assert.equal(lab.querySelector("svg"), null);
+  assert.equal(ui.calls.length, 3);
+});
+
+test("Failed local reads with a remote target clear this proxy's readings only", async (t) => {
+  const ui = await setup(t, [remote()], "lab");
+  const here = ui.node.querySelector('[data-device="here"]');
+  assert.match(here.textContent, /Online.*Ready.*71 °C/);
+  ui.here = Response.json({}, { status: 503 });
+  t.mock.timers.tick(5000);
+  await idle();
+  assert.doesNotMatch(here.textContent, /Online|Ready|71 °C/);
+  assert.deepEqual(control("destination").options.map((option) => option.value), ["", "lab", model]);
+  ui.here = snapshot();
+  t.mock.timers.tick(5000);
+  await idle();
+  assert.match(here.textContent, /Online.*Ready.*71 °C/);
+});
+
+test("pinned remote selection explains Stop only without altering the destination or allowing remote pairing", async (t) => {
+  const ui = await setup(t, [remote()], "lab");
+  const destination = ui.node.querySelector(".device-target strong");
+  const before = destination.textContent;
+  for (const key of ["weights_id", "runtime_id"]) {
+    const next = snapshot();
+    next.settings[key] = "a".repeat(32);
+    ui.update(next);
+    const warning = ui.node.querySelectorAll("p").find((p) => /Stop only/.test(p.textContent));
+    assert.equal(warning.hidden, false);
+    assert.equal(destination.textContent, before);
+    ui.update(snapshot());
+    assert.ok(warning.hidden);
+  }
+  await assert.rejects(ui.post("/local/pairing/invite", {}), /Unsupported/);
+  assert.ok(ui.calls.every(([method]) => method === "GET"));
 });

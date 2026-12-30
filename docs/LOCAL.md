@@ -107,9 +107,37 @@ If restoration fails, check disk, cached files, drivers and free memory. **Resta
 
 ## Private devices
 
-Optional. Without a roster there is no peer discovery. For independent hosts you can simply [connect to each proxy](PROVIDERS.md#local-inference). To manage or use several from one dashboard, run Neura with the dashboard enabled on each host. Call the proxy your clients use the **hub**. Each **peer** owns its own model, files, hardware, queue and settings. A trusted hub user can exercise the permissions you grant; management includes installing software.
+Use the Mac as the **hub** (where you chat) and the Z13 as the **host** (where the model runs), or swap them. The host owns its model, files, queue and settings. Pairing is optional and one-way. It doesn't copy models or synchronize chats.
+
+### Pair in the app
+
+Open Neura directly on both computers and go to **Local models → Devices**. No terminal, configuration edits or reverse proxy needed. Use trusted Wi-Fi, Ethernet or a VPN with reachable private IPv4 addresses (`10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`). If prompted, allow local network access and incoming connections on the trusted private network only.
+
+1. **Z13:** Choose **Pair with another Neura instance**. Check **Device name** and **Network address**. If Automatic picks the wrong adapter, choose the address the Mac can reach.
+2. Choose the minimum access below. Select **Create code**, review the confirmation and **Copy code** before leaving the tab. Transfer it privately. Anyone with this code can pair once within five minutes and keep access until revoked. **Cancel code** invalidates an unused code; leaving the tab only hides it.
+3. **Mac:** Choose **Add device**, paste the complete code into **One-time code**, check **Hub display name** and select **Connect device**. Only accept a code from a host you trust with your conversations.
+4. Check **Added to this hub** on the Mac and **Can access this computer** on the Z13. For access in both directions, repeat with the roles reversed.
+
+| Access on the host | What the hub can do |
+| --- | --- |
+| View only (all options off) | See hardware, model status, workload and recent performance. |
+| **Chat inference** | Send prompts, history and supported inputs to a verified, running managed model. |
+| **Automatic** | Also allow the host in explicit automatic placement requests. Requires **Chat inference**; doesn't reroute ordinary chats. |
+| **Manage** | Change managed settings, download models, install runtimes, start or stop workers and run benchmarks. Independent of chat permission. |
+
+Trust everyone with access to the hub to use these permissions. Neura listens on one selected private address, never a wildcard, and pins the host's TLS certificate. No cloud relay or network discovery. Don't forward ports or expose the dashboard, API, MCP or engine to the internet. Protect the `local-pairing` directory in Neura's settings: it can contain credentials and a private key.
+
+### Reconnect or remove access
+
+Pairings survive restarts. Keep both computers awake and Neura running. The host retries its saved address and port; the dashboard checks status again. Use **Refresh devices** after a network interruption. This doesn't resend an interrupted chat or start a stopped model.
+
+- **After a reboot:** Optionally enable **Overview → Neura app → Launch at Login** on both computers. To load a tested managed model automatically, separately enable **Start when Neura starts** in the host's managed settings and save. Otherwise start the model yourself.
+- **Change or end access:** On the host, under **Can access this computer**, choose **Edit permissions** or **Revoke**. On the hub, choose **Forget** under **Added to this hub** to remove the saved connection. Forgetting alone does **not** revoke access. Check both lists after a failed or interrupted pairing; revoke any unexpected entry.
+- **Still offline?** Check the private network, firewall and host address. If the host's address changed permanently, revoke all inbound pairings there before changing the sharing address. Forget the old entry on each hub, then pair again with fresh codes. A stable address avoids this step.
 
 ### Provision a peer
+
+Manual alternative for administrators. Skip this section for app pairing.
 
 1. Keep the peer's Neura on loopback. On the same host configure a TLS reverse proxy on a private VPN address, restricted to the hub. Forward **only** exact `POST /ui/local-peer`, with no query, to `http://127.0.0.1:8090/ui/local-peer` (substitute the actual port). Reject other paths and methods. Never publish the dashboard, `/v1`, `/mcp` or model server this way.
 2. Rewrite `Host` to the loopback listener including its port. Pass the hub's single `X-QP-Local-Peer` unchanged; don't inject a credential for arbitrary callers. Strip `Forwarded`, `X-Forwarded-*`, cookies, `Authorization` and extra headers. Besides Host and the peer header, the handler accepts only `Accept`, `Accept-Encoding`, `Content-Type`, `Content-Length`, `Connection`, `User-Agent` and `Transfer-Encoding`. Preserve the peer's `X-QP-Local-Allow` response header, uncompressed JSON and streaming responses; disable buffering and logging of secrets and bodies. Don't redirect.
@@ -132,11 +160,15 @@ Optional. Without a roster there is no peer discovery. For independent hosts you
 }
 ```
 
-Use up to 32 unique IDs, endpoints and tokens. IDs use lowercase letters and digits with single separating hyphens, up to 64 characters; `here`, `auto`, `self` and `local` are reserved. Use HTTPS with a literal RFC 1918 IPv4 address and explicit port, no path. Token variable names start with `QWEN_PROXY_LOCAL_DEVICE_` followed by 1–64 uppercase letters, digits or underscores. All flags default false. Both the hub flag and corresponding peer scope must permit an operation.
+Use up to 32 destinations total, including app pairings, with unique IDs, endpoints and tokens. IDs use lowercase letters and digits with single separating hyphens, up to 64 characters; `here`, `auto`, `self` and `local` are reserved. Use HTTPS with a literal RFC 1918 IPv4 address and explicit port, no path. Token variable names start with `NEURA_LOCAL_DEVICE_` or `QWEN_PROXY_LOCAL_DEVICE_` followed by 1–64 uppercase letters, digits or underscores. All flags default false. Both the hub flag and corresponding peer scope must permit an operation.
 
 ### Select a device
 
-In **Local models → Devices**, **Refresh devices** contacts configured peers for status, including hardware and workload. Online is not the same as verified inference. **Setup and server actions** selects the management target for this tab. Save other work before switching: the dashboard reloads. Check the target before confirming any action. Remote setup supports Managed or Off, not Connect. It does not change ordinary Chat or the default destination of API requests.
+In **Local models → Devices**, **Refresh devices** contacts configured peers for status, including hardware and workload. Online is not the same as verified inference. Graphs show CPU, GPU and RAM by refresh, and output speed (including the initial wait), first token and total time by request for the current model. Newest readings are on the right. Missing measurements aren't zero.
+
+**Chat → Local** lists eligible models under **Remote** by device. Select the intended device and model for a conversation. If it's missing, check **Chat inference**, managed model verification and whether a benchmark is running. Changing devices starts a new conversation after confirmation. Select the remote destination again after a reload.
+
+**Setup and server actions** selects the management target for this tab. Save other work before switching: the dashboard reloads. Check the target before confirming any action. Remote setup supports Managed or Off, not Connect. Use the host itself for installed runtime or weight selections and removal. Switching the setup target does not select a Chat destination or change API defaults.
 
 **Device chat** sends one reviewed prompt without history or a Qwen key. Select a ready managed device and model, or choose automatically and check each device you authorize for that prompt. The dashboard includes bindings for remote devices automatically.
 
@@ -156,7 +188,7 @@ X-Local-Bindings: studio:<studio-binding>
 {"model":"local/qwen4-35b-a3b","messages":[{"role":"user","content":"Name a garden."}],"max_tokens":64}
 ```
 
-For automatic placement, first enable `allow_automatic` and the `automatic` scope alongside inference. Run matching benchmarks on the intended devices. Replace the device selection headers with these: This authorizes either the hub (`here`) or `studio` for this request only:
+For automatic placement, enable **Automatic** alongside **Chat inference** (manual peers: `allow_automatic` and the `automatic` scope alongside inference). Run matching benchmarks on the intended devices. Replace the device selection headers with these. This authorizes either the hub (`here`) or `studio` for this request only:
 
 ```http
 X-Local-Route: latency

@@ -4,7 +4,7 @@
 "endpoint": "https://10.0.0.2:8443", "sha256": "<64 hex digits of the leaf certificate>",
 "token_env": "NEURA_LOCAL_DEVICE_STUDIO", "allow_management": true,
 "allow_inference": true, "allow_automatic": false}]}. Generate a separate secrets.token_hex(32)
-per destination. Only the administrator provisions the file, environment and private VPN.
+per destination. Administrator-provisioned peers and outbound pairings share one roster.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from .stream import events
 
 PEER_PATH = "/ui/local-peer"
 PEER_HEADER = "X-QP-Local-Peer"
+_MAX_DEVICES = 32
 _PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 _FLAGS = ("allow_inference", "allow_management", "allow_automatic")
@@ -66,6 +67,10 @@ class _Device:
     allow_management: bool = False
     allow_automatic: bool = False
 
+    @property
+    def paired(self) -> bool:
+        return not self.token_env
+
     def public_binding(self) -> str:
         # Consent covers the destination and grants, never the credential or its name.
         values = (self.id, self.name, self.endpoint, self.pin.hex(), *(getattr(self, key) for key in _FLAGS))
@@ -89,8 +94,9 @@ def valid_token(value: str) -> bool:
     return bool(re.fullmatch(r"(?:[a-f0-9]{2}){32,64}", value) and len(set(bytes.fromhex(value))) >= 20)
 
 
-def _device(row: dict) -> _Device:
-    if not isinstance(row, dict) or row.keys() - {"id", "name", "endpoint", "sha256", "token_env", *_FLAGS}:
+def _device(row: dict, *, paired: bool = False) -> _Device:
+    credential = "token" if paired else "token_env"
+    if not isinstance(row, dict) or row.keys() - {"id", "name", "endpoint", "sha256", credential, *_FLAGS}:
         raise ValueError
     key, name = row["id"], row["name"]
     if (not re.fullmatch(_SLUG, key) or len(key) > 64 or key in ("local", "auto", "self", "here")
@@ -99,36 +105,92 @@ def _device(row: dict) -> _Device:
     match = re.fullmatch(r"https://([0-9.]+):([1-9][0-9]{0,4})", row["endpoint"])
     if not match or int(match[2]) > 65535 or not any(ipaddress.IPv4Address(match[1]) in net for net in _PRIVATE):
         raise ValueError
-    variable = re.fullmatch(r"(?:NEURA|QWEN_PROXY)_(LOCAL_DEVICE_[A-Z0-9_]{1,64})", row["token_env"])
-    if not variable or not re.fullmatch(r"[0-9a-fA-F]{64}", row["sha256"]):
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", row["sha256"]):
         raise ValueError
-    token = env("QWEN_PROXY_" + variable[1]) or ""
-    if not valid_token(token) or token == env("QWEN_PROXY_LOCAL_PEER_TOKEN"):
+    if paired:
+        token = row["token"]
+    else:
+        variable = re.fullmatch(r"(?:NEURA|QWEN_PROXY)_(LOCAL_DEVICE_[A-Z0-9_]{1,64})", row["token_env"])
+        if not variable:
+            raise ValueError
+        token = env("QWEN_PROXY_" + variable[1]) or ""
+    if not valid_token(token):
         raise ValueError
     flags = {key: row.get(key, False) for key in _FLAGS}
     if any(type(flag) is not bool for flag in flags.values()):
         raise ValueError
-    return _Device(key, name, row["endpoint"], bytes.fromhex(row["sha256"]), row["token_env"], token, **flags)
+    return _Device(key, name, row["endpoint"], bytes.fromhex(row["sha256"]), row.get("token_env", ""), token, **flags)
+
+
+def _manual() -> list[dict]:
+    try:
+        text = (config_dir() / "local-devices.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    data = _DIRECT_DECODER.decode(text)
+    if not isinstance(data, dict) or data.keys() != {"devices"} or not isinstance(data["devices"], list):
+        raise ValueError
+    return data["devices"]
+
+
+def _check_roster(devices: list[_Device], inbound: set[str]) -> None:
+    if len(devices) > _MAX_DEVICES:
+        raise ValueError
+    for attr in ("id", "endpoint"):
+        if len({getattr(device, attr) for device in devices}) != len(devices):
+            raise ValueError
+    tokens = {device.token for device in devices}
+    listener = env("QWEN_PROXY_LOCAL_PEER_TOKEN") or ""
+    if (len(tokens) != len(devices) or listener in tokens
+            or any(hashlib.sha256(token.encode()).hexdigest() in inbound for token in tokens)):
+        raise ValueError
+    if valid_token(listener):
+        tokens.add(listener)
+    if any(token in row.name or token in row.id for token in tokens for row in devices):
+        raise ValueError
+
+
+def _read_roster() -> tuple[list[_Device], set[str]]:
+    from . import pair_store
+
+    try:
+        manual = _manual()
+        data = pair_store.read()
+        paired = data["outbound"]
+        inbound = {row["digest"] for row in data["inbound"]}
+        if not isinstance(paired, list) or len(manual) + len(paired) > _MAX_DEVICES:
+            raise ValueError
+        devices = [_device(row) for row in manual]
+        devices.extend(_device(row, paired=True) for row in paired)
+        _check_roster(devices, inbound)
+        return devices, inbound
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise ProviderError("local_devices", "Check local-devices.json, pairings and the device environment.", 503) from None
 
 
 def _roster() -> list[_Device]:
+    return _read_roster()[0]
+
+
+def validate_join(endpoint: str, pin: str) -> None:
+    """Reject known roster conflicts before spending the one-use code."""
+    devices = _roster()
+    for device in devices:
+        if device.paired and (device.endpoint == endpoint or device.pin.hex() == pin):
+            raise ProviderError("local_pairing", "This device is already paired. Forget it before pairing again.", 409)
+        if device.endpoint == endpoint:
+            raise ProviderError("local_devices", "This address is already in local-devices.json.", 409)
+    if len(devices) >= _MAX_DEVICES:
+        raise ProviderError("local_devices", "Remove an existing device before adding another.", 409)
+
+
+def validate_add(row: dict) -> None:
+    """Check an outbound pairing against both sources before persisting it."""
+    devices, inbound = _read_roster()
     try:
-        data = _DIRECT_DECODER.decode((config_dir() / "local-devices.json").read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.keys() != {"devices"}:
-            raise ValueError
-        if not isinstance(data["devices"], list) or len(data["devices"]) > 32:
-            raise ValueError
-        devices = [_device(row) for row in data["devices"]]
-        for attr in ("id", "endpoint", "token"):
-            if len({getattr(device, attr) for device in devices}) != len(devices):
-                raise ValueError
-        if any(secret.token in row.name or secret.token in row.id for secret in devices for row in devices):
-            raise ValueError
-        return devices
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        raise ProviderError("local_devices", "Check local-devices.json and the device environment.", 503) from None
+        _check_roster([*devices, _device(row, paired=True)], inbound)
+    except (ValueError, KeyError, TypeError):
+        raise ProviderError("local_devices", "Invalid or conflicting device, or roster full.", 409) from None
 
 
 def _select(device_id: str) -> _Device:
@@ -231,7 +293,7 @@ async def _control(device: _Device, action: dict) -> tuple[dict, dict]:
         # Pre-inventory peers reject even blank selection fields. Nonempty IDs were rejected above.
         settings = {k: v for k, v in body["settings"].items() if k not in _SELECTION}
         action = {**action, "body": {**body, "settings": settings}}
-    async with _request(device, action, timeout=20 if action["method"] == "GET" else 120) as response:
+    async with _request(device, action, timeout=3 if action["method"] == "GET" else 120) as response:
         data = await transport._json(response, transport._MAX_BODY, device.token)
         if not isinstance(data.get("hardware"), dict) or action["path"] != "/local/plan" and not data.get("state"):
             raise ValueError
@@ -248,18 +310,30 @@ def stale() -> ProviderError:
 
 
 async def manage(device_id: str, action: dict, *, binding: str | None = None) -> dict:
-    device = _select(device_id)
+    device = await asyncio.to_thread(_select, device_id)
     if binding is not None and binding != device.public_binding():
         raise stale()
     if not device.allow_management:
         raise forbidden()
+    if device.paired:
+        check_control(action, management=True)
+        current = await _status(device)
+        if not current["online"]:
+            raise _failed(503)
+        if not current["allow_management"] or await asyncio.to_thread(_select, device_id) != device:
+            raise forbidden()
+        if action["method"] == "GET":
+            return current["snapshot"]
     result, _ = await _control(device, action)
     return result
 
 
 async def _status(device: _Device) -> dict:
     row = {"id": device.id, "name": device.name, "address": device.endpoint, "binding": device.public_binding(),
-           **{key: getattr(device, key) for key in _FLAGS}}
+           **{key: not device.paired and getattr(device, key) for key in _FLAGS}}
+    if device.paired:
+        # Paired flags are ceilings only. No live peer response means no grants.
+        row["paired"] = True
     start = time.monotonic()
     try:
         result, flags = await _control(device, {"method": "GET", "path": "/local", "body": {}})
@@ -271,7 +345,7 @@ async def _status(device: _Device) -> dict:
 
 
 async def overview(*, bindings: dict[str, str] | None = None) -> list[dict]:
-    roster = _roster()
+    roster = await asyncio.to_thread(_roster)
     if bindings is not None:
         roster = [device for device in roster if device.id in bindings]
         if {device.id: device.public_binding() for device in roster} != bindings:
@@ -339,7 +413,7 @@ def _identity(data: dict) -> dict:
 
 async def infer(device_id: str, body: dict, *, automatic: bool = False, expected: dict | None = None) -> Response:
     check_completion(body)
-    device = _select(device_id)
+    device = await asyncio.to_thread(_select, device_id)
     if not device.allow_inference or type(automatic) is not bool or automatic and not device.allow_automatic:
         raise forbidden()
     if expected is not None and (not isinstance(expected, _Status) or expected.binding != device.binding()
@@ -352,7 +426,8 @@ async def infer(device_id: str, body: dict, *, automatic: bool = False, expected
     current = await _status(device)
     if not current["online"]:
         raise _failed(503)
-    if not current["allow_inference"] or automatic and not current["allow_automatic"] or _select(device_id) != device:
+    if (not current["allow_inference"] or automatic and not current["allow_automatic"]
+            or await asyncio.to_thread(_select, device_id) != device):
         raise forbidden()
     data = current["snapshot"]
     identity = _identity(data)

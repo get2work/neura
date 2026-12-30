@@ -8,6 +8,7 @@ const { fmtInt } = await load("dom.js");
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 const modelKey = "qwen-proxy.chat.model";
 const catalog = "/v1/models?provider=local";
+const devices = "/ui/api/local/devices";
 const muse = { id: "local/muse-glimmer-1.5-30b", owned_by: "local", context_length: 8192, max_output_tokens: 1024,
   capabilities: { stream: true, tools: true, vision: true } };
 const text = { ...muse, id: "local/custom-fast", capabilities: { stream: true, vision: false } };
@@ -29,6 +30,7 @@ async function open(t, model = muse) {
   const catalogs = [];
   const turns = [];
   t.mock.method(globalThis, "fetch", async (url, opts) => {
+    if (url === devices) return Response.json({ devices: [] });
     if (url === catalog) return catalogs.shift() ?? Response.json({ data: [model] });
     if (url !== "/v1/chat/completions") throw new Error(`unexpected request ${url}`);
     turns.push({ ...opts, body: JSON.parse(opts.body) });
@@ -49,7 +51,13 @@ async function open(t, model = muse) {
 
 test("local vision sends only inline data, streams usage and resends the history without credentials", async (t) => {
   const { chat, replies, catalogs, turns, find, send } = await open(t);
-  assert.deepEqual(fetch.mock.calls.map((call) => call.arguments[0]), [catalog]);
+  assert.deepEqual(fetch.mock.calls.map((call) => call.arguments[0]), [catalog, devices]);
+  for (const { arguments: [, options] } of fetch.mock.calls) {
+    assert.deepEqual(options.headers, { Accept: "application/json" });
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.referrerPolicy, "no-referrer");
+    assert.equal(options.redirect, "error");
+  }
   assert.equal(find("#chat-provider").value, "local");
   assert.equal(find("#chat-model").value, muse.id);
   assert.equal(find("#chat-limit").hidden, true);
@@ -148,6 +156,7 @@ test("switching providers cancels a queued key check even when switching straigh
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     if (url === "/v1/models") return reads.shift();
     if (url === catalog) return Response.json({ data: [text] });
+    if (url === devices) return Response.json({ devices: [] });
     posted.push(JSON.parse(opts.body));
     return Response.json({ choices: [{ message: { content: "reply" } }] });
   });

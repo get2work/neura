@@ -219,6 +219,9 @@ def _choose(rows: list[dict], route: Route, prepared: Prepared) -> dict:
         if len(matches) != 1:
             raise InvalidRequest("Unknown or ambiguous local device.")
         row = matches[0]
+        # An offline pairing has no confirmed scopes and cannot be a candidate.
+        if route.goal and row.get("paired") is True and row.get("online") is False:
+            continue
         if row.get("allow_inference") is not True or route.goal and row.get("allow_automatic") is not True:
             raise ProviderError("forbidden", "This device is not authorized for this operation.", 403)
         if row.get("online") is not True or row.get("error"):

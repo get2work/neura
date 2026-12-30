@@ -102,7 +102,8 @@ def test_no_get_starts_calls_or_changes_anything(app, mcp_path, probes, isolated
     routes = [r for r in ui_routes(app, get=True) if r[1] != "/ui/api/logs/stream"]  # endless; reads only
     assert ("GET", "/ui/api/mcp") in routes and len(routes) >= 9
     assert ("GET", "/ui/api/local/devices") in routes
-    private = ("/ui/api/live-check", "/ui/api/providers", "/ui/api/local", "/ui/api/local/devices")
+    assert ("GET", "/ui/api/local/pairing") in routes
+    private = ("/ui/api/live-check", "/ui/api/providers", "/ui/api/local", "/ui/api/local/devices", "/ui/api/local/pairing")
     for _, path in routes:
         for headers in ({}, {"Sec-Fetch-Site": "same-origin"}):
             # TestClient's peer is not loopback. Even progress is private to trusted callers.
@@ -145,7 +146,8 @@ def test_every_write_needs_the_page_itself(app, mcp_path, probes, headers):
             ("POST", "/ui/api/account/recheck"),
             ("POST", "/ui/api/mcp/files/tools"), ("POST", "/ui/api/mcp/import/claude/list")} <= set(routes)
     actions = ("detect", "restart", "restore", "download", "benchmark", "benchmark/cancel", "benchmark/apply",
-               "device", "remove/preview", "remove")
+               "device", "remove/preview", "remove", "pairing/invite", "pairing/cancel", "pairing/join",
+               "pairing/permissions", "pairing/revoke", "pairing/forget")
     assert {("POST", "/ui/api/local/" + action) for action in actions} <= set(routes)
     for method, path in routes:
         response = app.request(method, path, headers=sent, json={"key": "QWEN_REUSE_CHATS", "value": "0"})

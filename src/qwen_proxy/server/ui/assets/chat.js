@@ -374,7 +374,7 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
 
   /** Files a code/ model would be refused: the Qwen Code route takes images and text it can inline, nothing else. */
   function refusedByRoute() {
-    if (routeOf(picker.value || "") !== "code") return [];
+    if (routes.local() || routeOf(picker.value || "") !== "code") return [];
     return pending.filter((att) => att.state !== "error" && att.kind !== "image" && !isText(att));
   }
 
@@ -455,7 +455,7 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
   // ---- models ----
 
   function syncRoute() {
-    const id = picker.value;
+    const id = routes.card()?.id;
     const route = id ? routeOf(id) : null;
     const local = routes.local();
     keyButton.hidden = local;
@@ -481,7 +481,8 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
       const card = routes.card();
       const context = card?.context_length ? ` Context: ${fmtInt(card.context_length)} tokens.` : "";
       const output = card?.max_output_tokens ? ` Max output: ${fmtInt(card.max_output_tokens)} tokens.` : "";
-      fill(routeText, `Each turn sends this conversation to the local server.${context}${output} `,
+      fill(routeText, el("strong", { class: "mono", text: routes.destination() }),
+        ` · Each turn sends the full conversation${vision() ? ", including images," : ""} to this device.${context}${output} `,
         el("a", { class: "btn-link", href: "#local", text: "Local settings" }));
     } else if (route === "code") {
       routeBadge.className = "badge badge-accent";
@@ -499,14 +500,14 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
   /** Marks the picker's options of models Qwen refuses now, and says so under the picker for the chosen one. */
   function syncLimits() {
     const limits = limitsNow();
-    for (const option of picker.querySelectorAll("option")) {
+    for (const option of routes.local() ? [] : picker.querySelectorAll("option")) {
       if (!option.value) continue; // the placeholder for a model no longer in the catalog
       const entry = limitFor(option.value, limits);
       const when = entry ? clockText(entry.recovers_at) : "";
       setText(option, entry ? `${option.value} · limit reached${when ? `, back ${when}` : ""}` : option.value);
       option.classList.toggle("is-limited", Boolean(entry));
     }
-    const entry = picker.value ? limitFor(picker.value, limits) : null;
+    const entry = !routes.local() && picker.value ? limitFor(picker.value, limits) : null;
     limitNote.hidden = !entry;
     picker.classList.toggle("is-limited", Boolean(entry));
     if (entry) picker.setAttribute("aria-describedby", "chat-limit");
@@ -546,10 +547,11 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
     const body = el("div", { class: "msg-md" });
     const meta = el("div", { class: "msg-meta num" });
     const tools = el("div", { class: "msg-tools", hidden: true });
-    const node = el("article", { class: "msg msg-assistant", "aria-label": `Reply from ${model}` },
+    const source = message.local ? `${model} · ${routes.destination()}` : model;
+    const node = el("article", { class: "msg msg-assistant", "aria-label": `Reply from ${source}` },
       el("div", { class: "msg-avatar", "aria-hidden": "true" }, el("span", { class: "brand-mark is-small" })),
       el("div", { class: "msg-main" },
-        el("div", { class: "msg-head" }, el("span", { class: "msg-model mono", text: model })),
+        el("div", { class: "msg-head" }, el("span", { class: "msg-model mono", text: source })),
         status, reasoning, body, meta, tools));
     message.node = node;
 
@@ -892,7 +894,7 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
 
   async function run() {
     if (!routes.ready()) return;
-    const model = picker.value;
+    const model = routes.card().id;
     const local = routes.local();
     const stream = !local || routes.card()?.capabilities?.stream !== false;
     const activeAgent = agent;
@@ -918,7 +920,7 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
       keepDown();
       const response = await fetch("/v1/chat/completions", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json", ...(!local && auth()) },
+        headers: { "Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json", ...(local ? routes.headers() : auth()) },
         body,
         signal: controller.signal, cache: "no-store", credentials: local ? "omit" : "same-origin", referrerPolicy: "no-referrer", redirect: "error",
       });
@@ -969,6 +971,9 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
       if (reply.stopped && !reply.content && !reply.reasoning) {
         const stopped = local ? "Stopped before the local model answered." : "Stopped before Qwen answered.";
         reply.error = { status: 0, code: null, text: reply.firstByte === null && files ? "Stopped while sending." : stopped, retryAfter: null };
+      }
+      if (local && routes.ready() && routes.card()?.peer && reply.error) {
+        if (reply.error.status === 403 || ["local_stale", "local_device"].includes(reply.error.code)) routes.load();
       }
       if (!local && reply.error?.code === "qwen_blocked") {
         reply.error.text = `The proxy paused web sends locally after a verification block. ${WEB_VERIFY} Wait for the cooldown before retrying.`;
@@ -1082,6 +1087,7 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
       return routes.load();
     },
     hide() {
+      routes.hide();
       waitingToSend = checkingKey = null;
     },
     reset,

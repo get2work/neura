@@ -91,7 +91,7 @@ from ..rotation import Ask, Member, moving_groups
 from ..settings import check_settings, display_url, get_settings
 from ..signin import SIGNINS
 from ..terminal import product, program
-from . import code_moving, eventlog, moving, shared
+from . import code_moving, device_api, eventlog, moving, pair_api, shared
 from .dashboard import install_dashboard
 from .errors import install_handlers, sse_error_frame
 from .eventlog import note
@@ -1306,11 +1306,17 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             browser_done.set()
         checking = asyncio.ensure_future(_watch_updates()) if backend_factory is None else None
         code_login = asyncio.ensure_future(_offer_code_login(browser_done))
+        pairing = app.state.pairing if settings.ui else None
         try:
             async with mcp.run(settings):
                 MLX.start(settings)
                 providers.local.start_lifespan()
                 try:
+                    if pairing is not None:
+                        try:
+                            await pairing.start()
+                        except Exception:
+                            log.warning("Could not start device pairing.")
                     yield
                 finally:
                     app.state.ui.live.cancel()
@@ -1318,7 +1324,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         finally:
             if settings.ui:
                 eventlog.uninstall()
-            await shutdown(app, starting, checking, code_login)
+            await shutdown(app, pairing, starting, checking, code_login)
 
     async def write_records(seconds: float) -> None:
         """The records of chats and sends, for ``seconds`` at most: a disk that hangs keeps nothing from being closed."""
@@ -1330,7 +1336,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             log.warning("the last records of %s are not on disk yet; the shutdown goes on", " and ".join(
                 what for what, ok in zip(("chats", "sends"), written, strict=True) if not ok))
 
-    async def shutdown(app: FastAPI, *tasks: asyncio.Future[None] | None) -> None:
+    async def shutdown(app: FastAPI, pairing, *tasks: asyncio.Future[None] | None) -> None:
         """Close everything at once, in SHUTDOWN_SECONDS at most."""
         from .. import code
         from ..chat_log import CHATS
@@ -1363,10 +1369,18 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             await LOGIN.close()
             await code.close()
 
+        async def close_pairing() -> None:
+            try:
+                await pairing.close()
+            except Exception:
+                log.warning("Could not close device pairing.")
+
         closing = {asyncio.ensure_future(work): what for what, work in (
             ("the local assistant", MLX.close()), ("local inference", providers.local.close()),
             ("the phone alerts", phone_alert.close()),
             ("the added accounts", added_accounts()), ("the Qwen backend", web()), ("the Qwen Code route", qwen_code()))}
+        if pairing is not None:
+            closing[asyncio.ensure_future(close_pairing())] = "device pairing"
         done, late = await asyncio.wait(closing, timeout=SHUTDOWN_SECONDS)
         for part in done:
             if not part.cancelled() and part.exception() is not None:
@@ -1386,6 +1400,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
     app = FastAPI(title=title, description=description, lifespan=lifespan)
     app.state.backend = None
     install_handlers(app)
+    device_api.guard_peer_errors(app)
     app.add_middleware(eventlog.RequestRecorder)
     app.add_middleware(mcp.middleware)
     app.add_middleware(RequestGuard)
@@ -1825,6 +1840,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         return list(await (await get_backend()).fetch_models())
 
     providers = app.state.providers = Registry(qwen_chat, qwen_text, qwen_catalog)
+    app.state.pairing = pair_api.create_pairing(app)
 
     def qwen_only(request: Request, body: dict[str, Any]) -> None:
         if selector(request, body) not in (None, "qwen"):

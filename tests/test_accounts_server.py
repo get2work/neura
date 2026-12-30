@@ -4,6 +4,7 @@ Qwen Code route; fake Chromes (account_fakes) and code_fakes' gateway."""
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import time
@@ -333,6 +334,8 @@ async def test_without_accounts_nothing_new_shows(world):
 @pytest.mark.parametrize(("name", "body"), [("work", {}), ("code work", {"model": "code/qwen4-max"})], ids=["browser", "code"])
 async def test_a_login_check_that_waits_for_another_process_does_not_stop_the_server(world, code, name, body):
     async with logins_lock_held():
+        # Keep a full collection from earlier tests out of the stall measurement.
+        gc.collect()
         worst, reply = await longest_stall(ask(world.http, name, **body))
     assert "another qwen-proxy is checking a login" in refused(reply, 503, "accounts_unreadable")
     assert worst < 0.5, f"the event loop stood still for {worst:.2f} s"

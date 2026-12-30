@@ -46,6 +46,7 @@ async function setup(t, mode) {
   document.body.append(panel);
   const tab = createLocalInference(panel);
   const data = snapshot(mode);
+  const devices = [];
   const posts = [];
   const reads = [];
   const plans = [];
@@ -53,7 +54,7 @@ async function setup(t, mode) {
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === "/ui/api/session") return Response.json({ token: "test" });
     const path = url.slice("/ui/api".length);
-    if (path === "/local/devices") return Response.json({ devices: [] });
+    if (path === "/local/devices") return Response.json({ devices });
     if (path === "/local/plan") {
       plans.push([path, JSON.parse(options.body), options.headers["X-QP-Token"]]);
       return Response.json({ hardware: data.hardware, plan: data.plan });
@@ -69,7 +70,7 @@ async function setup(t, mode) {
   assert.deepEqual(reads, ["/local"]);
   assert.deepEqual(posts, []);
   assert.deepEqual(plans, []);
-  return { tab, panel, data, reads, posts, replies, plans };
+  return { tab, panel, data, devices, reads, posts, replies, plans };
 }
 
 test("Managed: separate, explicit consent for setup, download and update; stop during startup", async (t) => {
@@ -245,6 +246,33 @@ test("Startup polls into live performance; edits and focus survive, hidden tabs 
   assert.ok(byId("update").disabled);
   await click("refresh");
   assert.equal(byId("update").disabled, false);
+});
+
+test("A failed status poll clears this proxy's live readings and chat eligibility until recovery", async (t) => {
+  const { panel, data, devices, replies } = await setup(t, "managed");
+  devices.push({ id: "studio", name: "Studio", online: false });
+  Object.assign(data, { state: "ready", verified: true, telemetry: { cpu_percent: 42 } });
+  t.mock.timers.tick(5000);
+  await idle();
+  const card = panel.querySelector('[data-device="here"]');
+  const graphs = card.querySelector(".device-graphs");
+  const available = () => byId("device-destination").options.some((option) => option.value === "here");
+  assert.match(card.textContent, /Online.*Ready · Verified.*CPU42%/);
+  assert.ok(available());
+  change("device-destination", "here");
+  change("device-prompt", "Keep this draft");
+  assert.equal(byId("device-send").disabled, false);
+  replies.push(Response.json({}, { status: 503 }));
+  await click("refresh");
+  assert.doesNotMatch(card.textContent, /Online|Ready|Verified|42%|42 % busy/);
+  assert.ok(graphs.hidden && !graphs.querySelector("svg"));
+  assert.ok(!available() && byId("device-send").disabled);
+  data.telemetry.cpu_percent = 9;
+  await click("refresh");
+  assert.match(card.textContent, /Online.*Ready · Verified.*CPU9%/);
+  assert.match(graphs.querySelector(".device-metric").title, /1 of 1 measured/);
+  assert.ok(available() && byId("device-send").disabled);
+  assert.equal(byId("device-prompt").value, "Keep this draft");
 });
 
 test("Custom repository, alias and tuning; no unconfirmed replay after an error", async (t) => {
@@ -580,7 +608,7 @@ test("A status poll replacing just the alternative offer withdraws pending appro
   assert.match(panel.textContent, /alternative changed/i);
 });
 
-test("Remote management and lab actions use the selected device only, not the proxy's model", async (t) => {
+async function remoteSetup(t) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const data = snapshot("managed");
   delete data.settings.url;
@@ -606,6 +634,57 @@ test("Remote management and lab actions use the selected device only, not the pr
   assert.ok(byId("external").hidden);
   assert.equal(tab.unsaved(), false);
   const lab = panel.querySelector(".local-lab");
+  return { data, row, requests, lab, button: (text) => lab.querySelectorAll("button").find((item) => item.textContent === text) };
+}
+
+test("Preinstalled remote files block setup changes even after drafting Off, but still allow Stop", async (t) => {
+  const { data, requests, button } = await remoteSetup(t);
+  const { item } = detected(data);
+  Object.assign(data.settings, item.settings);
+  Object.assign(data, { state: "ready", verified: true, benchmark: { state: "idle" } });
+  await click("refresh");
+  assert.ok(byId("start").disabled && byId("update").disabled && byId("plan").disabled);
+  assert.ok(button("Restart server").disabled && button("Run benchmark").disabled);
+  await click("off");
+  assert.ok(byId("save").disabled);
+  await click("discard");
+  assert.equal(byId("stop").disabled, false);
+  assert.match(byId("stop").closest(".local-server").textContent, /Target: Studio.*192\.168\.0\.2:1234/);
+  await click("stop");
+  data.benchmark = { state: "running", busy: true };
+  await click("refresh");
+  const cancel = button("Cancel benchmark");
+  assert.match(cancel.closest("details").textContent, /Target: Studio.*192\.168\.0\.2:1234/);
+  cancel.click();
+  await idle();
+  const writes = requests.filter(([, req]) => req.method === "POST").map(([, req]) => [req.path, req.body]);
+  assert.deepEqual(writes, [["/local/stop", {}], ["/local/benchmark/cancel", {}]]);
+});
+
+test("Remote lab reviews name the selected device throughout and do not transfer to a replacement", async (t) => {
+  const { data, row, requests, button } = await remoteSetup(t);
+  const reviewed = () => assert.match(document.querySelector("dialog").textContent, /Target: Studio.*studio.*192\.168\.0\.2:1234/);
+  Object.assign(data, { state: "ready", verified: true, can_restore: true,
+    benchmark: { state: "complete", best_id: "one", results: [{ id: "one", objective: "generation" }] } });
+  await click("refresh");
+  for (const control of ["Restart server", "Restore last setup", "Download weights", "Run benchmark", "Apply recommendation"]) {
+    button(control).click();
+    reviewed();
+    await answer("Cancel");
+  }
+  button("Find Maximum Context").click();
+  reviewed();
+  await answer("Run benchmark");
+  reviewed();
+  row.binding = "f".repeat(64);
+  t.mock.timers.tick(5000);
+  await idle();
+  await answer("Run extended trial");
+  assert.ok(requests.every(([, req]) => req.method === "GET" && req.binding === "e".repeat(64)));
+});
+
+test("Remote management and lab actions use the selected device only, not the proxy's model", async (t) => {
+  const { data, row, requests, lab } = await remoteSetup(t);
   lab.querySelectorAll("button").find((item) => item.textContent === "Detect hardware").click();
   await idle();
   assert.ok(requests.some(([, request]) => request.path === "/local/detect"));

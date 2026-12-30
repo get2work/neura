@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import threading
+from time import monotonic
 from pathlib import Path
 
 from . import hardware
@@ -63,6 +64,94 @@ def _nvidia(row: dict, system: str) -> None:
             row[key] = _gb(mib << 20)
     row["power_w"] = _number(parts[3], 10000)
     row["temperature_c"] = _number(parts[4], 200)
+
+
+def _apple_gpu() -> float | None:
+    output = hardware._output("/usr/sbin/ioreg", "-r", "-c", "IOAccelerator", "-d", "1", "-w", "0", "-l", timeout=0.4)
+    busy = re.search(r'"PerformanceStatistics"\s*=\s*\{(?:[^}\n]*,)?\s*"Device Utilization %"\s*=\s*([0-9.]+)\s*[,}]',
+                     output)
+    return _number(busy[1], 100) if busy else None
+
+
+class _CounterValue(ct.Structure):
+    _fields_ = [("status", ct.c_uint32), ("percent", ct.c_double)]
+
+
+class _Engine(ct.Structure):
+    _fields_ = [("name", ct.c_wchar_p), ("value", _CounterValue)]
+
+
+def _busiest_engine(api, counter) -> float | None:
+    size, count = ct.c_uint32(), ct.c_uint32()
+    read = api.PdhGetFormattedCounterArrayW
+    args = counter, 0x8200, ct.byref(size), ct.byref(count)  # DOUBLE | NOCAP100
+    if read(*args, None) & 0xffffffff != 0x800007D2 or not 0 < size.value <= 2 << 20:  # PDH_MORE_DATA
+        return None
+    buffer = ct.create_string_buffer(size.value)
+    if read(*args, buffer) or not 0 < count.value <= min(8192, len(buffer) // ct.sizeof(_Engine)):
+        return None
+    # Processes share an engine; different engines and adapters can work in parallel.
+    totals = {}
+    for item in (_Engine * count.value).from_buffer(buffer):
+        name = re.fullmatch(r"pid_[0-9]+_(luid_0x[0-9a-f]+_0x[0-9a-f]+_phys_[0-9]+_eng_[0-9]+)_engtype_.+",
+                            (item.name or "").lower())
+        if not name or item.value.status not in (0, 1) or not 0 <= item.value.percent <= 100:
+            return None
+        totals[name[1]] = totals.get(name[1], 0.0) + item.value.percent
+    peak = max(totals.values())
+    return round(peak, 1) if peak <= 100 else None
+
+
+class _WindowsGpu:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.query, self.counter = ct.c_void_p(), ct.c_void_p()
+        self.last = None
+
+    def _read(self) -> float | None:
+        if not self.query:
+            self.api = ct.WinDLL("pdh.dll", winmode=0x800)
+            if self.api.PdhOpenQueryW(None, None, ct.byref(self.query)):
+                raise OSError
+            path = r"\GPU Engine(*)\Utilization Percentage"
+            if self.api.PdhAddEnglishCounterW(self.query, path, None, ct.byref(self.counter)):
+                raise OSError
+        if self.api.PdhCollectQueryData(self.query):
+            raise OSError
+        # Rate counters need two samples. Don't sleep or average over a long dashboard absence.
+        previous, self.last = self.last, monotonic()
+        if previous is None or self.last - previous > 30:
+            return None
+        return _busiest_engine(self.api, self.counter)
+
+    def sample(self) -> float | None:
+        result = None
+
+        def collect():
+            nonlocal result
+            try:
+                result = self._read()
+            except (OSError, AttributeError, ValueError, ct.ArgumentError):
+                if self.query:
+                    self.api.PdhCloseQuery(self.query)
+                    self.query, self.last = ct.c_void_p(), None
+            finally:
+                self.lock.release()
+
+        # A stalled provider must not block a snapshot or accumulate more readers.
+        if not self.lock.acquire(blocking=False):
+            return None
+        worker = threading.Thread(target=collect, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            self.lock.release()
+            return None
+        worker.join(0.4)
+        return result if not worker.is_alive() else None
+
+
+_windows_gpu = _WindowsGpu()
 
 
 def _kernel():
@@ -253,5 +342,14 @@ def sample() -> dict:
             )):
                 _amd(row)
         except OSError:
+            pass
+    if row["gpu_percent"] is None and system in ("Darwin", "Windows"):
+        try:
+            machine = hardware.platform.machine().lower()
+            if system == "Darwin" and machine == "arm64":
+                row["gpu_percent"] = _apple_gpu()
+            elif system == "Windows" and machine in ("amd64", "x86_64") and sys.maxsize > 2**32:
+                row["gpu_percent"] = _windows_gpu.sample()
+        except (AttributeError, OSError):
             pass
     return row
