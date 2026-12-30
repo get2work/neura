@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "qwen-proxy"
 dynamic = ["version"]
-description = "Headless, OpenAI-compatible local proxy to chat.qwen.ai"
+description = "Neura — All your AI. One place. AI Inference & Model Management."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -34,7 +34,11 @@ dev = [
     "httpx>=0.27",
 ]
 
+[project.urls]
+Repository = "https://github.com/get2work/neura"
+
 [project.scripts]
+neura = "qwen_proxy.cli:main"
 qwen-proxy = "qwen_proxy.cli:main"
 
 [tool.setuptools.dynamic]
@@ -44,6 +48,7 @@ version = { attr = "qwen_proxy.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
+qwen_proxy = ["neura-icon.png"]
 # The dashboard page: plain files, no build step (server/dashboard.py serves them).
 "qwen_proxy.server" = ["ui/*.html", "ui/assets/*.css", "ui/assets/*.js", "ui/assets/*.svg"]
 

@@ -1,4 +1,6 @@
-# Dashboard API
+# Neura dashboard API
+
+Paths under `~/.neura` assume a new installation. See [Migration](MIGRATION.md) for existing data and custom paths.
 
 The page at `/ui` (files in `src/qwen_proxy/server/ui/`) talks only to the routes below, all served by
 `src/qwen_proxy/server/dashboard.py`. This file describes what the server actually does; where that differs
@@ -42,20 +44,20 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   while it is open, every 2 s while a sign-in is waited for. A save first reads the group again and is refused when it was changed somewhere else, because it replaces the
   whole group. The default accounts have no switch. With a damaged `accounts.json` the page shows what is wrong and changes nothing.
 - **Estimated chat usage.** The Usage dialog has a block *Chat usage, estimated*: for each model the messages and tokens
-  qwen-proxy sent since the last limit and, once enough full periods are recorded, how much of the limit that is. This is
+  Neura sent since the last limit and, once enough full periods are recorded, how much of the limit that is. This is
   always a range ("Estimate: 41% to 73% of the limit used"), drawn solid up to its lower end and hatched up to its upper one, with
   its confidence and what it rests on; or "at least 36%", with the server's reason, when only the lower end is known. Before that it says
   what is missing. The percentage of the *Agent limit* above it is Qwen's own.
-- **Usage history.** *History* beside *Details* on the Overview (also in the Usage dialog and in the command palette) shows what qwen-proxy
+- **Usage history.** *History* beside *Details* on the Overview (also in the Usage dialog and in the command palette) shows what Neura
   itself sent, per account and model, for the last 1, 7, 30, 90 or 180 days, and every limit it met: how often, when last, and when it was
   over (seen by a message that got through, else as Qwen had said). *How much went out before each limit* unfolds the amounts between
   one limit and the next. On a phone each row becomes a block, so nothing scrolls sideways (`history.js`, class `table-stack`). In a
-  terminal: `qwen-proxy usage history`.
+  terminal: `neura usage history`.
 - **Qwen chats.** *Delete chats unused for 7 days* (the days can be changed; the project chosen above narrows it) says how many there are,
   names the account and lists them, and asks once: you type `DELETE <n>`. It then sends exactly these ids in batches of 200 and shows how
   far it is in the page itself, not in a dialog, so a captcha banner can be used meanwhile. Before each batch it reads the list again: a chat that
   was used or removed since stays out, and none is added; the server looks once more right before it asks Qwen (`older_than`, below). It stops at the first error, captcha, lost answer or after *Stop*, says how
-  many are left, and the button goes on with those (`chats_clean.js`). In a terminal: `qwen-proxy chats prune`.
+  many are left, and the button goes on with those (`chats_clean.js`). In a terminal: `neura chats prune`.
   **With several accounts** the tab shows the chats of all of them, whose each one is, and a choice of one account or all (`chat_owners.js`).
   The button takes one account after the other, with one confirmation that counts the chats of each. An account whose Chrome is not open, or
   whose sign-in is missing or not confirmed, keeps its chats: the page names it, says why and links to *Accounts*; no Chrome is started for a
@@ -69,7 +71,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   can overwrite a title you edited there. Confirm once for all the changes shown. Keep the page open; it reports progress between batches
   of up to 200 per account. *Stop* leaves the current batch to finish. If a rename is unconfirmed, check the title on chat.qwen.ai
   before trying again (`chats_retitle.js`). Without a saved request there is no title to preview.
-  For the default browser or configured API key: `qwen-proxy chats retitle --dry-run` to preview, `qwen-proxy chats retitle` to rename.
+  For the default browser or configured API key: `neura chats retitle --dry-run` to preview, `neura chats retitle` to rename.
   Unlike the dashboard, this command does not check the recorded owner.
 - **Projects.** *Routing* has the two switches that let a request choose its project (`QWEN_PROJECT_HEADER` as *By model id*,
   `QWEN_PROJECT_FROM_PROMPT` as *By the agent's folder*); they apply at once. Each row has *Make default*, and *Folder* to add a folder, which
@@ -77,14 +79,14 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
 - **Logs.** *Copy* and *Download* take the lines on the screen, with the filter and level chosen, as the same text: time, level, logger and
   message as shown. The server masked secrets before it kept a line; names of projects, accounts and folders are in it. Over plain HTTP
   (WireGuard) browsers offer no clipboard API, so *Copy* falls back to the older `execCommand`.
-- **Not responding.** From another device, check WireGuard and whether the computer running qwen-proxy is awake. On that computer choose
-  *Show Window* from the Qwen Proxy icon to read the current reason and *Start* to try again. During an update, leave the app open and wait instead.
+- **Not responding.** From another device, check WireGuard and whether the computer running Neura is awake. On that computer choose
+  *Show Window* from the Neura icon to read the current reason and *Start* to try again. During an update, leave the app open and wait instead.
   *Last app error* in Logs and in that window is a dated summary of the last recorded unexpected error, not necessarily the current problem.
   It is separate from the live log and not part of *Copy* or *Download*. No traceback is sent to the page.
-- **Launch at Login.** Under *Qwen Proxy app* on Overview, use the switch for your next login on the computer running qwen-proxy.
+- **Launch at Login.** Under *Neura app* on Overview, use the switch for your next login on the computer running Neura.
   *Refresh app status* reads it again, for instance after a change from the icon’s menu.
 - **Update.** On Overview under *Update*, or from the update notice on any tab, choose *Check for updates*. The app checks GitHub.
-  Checking never installs anything. If offered, choose *Review update…*, compare the installed and proposed commits from `get2work/qwen-proxy`,
+  Checking never installs anything. If offered, choose *Review update…*, compare the installed and proposed commits from `get2work/neura`,
   then choose *Install update*. Finish running requests, sign-ins, chat cleanup, renaming and live checks first.
   The page only knows about cleanup, renaming and live checks it has seen itself. The offer lasts at most five minutes.
   The app stops the server, replaces the package in its virtual environment and relaunches with saved settings. Leave it open. The page waits
@@ -124,7 +126,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   To use your own server, unfold the settings below the choices and save the full HTTPS topic address.
 - **WireGuard.** Enter this computer's private address and network prefix, for example `10.77.0.5/24`, then *Save* and *Restart now*.
   Every device in that network can do everything on the dashboard, including adding MCP servers that run programs on this computer.
-  This does not set up the tunnel. The card shows the current phone address with *Copy* and whether qwen-proxy is listening there.
+  This does not set up the tunnel. The card shows the current phone address with *Copy* and whether Neura is listening there.
   If not, the Overview also says why. The server checks again by itself.
 - **Local assistance.** On the Overview, *Set up a local model* opens the card in **Settings → Models & answers**. For a server already
   running on this computer, enter the address and model ID and choose *Save and test*. On a Mac with Apple silicon the page can instead
@@ -133,7 +135,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   Reply review is separate: *All web replies* sends an excerpt of every web text answer to the local model and holds the answer back until review.
   Changes apply without restarting. Unfold the rows below for individual settings, including the port and time limit.
 - **Restart.** While saved settings wait for a restart, a bar on every tab names them and has *Restart now*; so does the row of each in Settings. Without any,
-  *Restart now* is on the Overview beside *Health*, and *Restart qwen-proxy* in the command palette (`restart.js`). It works while the Qwen Proxy app runs the server
+  *Restart now* is on the Overview beside *Health*, and *Restart Neura* in the command palette (`restart.js`). It works while the Neura app runs the server
   ([desktop.md](desktop.md#use-the-window-and-menu)); otherwise the server's reason stands there instead. The page asks first only when it costs something: replies that run,
   a sign-in, cleanup, rename or live check under way, another address afterwards, a live check report or what is typed and not saved, also when it could not check that. Then it waits, usually 5 to 15 seconds, and
   loads the same tab again; after two minutes it says where to look. If something was typed since, it offers *Reload* instead. Settings that kept the server from
@@ -184,10 +186,10 @@ Open **Overview → Checks → Live check**. Opening it only reads. *Re-read the
    A question waits up to 15 minutes. **Stop check** asks to stop; messages already on the way can still count. Hiding the panel does not stop it.
 3. Use **chrome** from a different browser: you may be asked to quit your everyday Chrome. **all** checks both logins, including
    simultaneous messages and a follow-up. Look in each account’s Chrome when asked. Only you can tell which login really got a chat.
-4. **restart** starts a conversation. Once it tells you to, quit Qwen Proxy, quit account 2’s Chrome and start Qwen Proxy again.
+4. **restart** starts a conversation. Once it tells you to, quit Neura, quit account 2’s Chrome and start Neura again.
    Within an hour, open **Overview → Checks → Live check** again and choose **after-restart** with the same account 2. It asks again
    before sending the remaining messages. It does not restart or resume by itself.
-5. Close other programs using qwen-proxy before **move**, **code** or **summary**. Settings changes apply to them too.
+5. Close other programs using Neura before **move**, **code** or **summary**. Settings changes apply to them too.
    *Settings* opens separately so you can follow the directions. **code** uses the first group with two Qwen Code accounts.
    **summary** uses about 36,000 tokens. **happened** is for a real limit or captcha, before restarting. Don’t try to cause one.
 6. **Copy report** copies only *Report to share*. Copy before another check or a restart. The directions can contain test words
@@ -208,7 +210,7 @@ the page reads again instead of repeating it. See [the live test guide](LIVE_TES
 
 `/ui#local` manages one chat target. **Connect** uses a server on the proxy computer; **Managed** can install and run one. See [setup, hardware and client examples](PROVIDERS.md#local-inference). This is independent of Qwen's **Providers** cap and **Settings → Models & answers → Local assistance** for web reply repair and review.
 
-**Proxy host** describes the machine running qwen-proxy, not the browser or an external server's actual device use. In **Managed**, select **Preview plan** before saving. **Apply suggestions** edits the draft, not the running model. Review any change in quantization, context or concurrency. A smaller quant can mean a new download and a change in answer quality.
+**Proxy host** describes the machine running Neura, not the browser or an external server's actual device use. In **Managed**, select **Preview plan** before saving. **Apply suggestions** edits the draft, not the running model. Review any change in quantization, context or concurrency. A smaller quant can mean a new download and a change in answer quality.
 
 Expand a **Server plan** row to see the minimum version, repository and six separate checks. **Installed** means a runtime was found, **Installable** that the host can provision it, **Compatible** that the format matches, **Recommended** that the planner chose it, **Running** that a worker is live and **Verified** that the running configuration passed inference. An installed runtime can still require an update. The candidate status is separate from the current server's lifecycle:
 
@@ -495,7 +497,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   the readiness gate's own evaluate), else null: `{"state": visibilityState, "hidden", "focus": document.hasFocus(),
   "input_s": seconds since the page's last trusted input (a person's or the proxy's mouse moves; null = none since
   the page loaded), "tick_s": seconds since the proxy's own last mouse move (null = none yet)}`. Focus emulation
-  makes `focus` true while qwen-proxy is attached. The request's details show it as "Qwen tab at send".
+  makes `focus` true while Neura is attached. The request's details show it as "Qwen tab at send".
 - The captcha banner shows who is handling a pending captcha. After a verification block, the red banner and the
   Status tile (*Web cooldown*) count down `health.captcha.blocked.remaining`, not the pending captcha's timer.
   Only the proxy's web sends are paused locally. Qwen Code has a separate quota.
@@ -511,7 +513,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   requests without a complete answer. `signing_in` names the sign-ins that a restart would end: `Qwen Code` for the default Qwen Code login, else the
   account's label; empty for a viewer that may not use the accounts. `waiting` is every row of `GET /ui/api/settings` with a `pending` that no flag, environment or `.env` file
   overrides. `after` is where the caller finds the dashboard after a restart; `moves`: not here. `put_back` lists what the app undid after
-  a failed start, whoever asked for that start, from `~/.qwen-proxy/put-back.json`; a secret is only `"set"`.
+  a failed start, whoever asked for that start, from `~/.neura/put-back.json`; a secret is only `"set"`.
 - `GET /ui/api/projects` →
   `{"default", "allowed", "map", "from_prompt", "header", "known", "last", "warning", "models": [str], "restart": bool, "entries": [...], "note": str|null}`.
   `entries` cover every configured name (allowed, mapped, default), each
@@ -529,7 +531,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   and no Chrome is started for it. A caller who may not use the added accounts gets the default one only, and 403 for another id.
 - `GET /ui/api/mcp` → `{"path", "servers": [...], "warning"}`; each server
   `{"name","transport","target","command","args","env","headers","url","disabled","timeout","auto_approve","allowed_tools","is_self"}`.
-  `args` and `url` are masked as in `qwen-proxy mcp list`; `env` and `headers` values are always `"***"`.
+  `args` and `url` are masked as in `neura mcp list`; `env` and `headers` values are always `"***"`.
   A mask is `***` or `***` + the last 4 characters (values over 12 characters). Masked: arguments after a
   `--key`/`--token`-like flag, `KEY=value` with a secret-looking key, known key prefixes (`sk-`, `ghp_`, ...), and in
   every URL the userinfo password (or a bare userinfo), every query value, the fragment, path segments of 16+
@@ -559,7 +561,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   [Answer review](../README.md#optional-answer-review) is a separate opt-in: unlike masked punctuation repair,
   `suspicious` and `all` send potentially sensitive assistant text excerpts to the local model. `all` also delays
   streaming by buffering web text answers.
-  Choices and ranges are checked by `settings.check_value`, the same check `qwen-proxy config set` and server start use.
+  Choices and ranges are checked by `settings.check_value`, the same check `neura config set` and server start use.
 - `GET /ui/api/alerts` **(addition)** → `{"on","server","changeable","message","target","targets": [{"value","label","needs","ready","note"}]}`
   (`server/setup_api.py`). `server` is the host alerts go to, null for a caller that is not trusted. `message` says why `changeable` is false. `targets` are
   the choices of `QWEN_PROXY_NTFY_TARGET` with what each needs, and in `note` what is missing now. The topic is never in it.
@@ -602,11 +604,11 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   "periods","limit","used_pct","at_least","confidence","reason"}]}`, web chat models only. `limit` is `{"sends": [low, high]|null, "prompt_tokens": ...}`; it and
   `used_pct` are null, and `confidence` is "none", until the limit was reached often enough to learn it, and again when more was sent than it allowed. `limit` can be there with
   `used_pct` null: while the limit holds, and when something since the last limit is not known. `confidence`: none or low, never more. `used_pct` is a range, never one number; with
-  `at_least` true only its low end says something (the high one is 100). `reason` is one or more whole sentences for the person, with times of the computer qwen-proxy runs on. `period_start` is since when `sends` counts: the end of the last limit, or 24 hours ago when that is later; null while the limit holds.
+  `at_least` true only its low end says something (the high one is 100). `reason` is one or more whole sentences for the person, with times of the computer Neura runs on. `period_start` is since when `sends` counts: the end of the last limit, or 24 hours ago when that is later; null while the limit holds.
 - Callers that `/health` does not tell of the accounts get the default account only from these routes and from `usage/history`, and a fixed sentence in
   `error`. `GET /ui/api/logs` and `/ui/api/logs/stream` are a 403 for them once there is an `accounts.json`, or was one since the server started; a stream that
   is open then ends.
-- `GET /ui/api/usage/history?days=30` (1-180) → what `qwen-proxy usage history --json` prints **(addition)**, read from
+- `GET /ui/api/usage/history?days=30` (1-180) → what `neura usage history --json` prints **(addition)**, read from
   `sends.db`; the *Usage history* dialog shows it. `{"since","days","path","recording","accounts": [{"account","label","models","limits",
   "uploads"}]}`. A model has `route`, `model`, `sends`, `refused`, `unsure`, the token sums (null when Qwen reported none),
   `tokens_unknown`, `tokens_complete`, `chars`, `first` and `last`; a limit has `route`, `kind`, `model`, `times`,
@@ -665,7 +667,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   `QWEN_CODE_MODE: must be one of off, explicit, prefer, fallback` or `QWEN_CODE_RESERVE: must be from 0 to 100%`,
   and nothing is stored.
   Settings that widen access or choose a program, profile, folder or config are refused with 403 `setting_locked` ("… change this with
-  `qwen-proxy config set`"), set or unset: `QWEN_HOST`, `QWEN_PUBLIC_URL`, `QWEN_PROXY_ALLOWED_HOSTS`, `QWEN_PROXY_ALLOWED_ORIGINS`,
+  `neura config set`"), set or unset: `QWEN_HOST`, `QWEN_PUBLIC_URL`, `QWEN_PROXY_ALLOWED_HOSTS`, `QWEN_PROXY_ALLOWED_ORIGINS`,
   `QWEN_PROXY_UI`, `QWEN_CHROME`, `QWEN_BROWSER_PROFILE`, `QWEN_PROXY_MCP_CONFIG`, `QWEN_PROXY_URL`, `QWEN_PROXY_DUMP_SSE`,
   `QWEN_PROXY_ALLOW_API_RESET`, `QWEN_PROXY_UPDATE_REPO` (`dashboard.LOCKED`).
   **(Addition)** Only this computer or a trusted WireGuard peer changes `QWEN_PROXY_WIREGUARD`, `QWEN_PROXY_BROWSER_PATH`, `QWEN_PROXY_NTFY_URL`,
@@ -679,7 +681,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   **(deviation: a restart would not help)**; settings read only at start give `restart: true`.
 - `POST /ui/api/alerts/topic` `{"confirm"?: true}` **(addition)** → the `GET /ui/api/alerts` object with `"subscribe"`: makes a random topic on ntfy.sh and uses it at once.
   `POST /ui/api/alerts/subscribe` `{}` → `{"topic","server","web","app"}`: the topic, its web page and the link that opens ntfy's Android app. These two
-  answers are the only ones that hold it. `POST /ui/api/alerts/test` `{}` → `{"ok","message"}`: one test alert, as `qwen-proxy notify-test` sends it, and what became of it.
+  answers are the only ones that hold it. `POST /ui/api/alerts/test` `{}` → `{"ok","message"}`: one test alert, as `neura notify-test` sends it, and what became of it.
   `POST /ui/api/alerts/off` `{}` → the object. 403 `not_allowed`; 409 `alerts_off` without a topic; 409 `overridden` when a flag, the environment or `.env` sets it.
 - `POST /ui/api/local-model` `{field: value|null, ..., "confirm"?}` **(addition)** → the `GET /ui/api/local-model` object: saves the fields in one write and uses them at once.
   `{"mode": "off"}` also ends an installation. Sending `{"mode": "managed"}` again after a failure asks before retrying. 400 with `error.fields`.
@@ -734,7 +736,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
 - `POST /ui/api/code/login/cancel` → the login object, after a pending login is stopped **(addition)**.
 - `POST /ui/api/code/logout` → the `GET /ui/api/code` object plus `"logged_out"` (false: there was no login) and
   `"error"` **(addition)**. Stops a pending login, forgets the stored login and revokes its refresh token at
-  auth.qwen.ai (`CodeAuth.logout`, as `qwen-proxy code logout`). When the revoke fails the login is still forgotten here
+  auth.qwen.ai (`CodeAuth.logout`, as `neura code logout`). When the revoke fails the login is still forgotten here
   and `error` says so (200).
 - `POST /ui/api/account/recheck` → a bare JSON array of doctor rows **(deviation: not wrapped in an object)**;
   reads Qwen at most once per 30 s.

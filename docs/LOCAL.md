@@ -1,4 +1,4 @@
-# Local models: tuning, measurements and devices
+# Neura local models: tuning, measurements and devices
 
 [Connect or start a model](PROVIDERS.md#local-inference) first. Open **Local models** (`/ui#local`) on the proxy that will run it. Start with 8,192 tokens, one request at a time and a short [chat request](PROVIDERS.md#local-requests). With **Connect**, the proxy enforces request limits but you configure the engine yourself. The startup checks, runtime options and benchmarks below are for **Managed**.
 
@@ -22,10 +22,10 @@ Choose a **Performance profile**, then **Preview plan**. Auto can suggest a smal
 
 **Apply suggestions** changes the draft. Review it, save, then start. Managed saves remember the profile's limits, sampling, GPU layers, tuning and request timers for the selected model and runtime configuration. **Restore saved profile** loads those values into the draft, not the worker. It is different from **Restore last setup**.
 
-In **Advanced tuning**, preview the intended engine and accelerator. Leave runtime options blank for Auto. The plan's `tuning_schema` lists valid choices and ranges. Send only those keys in `settings.tuning`; `{}` clears overrides. There is no free-form command line. Clear incompatible choices before switching engines.
+In **Advanced tuning**, preview the intended engine and accelerator. Leave runtime options blank for Auto. Only llama.cpp supports manual GPU layer placement. The plan's `tuning_schema` lists valid choices and ranges. Send only those keys in `settings.tuning`; `{}` clears overrides. There is no free-form command line. Clear incompatible choices before switching engines.
 
 - **llama.cpp:** key and value cache (`f16`, `q8_0`, `q4_0`), flash attention, GPU KV offload, generation and prompt threads, decimal CPU affinity mask, logical and physical batch, memory mapping and locking, prompt cache and continuous batching. Physical batch cannot exceed logical. Quantized values need flash attention. Lower precision can reduce accuracy. Linux has NUMA options; CUDA graphs can be disabled on CUDA. On supported GPUs choose automatic placement with a free-memory target (MiB, not a hard cap) **or** CPU placement for expert layers on suitable models. Reasoning budget needs a compatible template; `ngram-simple` speculative decoding uses prompt repetitions, not a downloaded draft model.
-- **MLX:** prefix caching or 4/8-bit KV cache, not both. Managed prefix caching does not enable disk persistence.
+- **MLX:** prefix caching or 4/8-bit KV cache, not both. Qwen4 does not support quantized KV cache on MLX; leave `kv_bits` unset. Managed prefix caching does not enable disk persistence.
 - **vLLM:** prefix caching, GPU memory percentage and `auto` or `fp8` KV cache. FP8 requires compatible hardware.
 
 ## Large downloads and long requests
@@ -61,11 +61,11 @@ If restoration fails, check disk, cached files, drivers and free memory. **Resta
 
 ## Private devices
 
-Optional. Without a roster there is no peer discovery. For independent hosts you can simply [connect to each proxy](PROVIDERS.md#local-inference). To manage or use several from one dashboard, run qwen-proxy with the dashboard enabled on each host. Call the proxy your clients use the **hub**. Each **peer** owns its own model, files, hardware, queue and settings. A trusted hub user can exercise the permissions you grant; management includes installing software.
+Optional. Without a roster there is no peer discovery. For independent hosts you can simply [connect to each proxy](PROVIDERS.md#local-inference). To manage or use several from one dashboard, run Neura with the dashboard enabled on each host. Call the proxy your clients use the **hub**. Each **peer** owns its own model, files, hardware, queue and settings. A trusted hub user can exercise the permissions you grant; management includes installing software.
 
 ### Provision a peer
 
-1. Keep the peer's qwen-proxy on loopback. On the same host configure a TLS reverse proxy on a private VPN address, restricted to the hub. Forward **only** exact `POST /ui/local-peer`, with no query, to `http://127.0.0.1:8090/ui/local-peer` (substitute the actual port). Reject other paths and methods. Never publish the dashboard, `/v1`, `/mcp` or model server this way.
+1. Keep the peer's Neura on loopback. On the same host configure a TLS reverse proxy on a private VPN address, restricted to the hub. Forward **only** exact `POST /ui/local-peer`, with no query, to `http://127.0.0.1:8090/ui/local-peer` (substitute the actual port). Reject other paths and methods. Never publish the dashboard, `/v1`, `/mcp` or model server this way.
 2. Rewrite `Host` to the loopback listener including its port. Pass the hub's single `X-QP-Local-Peer` unchanged; don't inject a credential for arbitrary callers. Strip `Forwarded`, `X-Forwarded-*`, cookies, `Authorization` and extra headers. Besides Host and the peer header, the handler accepts only `Accept`, `Accept-Encoding`, `Content-Type`, `Content-Length`, `Connection`, `User-Agent` and `Transfer-Encoding`. Preserve the peer's `X-QP-Local-Allow` response header, uncompressed JSON and streaming responses; disable buffering and logging of secrets and bodies. Don't redirect.
 3. Generate a **different random token for each destination** with a secure generator (e.g. `secrets.token_hex(32)`, 64 lowercase hex digits). Supply the same secret privately as `QWEN_PROXY_LOCAL_PEER_TOKEN` on that peer and `QWEN_PROXY_LOCAL_DEVICE_STUDIO` on the hub for this example. Never reuse a hub's own inbound token. Don't put values in the roster, dashboard, client requests or source control.
 4. A valid token alone allows status. Set `QWEN_PROXY_LOCAL_PEER_ALLOW` on the peer to the minimum required comma-separated scopes, without spaces. `inference` permits explicit chat; `inference,automatic` also permits automatic placement. Add `management` only for trusted remote administration. Restart processes to pick up environment changes.
@@ -92,22 +92,30 @@ Use up to 32 unique IDs, endpoints and tokens. IDs use lowercase letters and dig
 
 In **Local models → Devices**, **Refresh devices** contacts configured peers for status, including hardware and workload. Online is not the same as verified inference. **Setup and server actions** selects the management target for this tab. Save other work before switching: the dashboard reloads. Check the target before confirming any action. Remote setup supports Managed or Off, not Connect. It does not change ordinary Chat or the default destination of API requests.
 
-**Device chat** sends one reviewed prompt without history or a Qwen key. Select a ready managed device and model, or choose automatically and check each device you authorize for that prompt. For API clients send the following to the **hub**, substituting the exact managed model ID from the destination:
+**Device chat** sends one reviewed prompt without history or a Qwen key. Select a ready managed device and model, or choose automatically and check each device you authorize for that prompt. The dashboard includes bindings for remote devices automatically.
+
+**API clients** can omit `X-Local-Bindings` to trust the administrator's current roster, even if an ID has been reassigned. To pin the selection you reviewed, call `GET /ui/api/local/devices` on the trusted hub dashboard and match each remote `id` in `devices` to its `binding`. This public value covers the ID, name, endpoint, certificate pin and hub grants. It is not the peer token or the certificate fingerprint.
+
+Send one `X-Local-Bindings` header with comma-separated `id:binding` pairs, exactly one for every selected remote ID and none for `here`. Omit the header for `here` alone. If any binding is stale, the hub rejects the request (`409 local_stale`). Refresh the list and reconfirm the destinations before retrying; don't silently drop or replace bindings.
+
+Send this request to the **hub**, substituting the destination's exact managed model ID and replacing `<studio-binding>` with the returned 64 lowercase hex digits:
 
 ```http
 POST /v1/chat/completions HTTP/1.1
 Host: 127.0.0.1:8090
 Content-Type: application/json
 X-Local-Device: studio
+X-Local-Bindings: studio:<studio-binding>
 
 {"model":"local/qwen4-35b-a3b","messages":[{"role":"user","content":"Name a garden."}],"max_tokens":64}
 ```
 
-For automatic placement, first enable `allow_automatic` and the `automatic` scope alongside inference. Run matching benchmarks on the intended devices. Replace `X-Local-Device` with **both** headers below. This authorizes either the hub (`here`) or `studio` for this request only:
+For automatic placement, first enable `allow_automatic` and the `automatic` scope alongside inference. Run matching benchmarks on the intended devices. Replace the device selection headers with these: This authorizes either the hub (`here`) or `studio` for this request only:
 
 ```http
 X-Local-Route: latency
 X-Local-Allow: here,studio
+X-Local-Bindings: studio:<studio-binding>
 ```
 
 `auto` estimates completion time from latency, first token and generation speed. Other goals are `latency` (first response), `generation`, `throughput`, `context` (verified retrieval covering the estimated prompt), `power` and `quality` (nominal GGUF weight precision, **not** accuracy). Automatic selection checks compatibility, current trial evidence, host pressure, capacity and load. Use matching model builds; only the precision goal can compare different GGUF quants. Explicit selection needs no benchmark. Neither mode splits a prompt across devices.

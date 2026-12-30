@@ -1,6 +1,8 @@
 # Several Qwen accounts
 
-qwen-proxy can use more than one Qwen account. Then you can:
+Paths under `~/.neura` assume a new installation. See [Migration](MIGRATION.md) for existing data and custom paths.
+
+Neura can use more than one Qwen account. Then you can:
 
 - send one project's work to one account and another project's work to another;
 - choose the account for a single request;
@@ -9,24 +11,24 @@ qwen-proxy can use more than one Qwen account. Then you can:
 
 Without added accounts nothing changes.
 
-> **Using several accounts to get past limits may break Qwen's terms. Qwen could restrict or close any of them, the one you already use included.** qwen-proxy cannot tell you whether it is allowed for you. Nothing here hides that the accounts are used from the same computer. Try it first with an account you can afford to lose.
+> **Using several accounts to get past limits may break Qwen's terms. Qwen could restrict or close any of them, the one you already use included.** Neura cannot tell you whether it is allowed for you. Nothing here hides that the accounts are used from the same computer. Try it first with an account you can afford to lose.
 
-> **Not seen for real yet: a move at a limit, a move at a captcha, and Qwen Code with two logins.** On 24 December 2026 two real accounts were tried on a Mac. Both answered, also at the same time, and nothing was shared. A conversation moved from one account to the other with its file, picture, project instruction and history; its reason was `return` (going back to the first account), not a limit. The second account's closed Chrome was opened and was still signed in. Everything else is only tested against simulated accounts. Nobody has checked that two real accounts have separate limits, that a captcha or block on one leaves the other alone, or how Qwen reacts to the moves. [Live test with two real accounts](LIVE_TEST.md) leads you through trying it, step by step.
+> **Not seen for real yet: a move at a limit, a move at a captcha, and Qwen Code with two logins.** Before the Neura migration, on 24 December 2026 two real accounts were tried on a Mac. Both answered, also at the same time, and nothing was shared. A conversation moved from one account to the other with its file, picture, project instruction and history; its reason was `return` (going back to the first account), not a limit. The second account's closed Chrome was opened and was still signed in. Everything else is only tested against simulated accounts. Nobody has checked that two real accounts have separate limits, that a captcha or block on one leaves the other alone, or how Qwen reacts to the moves. [Live test with two real accounts](LIVE_TEST.md) leads you through trying it, step by step.
 
-Words used here: the **default account** is the login qwen-proxy always had: the [Chrome it opens at its first start](../README.md#chrome-login-default) (or an API key) and, if you use it, one Qwen Code login. A **browser account** is a chat.qwen.ai login with its own Chrome. A **Qwen Code account** is a Qwen Code login. A **group** is a list of accounts that may stand in for each other.
+Words used here: the **default account** is the original login: the [Chrome it opens at its first start](../README.md#chrome-login-default) (or an API key) and, if you use it, one Qwen Code login. A **browser account** is a chat.qwen.ai login with its own Chrome. A **Qwen Code account** is a Qwen Code login. A **group** is a list of accounts that may stand in for each other.
 
 ## Set-up
 
-You need qwen-proxy ([how to install it](#installing-and-the-same-in-a-terminal)), Chrome (or Chromium, Edge, Brave) and one Qwen login per account.
+You need Neura ([how to install it](#installing-and-the-same-in-a-terminal)), Chrome (or Chromium, Edge, Brave) and one Qwen login per account.
 
 ### On the dashboard
 
 1. Open the dashboard (*Open dashboard* in the menu bar app, or <http://127.0.0.1:8090/ui>) and its **Accounts** page. If the default account is not signed in, click **Sign in** there first: its Chrome opens.
-2. Click **Add account** and give it a name, for example `spare`. A new Chrome window opens, always on the computer that qwen-proxy runs on, also when you use the page from your phone.
+2. Click **Add account** and give it a name, for example `spare`. A new Chrome window opens, always on the computer that Neura runs on, also when you use the page from your phone.
 3. Sign in there with the **other** Qwen login. The page says when Qwen confirmed it. Leave that window open, like the first one.
 4. Let the account take over when the other one meets a limit. That puts both into one [group](#groups), the default account first, for every project that is in no group. If you do not want turns to move, [switch it off](#moving-at-a-limit) or make groups without it.
 
-That is all: the next request can use it. Nothing is lost when you close the page while it waits. It waits for 10 minutes; after that, or after **Cancel**, the account stays added and is not used until somebody signs in: click **Sign in** on it. When you quit qwen-proxy it closes the Chromes that it opened. The sign-ins stay in them, and it opens a Chrome again when a request needs it.
+That is all: the next request can use it. Nothing is lost when you close the page while it waits. It waits for 10 minutes; after that, or after **Cancel**, the account stays added and is not used until somebody signs in: click **Sign in** on it. When you quit Neura it closes the Chromes that it opened. The sign-ins stay in them, and it opens a Chrome again when a request needs it.
 
 If the page says that it is the same login as another account, you signed in with the wrong one: sign out in that window, sign in with the other login, and click **Sign in** again.
 
@@ -34,46 +36,46 @@ If the page says that it is the same login as another account, you signed in wit
 
 #### Mac
 
-1. Install qwen-proxy, in a virtual environment you keep:
+1. Install Neura, in a virtual environment you keep:
 
    ```sh
-   python3 -m venv ~/qwen-proxy-venv
-   source ~/qwen-proxy-venv/bin/activate
-   pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/qwen-proxy.git"
+   python3 -m venv ~/neura-venv
+   source ~/neura-venv/bin/activate
+   pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
    ```
 
 2. Sign in the default account, then leave that Chrome window open:
 
    ```sh
-   qwen-proxy warmup
+   neura warmup
    ```
 
 3. Add a second account. A new Chrome window opens. Sign in there with the **other** Qwen login, and leave that window open too:
 
    ```sh
-   qwen-proxy accounts add browser spare
-   qwen-proxy accounts list
+   neura accounts add browser spare
+   neura accounts list
    ```
 
 4. Put both in a group. The first one is used first. `rest` makes the group take every project that is in no group, and requests without a project:
 
    ```sh
-   qwen-proxy accounts group add main
-   qwen-proxy accounts group use main default spare
-   qwen-proxy accounts group rest main
+   neura accounts group add main
+   neura accounts group use main default spare
+   neura accounts group rest main
    ```
 
 5. Start the server (restart it if it runs):
 
    ```sh
-   qwen-proxy
+   neura
    ```
 
    When one account is at a limit, the other one now takes the turn. If you do not want that, [switch it off](#moving-at-a-limit).
 
 If you use the menu bar app, install it from the same environment ([how](../README.md#menu-bar-and-notification-area)) and restart it after a `config set`.
 
-In a new Terminal window, type the `source` line again first, or `qwen-proxy` is not found. To update later, see [Updates](../README.md#updates).
+In a new Terminal window, type the `source` line again first, or `neura` is not found. To update later, see [Updates](../README.md#updates).
 
 #### Windows
 
@@ -82,22 +84,22 @@ The same steps, in PowerShell:
 1. Install:
 
    ```powershell
-   py -m venv $HOME\qwen-proxy-venv
-   & $HOME\qwen-proxy-venv\Scripts\Activate.ps1
-   pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/qwen-proxy.git"
+   py -m venv $HOME\neura-venv
+   & $HOME\neura-venv\Scripts\Activate.ps1
+   pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
    ```
 
-2. `qwen-proxy warmup`, sign in, leave the window open.
-3. `qwen-proxy accounts add browser spare`, sign in with the other login, leave the window open, then `qwen-proxy accounts list`.
+2. `neura warmup`, sign in, leave the window open.
+3. `neura accounts add browser spare`, sign in with the other login, leave the window open, then `neura accounts list`.
 4. Make the group:
 
    ```powershell
-   qwen-proxy accounts group add main
-   qwen-proxy accounts group use main default spare
-   qwen-proxy accounts group rest main
+   neura accounts group add main
+   neura accounts group use main default spare
+   neura accounts group rest main
    ```
 
-5. Start `qwen-proxy` (restart it if it runs). When one account is at a limit, the other one now takes the turn. If you do not want that, [switch it off](#moving-at-a-limit).
+5. Start `neura` (restart it if it runs). When one account is at a limit, the other one now takes the turn. If you do not want that, [switch it off](#moving-at-a-limit).
 
 In a new PowerShell window, type the `Activate.ps1` line again first.
 
@@ -108,11 +110,11 @@ Only if you use the [Qwen Code route](../README.md#qwen-code-route). On the page
 In a terminal:
 
 ```sh
-qwen-proxy accounts add code spare-code --link spare
-qwen-proxy accounts login spare-code      # Qwen Code's device login, approved in the Chrome of "spare"
+neura accounts add code spare-code --link spare
+neura accounts login spare-code      # Qwen Code's device login, approved in the Chrome of "spare"
 ```
 
-The linked browser account (`--link`) has the same Qwen login. Its weekly limit and projects are then used for both. The Qwen Code account belongs into the same group; in a terminal: `qwen-proxy accounts group use main default spare spare-code`.
+The linked browser account (`--link`) has the same Qwen login. Its weekly limit and projects are then used for both. The Qwen Code account belongs into the same group; in a terminal: `neura accounts group use main default spare spare-code`.
 
 ### What the page does, and the commands
 
@@ -129,7 +131,7 @@ The linked browser account (`--link`) has the same Qwen login. Its weekly limit 
 
 `ID` is the id or the label. Both ways follow the same rules, and a running server uses every change at the next request.
 
-Only the commands have `--profile`, `--port` and `--credentials`. Without a wish of your own you never need them: a new folder and a free port are always right, Chrome does not let another program drive the profile you use every day, and a folder of your own is never deleted by qwen-proxy.
+Only the commands have `--profile`, `--port` and `--credentials`. Without a wish of your own you never need them: a new folder and a free port are always right, Chrome does not let another program drive the profile you use every day, and a folder of your own is never deleted by Neura.
 
 While somebody signs in in an account's Chrome, requests for that account get a 401 that says so, and nothing is sent. The default account goes on, as it always does.
 
@@ -144,12 +146,12 @@ On the Accounts page, **New group** and **Edit** set the accounts, their order a
 In a terminal:
 
 ```sh
-qwen-proxy accounts group add office
-qwen-proxy accounts group use office work home work-code   # the first one is used first
-qwen-proxy accounts group projects office app site
-qwen-proxy accounts group add private
-qwen-proxy accounts group use private default
-qwen-proxy accounts group rest private                     # everything else
+neura accounts group add office
+neura accounts group use office work home work-code   # the first one is used first
+neura accounts group projects office app site
+neura accounts group add private
+neura accounts group use private default
+neura accounts group rest private                     # everything else
 ```
 
 | Command | What it does |
@@ -167,7 +169,7 @@ Rules:
 - A browser account and its linked Qwen Code account are in the same group. So are the two default logins.
 - A running server uses a change at the next request.
 
-The Chrome of an account you switch off stays open until qwen-proxy stops.
+The Chrome of an account you switch off stays open until Neura stops.
 
 **Which account answers.** The request's project is found as [always](../README.md#qwen-projects) (`X-Qwen-Project`, `model@project`, the prompt, `QWEN_PROJECT`). The first enabled account of its group answers, on every endpoint: web requests by the first browser account, `code/<model>` and Qwen Code turns by the first Qwen Code account.
 
@@ -200,7 +202,7 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
 
 **On by default** for a group with a second enabled account. The next account takes the turn with the same model and the whole history your client sent. Without such a group nothing changes.
 
-**To switch it off:** *Move at a limit* in the dashboard's Settings, or `qwen-proxy config set QWEN_PROXY_ROTATE 0`, then a restart. `qwen-proxy config unset QWEN_PROXY_ROTATE` brings the default back.
+**To switch it off:** *Move at a limit* in the dashboard's Settings, or `neura config set QWEN_PROXY_ROTATE 0`, then a restart. `neura config unset QWEN_PROXY_ROTATE` brings the default back.
 
 | Event | What the proxy does, with moving on | Setting | Default |
 |---|---|---|---|
@@ -217,7 +219,7 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
 | Plain rate limit, stall, other Qwen error | No move. Retries and backup models work as without a group | | |
 
 - **The next account's Chrome is started when it does not run**, once for all turns that need it, and never for a turn that could not go there anyway (limited, disabled, too long, a project it cannot carry) or for an account that is known to be signed out. A turn waits for it 60 seconds at most. A slower start goes on, and a later turn uses it. A start that failed is tried again after a minute.
-- **Nobody is signed in there:** the turn does not go there, not even as a guest. **Sign in** on the Accounts page (or `qwen-proxy accounts login ID`) opens its Chrome: sign in and leave it open. With `QWEN_PROXY_AUTO_LOGIN=google` the proxy tries that first.
+- **Nobody is signed in there:** the turn does not go there, not even as a guest. **Sign in** on the Accounts page (or `neura accounts login ID`) opens its Chrome: sign in and leave it open. With `QWEN_PROXY_AUTO_LOGIN=google` the proxy tries that first.
 - **Many turns at once:** one of them goes to the next account first. The others wait for its first word (60 seconds at most), so an account that is limited too costs one message, not ten.
 - **All waits of a request share one limit:** 240 seconds for an answer in one piece, 420 for a stream, of which at most 180 for you at a captcha; 60 are always kept for the move that may follow. The time Qwen takes to answer is not counted. When it is over, only an account that needs no waiting can still take the request; else it ends with the limit it met, and the message says for each account what kept it.
 - **Only before anything of the reply reached your client**, reasoning and tool calls included. A limit in the middle of a reply is an error as before, and the next turn moves. A stream that so far sent only `: keep-alive` can still move, so its first chunk (the role) comes together with the reply.
@@ -306,7 +308,7 @@ Not kept: the old Qwen chat itself (it stays in the old account), that account's
 - **`/health`**: `accounts`, and `rotation` when moving is on and a group has a second enabled account. `rotation` also says what goes on now: Chromes being started, captchas that wait, the 10 minutes after two of them. Only for this computer and trusted WireGuard peers. For anybody else the dashboard leaves the added accounts out everywhere, shows of an error only its code, and does not show the log once accounts were added: a line can name one.
 - **The reply**: the `X-Qwen-Account` header and the `qwen_account` field name the account by id when a group was used. In a stream the header names the account at the start, the last chunk the one that answered. A reply of Qwen Code has the header only.
 - **Log**: one line at the start that names the groups in which turns move, and one line per move.
-- **Terminal**: `qwen-proxy accounts list`; `qwen-proxy usage history`, where the send that moved is a `move` and one that asked for a summary a `summary`.
+- **Terminal**: `neura accounts list`; `neura usage history`, where the send that moved is a `move` and one that asked for a summary a `summary`.
 
 A move is listed when the turn goes out to the other account. One that was only looked at is none; one whose Qwen Code login the gateway then refuses is. Emails and tokens are never shown.
 
@@ -314,22 +316,22 @@ A move is listed when the turn goes out to the other account. One that was only 
 
 | What you see | Fix |
 |---|---|
-| Nothing moves | Check: `QWEN_PROXY_ROTATE` is not `0` (`qwen-proxy config list`). If you did not set that yourself, the first version of the [live test](LIVE_TEST.md) left it so: `qwen-proxy config unset QWEN_PROXY_ROTATE`, then restart. The group has a second enabled account; the request's project is in that group (or the group is `rest`); the request is not in [What never moves](#what-never-moves); the other account is signed in; its project has the same files |
-| 401 `account_not_signed_in` | Nobody is signed in there, or Qwen says that the sign-in is no longer valid. **Sign in** on the Accounts page, or `qwen-proxy accounts login ID`; leave the window open. It also says so while somebody is signing in there |
-| 503 `account_login_unchecked` | Qwen could not be asked whose login it is, or gave no usable answer; the message has the HTTP status. Your sign-in may be fine: try again. If the log says the same of the default account, the check itself fails: update qwen-proxy |
+| Nothing moves | Check: `QWEN_PROXY_ROTATE` is not `0` (`neura config list`). If you did not set that yourself, the first version of the [live test](LIVE_TEST.md) left it so: `neura config unset QWEN_PROXY_ROTATE`, then restart. The group has a second enabled account; the request's project is in that group (or the group is `rest`); the request is not in [What never moves](#what-never-moves); the other account is signed in; its project has the same files |
+| 401 `account_not_signed_in` | Nobody is signed in there, or Qwen says that the sign-in is no longer valid. **Sign in** on the Accounts page, or `neura accounts login ID`; leave the window open. It also says so while somebody is signing in there |
+| 503 `account_login_unchecked` | Qwen could not be asked whose login it is, or gave no usable answer; the message has the HTTP status. Your sign-in may be fine: try again. If the log says the same of the default account, the check itself fails: update Neura |
 | 409 `account_wrong_login` | The Chrome or Code login is another Qwen login than the account's. Sign in with the right one, or remove the account and add it again |
 | A `--link`ed pair is refused | The two logins differ. The one seen second is refused: remove the wrong one and add it again |
-| 403 `account_disabled` | Switch it on on the Accounts page, or `qwen-proxy accounts enable ID` |
+| 403 `account_disabled` | Switch it on on the Accounts page, or `neura accounts enable ID` |
 | 400 `unknown_account`, `unknown_group` | Look at the names on the Accounts page, or `accounts list` and `accounts group list` |
 | 400 `account_error` | The message says what does not fit, for example a conversation that is too long for every account |
 | 409 `account_conflict` | The request mixes things of two accounts or groups (a chat, project, API key). Drop one |
 | 403 `account_forbidden` | Only this computer and trusted WireGuard peers may choose an account or group |
 | 503 `accounts_unreadable` | See [If `accounts.json` is damaged](#if-accountsjson-is-damaged) |
-| Qwen Code account is "unverified" | **Sign in** on it, or `qwen-proxy accounts login ID`. Until Qwen says whose login it is, `code/<model>` works, but the linked account's weekly limit and project instructions are not used, and turns that can move pass the account over |
+| Qwen Code account is "unverified" | **Sign in** on it, or `neura accounts login ID`. Until Qwen says whose login it is, `code/<model>` works, but the linked account's weekly limit and project instructions are not used, and turns that can move pass the account over |
 | "project ... lacks its files on account ..." in the log | Add the same files to that project on the other account |
 | A disabled account's Chrome is still open, or that of one removed with the command | It gets no more requests. Quit that Chrome yourself. **Remove** on the page closes it |
 | "Another program uses port ..." when you sign in | Something else on that computer took the account's port. Close it, or remove the account and add it again: it gets a free port |
-| "Chrome closed again at once" when you sign in | Another Chrome has the account's profile open, without the door that qwen-proxy uses. Quit it and click **Sign in** again |
+| "Chrome closed again at once" when you sign in | Another Chrome has the account's profile open, without the door that Neura uses. Quit it and click **Sign in** again |
 | Chrome opened behind other windows | Click **Sign in** again: it only brings the window to the front |
 
 ## Undoing it
@@ -342,18 +344,18 @@ On the dashboard:
 
 In a terminal:
 
-1. `qwen-proxy config set QWEN_PROXY_ROTATE 0`, then restart.
-2. `qwen-proxy accounts group remove NAME` for each group.
+1. `neura config set QWEN_PROXY_ROTATE 0`, then restart.
+2. `neura accounts group remove NAME` for each group.
 3. Close the account's Chrome, then:
 
    ```sh
-   qwen-proxy accounts remove spare --delete-profile --forget-chats
-   qwen-proxy accounts remove spare-code --delete-credentials
+   neura accounts remove spare --delete-profile --forget-chats
+   neura accounts remove spare-code --delete-credentials
    ```
 
-   `remove` forgets the account, takes it out of its group and says what it leaves. `--delete-profile`, `--delete-credentials` (also revokes the login) and `--forget-chats` delete more. Only the folder or file that qwen-proxy made for this account is ever deleted. With a path of your own nothing is removed, and you are told why.
+   `remove` forgets the account, takes it out of its group and says what it leaves. `--delete-profile`, `--delete-credentials` (also revokes the login) and `--forget-chats` delete more. Only the folder or file that Neura made for this account is ever deleted. With a path of your own nothing is removed, and you are told why.
 
-Removing does not delete anything at Qwen. Chats, and projects that a move created, stay in that account. To delete its chats there, do it before you remove it (dashboard, **Qwen chats**, choose the account); after that only on chat.qwen.ai. The same applies if qwen-proxy didn't confirm the original login when it created a chat. **Forget** removes the record here, not the chat at Qwen. The record of sends (`sends.db`) keeps its rows for that account.
+Removing does not delete anything at Qwen. Chats, and projects that a move created, stay in that account. To delete its chats there, do it before you remove it (dashboard, **Qwen chats**, choose the account); after that only on chat.qwen.ai. The same applies if Neura didn't confirm the original login when it created a chat. **Forget** removes the record here, not the chat at Qwen. The record of sends (`sends.db`) keeps its rows for that account.
 
 ## Technical details
 
@@ -365,14 +367,14 @@ Each account has its own Chrome (started at its sign-in or first request; when t
 
 ### On a Mac
 
-- macOS may ask whether qwen-proxy or your terminal may control **System Events**. Allow or refuse it: it is only the second way to bring an account's Chrome to the front, for when macOS ignored the first. You can change it in **System Settings > Privacy & Security > Automation**.
+- macOS may ask whether Neura or your terminal may control **System Events**. Allow or refuse it: it is only the second way to bring an account's Chrome to the front, for when macOS ignored the first. You can change it in **System Settings > Privacy & Security > Automation**.
 - **Qwen Code login:** the approval page opens only in the Chrome of the linked browser account, or for the default login in the default one. If that Chrome is not running, or the account has no link, nothing opens: macOS would hand the link to any running Chrome, and the login signed in there would approve it. Open the printed link where you are signed in as that account, or in a private window.
-- macOS can slow down a Chrome whose window is covered (App Nap), and qwen-proxy does not switch that off. If replies stall, keep that window partly visible.
+- macOS can slow down a Chrome whose window is covered (App Nap), and Neura does not switch that off. If replies stall, keep that window partly visible.
 - Bringing the right Chrome to the front has so far been tested only against stand-ins for macOS.
 
 ### Not per account yet
 
-- The dashboard's Accounts page, the estimate in its Usage dialog, the captcha banner, the verification page, the request details and the Qwen chats tab cover every account. The rest of the dashboard, `qwen-proxy usage` (except `usage history`), `doctor` and the command `qwen-proxy chats` work on the default account only.
+- The dashboard's Accounts page, the estimate in its Usage dialog, the captcha banner, the verification page, the request details and the Qwen chats tab cover every account. The rest of the dashboard, `neura usage` (except `usage history`), `doctor` and the command `neura chats` work on the default account only.
 - `QWEN_PROXY_AUTO_LOGIN=password` is for the default account. `google` works for all.
 - `QWEN_PROJECT_ID` names a project of one login. In a group whose first account is another login it is a 400.
 - With `QWEN_PROXY_ROTATE=0`, or with one browser account in the group, `QWEN_CODE_MODE=fallback` looks at the captcha of the browser account linked to the Qwen Code account, not at the group's first browser account.
@@ -387,11 +389,11 @@ Each account has its own Chrome (started at its sign-in or first request; when t
 - Two changes at once, by commands or the page, wait for each other, up to 10 seconds.
 - A Qwen Code login is checked at the login, and again at the server's first use.
 - `QWEN_BROWSER_HEADLESS=1`: a sign-in needs a window, so the Chrome is opened with one, or closed and opened again when it runs without. It keeps the window until the next restart.
-- An older qwen-proxy refuses an `accounts.json` with groups and turns the added accounts off.
+- An older Neura refuses an `accounts.json` with groups and turns the added accounts off.
 
 ### Where things are
 
-Everything is in the config folder (`~/.qwen-proxy`, or the folder of `QWEN_PROXY_CONFIG`):
+Everything is in the config folder (`~/.neura`, or the folder of `QWEN_PROXY_CONFIG`):
 
 | Path | Content |
 |---|---|
@@ -400,7 +402,7 @@ Everything is in the config folder (`~/.qwen-proxy`, or the folder of `QWEN_PROX
 | `accounts/<id>/credentials.json` | A Qwen Code login |
 | `accounts/<id>/login.json` | A fingerprint of which login the account is |
 | `chats.json` | The chats of all accounts, each with its account's id |
-| `sends.db` | [What was sent and which limits were met](../README.md#what-qwen-proxy-sent), each row with its account's id |
+| `sends.db` | [What was sent and which limits were met](../README.md#what-neura-sent), each row with its account's id |
 
 Each path must be the account's own: one that is, holds or lies in another account's folder is refused, and so is anything else in `accounts/` (a removed account's folder too: move it out to use it again).
 
@@ -411,4 +413,4 @@ The added accounts are refused with the reason. The default account goes on only
 - Fix the file, or delete it to go on without added accounts. No file means no accounts.
 - While a command is just replacing the file, Windows can refuse to open it for a moment: a request then waits up to 0.7 s before it gets the 503.
 - While the server runs it remembers that the file had groups: if it disappears, requests get the 503 until it is back or you restart. After a restart a missing file counts as no accounts.
-- Other fields qwen-proxy does not know are kept as they are.
+- Other fields Neura does not know are kept as they are.

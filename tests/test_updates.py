@@ -20,8 +20,9 @@ from test_dashboard_api import fresh_state, serve, token_of  # noqa: F401  (auto
 
 MINE = "a" * 40
 LATEST = "b" * 40
-COMMITS = "https://api.github.com/repos/get2work/qwen-proxy/commits/main"
-COMPARE = f"https://api.github.com/repos/get2work/qwen-proxy/compare/{MINE}...{LATEST}"
+ORIGIN = "https://github.com/get2work/neura.git"
+COMMITS = "https://api.github.com/repos/get2work/neura/commits/main"
+COMPARE = f"https://api.github.com/repos/get2work/neura/compare/{MINE}...{LATEST}"
 
 
 class GitHub:
@@ -41,8 +42,8 @@ class GitHub:
         return answer
 
 
-def state(github: GitHub, *, commit: str | None = MINE, clock=None) -> UpdateState:
-    found = Installed("0.1.0", commit, "git" if commit else "unknown")
+def state(github: GitHub, *, commit: str | None = MINE, clock=None, origin: str = ORIGIN) -> UpdateState:
+    found = Installed("0.1.0", commit, "git", origin) if commit else Installed("0.1.0", None, "unknown")
     kwargs = {"clock": clock} if clock else {}
     return UpdateState(fetch=github, find=lambda: found, **kwargs)
 
@@ -72,10 +73,10 @@ def make_git(folder, sha: str, *, packed: bool = False):
 
 
 def test_a_git_install_reports_pips_commit(tmp_path):
-    dist = Dist({"url": "https://github.com/get2work/qwen-proxy.git",
+    dist = Dist({"url": "https://github.com/get2work/neura.git",
                  "vcs_info": {"vcs": "git", "commit_id": MINE, "requested_revision": "main"}})
     found = installed(package_dir=tmp_path, dist=dist)
-    assert found == Installed("0.1.0", MINE, "git", "https://github.com/get2work/qwen-proxy.git")
+    assert found == Installed("0.1.0", MINE, "git", "https://github.com/get2work/neura.git")
     assert found.as_dict()["short"] == "aaaaaaa"
 
 
@@ -110,9 +111,9 @@ def test_unknown_and_plain_package_installs(tmp_path, monkeypatch):
 
 
 def test_parse_repo():
-    for value in ("https://github.com/get2work/qwen-proxy", "https://github.com/get2work/qwen-proxy.git/",
-                  "get2work/qwen-proxy", " http://GitHub.com/get2work/qwen-proxy "):
-        assert parse_repo(value) == "get2work/qwen-proxy"
+    for value in ("https://github.com/get2work/neura", "https://github.com/get2work/neura.git/",
+                  "get2work/neura", " http://GitHub.com/get2work/neura "):
+        assert parse_repo(value) == "get2work/neura"
     for bad in ("https://gitlab.com/a/b", "a", "a/b/c", "https://github.com/a/b?x=1", "../b", "https://u@github.com/a/b"):
         with pytest.raises(ValueError):
             parse_repo(bad)
@@ -131,7 +132,7 @@ async def test_behind_reports_the_count_and_the_latest_commit():
     assert status["latest"] == {"sha": LATEST, "short": "bbbbbbb", "date": "2026-12-17T12:00:00Z", "message": "Add usage"}
     assert status["installed"]["short"] == "aaaaaaa" and status["checked_at"]
     assert status["command"] == ('python -m pip install --force-reinstall --no-deps '
-                                 '"qwen-proxy[mcp] @ git+https://github.com/get2work/qwen-proxy.git"')
+                                 '"qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"')
     assert "3 commits behind" in checker.summary()
 
 
@@ -250,14 +251,21 @@ async def test_a_running_server_keeps_the_version_it_started_with():
 
 async def test_the_repo_setting_is_used(monkeypatch):
     github = GitHub({"https://api.github.com/repos/me/fork/commits/main": (200, {"sha": MINE})})
-    status = await state(github).check(Settings(update_repo="https://github.com/me/fork"))
+    checker = state(github, origin="https://github.com/me/fork.git")
+    status = await checker.check(Settings(update_repo="https://github.com/me/fork"))
     assert status["behind"] == 0 and status["command"].endswith('git+https://github.com/me/fork.git"')
+
+
+def test_invalid_repo_falls_back_to_official_display_only():
+    status = state(GitHub()).status(Settings(update_repo="https://gitlab.com/example/fork"))
+    assert status["repo"] == "https://github.com/get2work/neura"
+    assert status["command"].endswith('git+https://github.com/get2work/neura.git"')
 
 
 def test_the_settings():
     settings = load_settings({"QWEN_PROXY_UPDATE_CHECK": "off"})
     assert settings.update_check is False and Settings().update_check is True
-    assert Settings().update_repo == "https://github.com/get2work/qwen-proxy"
+    assert Settings().update_repo == "https://github.com/get2work/neura"
     with pytest.raises(Exception, match="QWEN_PROXY_UPDATE_REPO"):
         from qwen_proxy.settings import SPECS_BY_KEY, check_value
 
@@ -272,8 +280,84 @@ def test_the_settings():
 def github(monkeypatch):
     fake = GitHub()
     monkeypatch.setattr(updates.UPDATES, "_fetch", fake)
-    monkeypatch.setattr(updates.UPDATES, "_find", lambda: Installed("0.1.0", MINE, "git"))
+    monkeypatch.setattr(updates.UPDATES, "_find", lambda: Installed("0.1.0", MINE, "git", ORIGIN))
     return fake
+
+
+@pytest.fixture
+def legacy(github, monkeypatch):
+    dist = Dist({"url": "https://github.com/get2work/qwen-proxy.git", "vcs_info": {"vcs": "git", "commit_id": MINE}})
+    monkeypatch.setattr(updates.UPDATES, "_find", lambda: installed(dist=dist))
+    return github
+
+
+def test_legacy_dashboard_checks_without_recommending_replacement(legacy):
+    with serve(Settings()) as http:
+        initial = http.get("/ui/api/update").json()
+        checked = http.post("/ui/api/update/check", headers=token_of(http), json={}).json()
+        health = http.get("/health").json()["update"]
+    assert legacy.asked == [COMMITS, COMPARE]
+    assert checked["behind"] == 3 and checked["error"] is None
+    assert initial["command"] == checked["command"] == health["command"]
+    assert checked["command"].startswith("# ") and "separate virtual environment" in checked["command"]
+    assert "pip install" not in checked["command"]
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_legacy_cli_explains_migration_instead_of_reinstalling(legacy, mode, monkeypatch, capsys):
+    monkeypatch.setenv("QWEN_PROXY_UPDATE_CHECK", mode)
+    monkeypatch.setattr(sys, "argv", ["neura"])
+    assert cli.main(["update", "--check"]) == 0
+    out = capsys.readouterr().out
+    assert "Nothing was installed" in out and "Install Neura in a separate virtual environment" in out
+    assert "pip install" not in out and "ensurepip" not in out
+    assert legacy.asked == ([COMMITS, COMPARE] if mode == "on" else [])
+
+
+async def test_legacy_watch_does_not_log_a_reinstall(legacy, caplog):
+    caplog.set_level(logging.INFO, logger="qwen_proxy.updates")
+    set_settings(Settings())
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(updates.UPDATES.watch(), 0.2)
+    assert "3 commits behind" in caplog.text and "separate virtual environment" in caplog.text
+    assert "pip install" not in caplog.text
+
+
+@pytest.mark.parametrize("origin,repo,allowed", [
+    ("https://GitHub.com/Get2Work/Qwen-Proxy/", "get2work/neura", False),
+    ("https://github.com/get2work/qwen-proxy", "get2work/qwen-proxy", False),
+    ("https://github.com/get2work/neura.git", "get2work/qwen-proxy", False),
+    ("https://github.com/me/fork.git", "get2work/neura", False),
+    ("https://github.com/me/fork.git", "me/fork", True),
+    ("https://github.com/get2work/Neura.git/", "get2work/neura", True),
+])
+def test_manual_update_respects_install_origin(origin, repo, allowed):
+    checker = UpdateState(fetch=GitHub(), find=lambda: Installed("1", MINE, "git", origin))
+    command = checker.status(Settings(update_repo=repo))["command"]
+    if allowed:
+        assert command == updates.update_command(repo)
+    else:
+        assert "--force-reinstall" not in command
+
+
+@pytest.mark.parametrize("kind", ["editable", "source", "package", "unknown", "git"])
+def test_unverified_install_never_recommends_replacement(kind):
+    where = "D:/code/qwen-proxy" if kind in ("editable", "source") else None
+    found = Installed("1", None if kind in ("package", "unknown") else MINE, kind, where)
+    command = UpdateState(find=lambda: found).status(Settings())["command"]
+    assert command.startswith("# ") and "separate virtual environment" in command
+    assert "pip install" not in command
+
+
+def test_editable_checkout_cli_preserves_install(github, monkeypatch, tmp_path, capsys):
+    checkout = tmp_path / "qwen-proxy"
+    make_git(checkout, MINE)
+    dist = Dist({"url": checkout.as_uri(), "dir_info": {"editable": True}})
+    monkeypatch.setattr(updates.UPDATES, "_find", lambda: installed(dist=dist))
+    assert cli.main(["update"]) == 0
+    out = capsys.readouterr().out
+    assert "commit aaaaaaa (editable)" in out and "3 commits behind" in out
+    assert "separate virtual environment" in out and "pip install" not in out
 
 
 def test_cli_update_prints_the_status_and_a_line_to_copy(github, capsys, monkeypatch):
@@ -283,7 +367,7 @@ def test_cli_update_prints_the_status_and_a_line_to_copy(github, capsys, monkeyp
     assert "commit aaaaaaa (git)" in out and "3 commits behind" in out and "Add usage" in out
     assert "Nothing was installed" in out and "ensurepip" not in out
     assert out.splitlines()[-1] == (f'{sys.executable} -m pip install --force-reinstall --no-deps '
-                                    '"qwen-proxy[mcp] @ git+https://github.com/get2work/qwen-proxy.git"')
+                                    '"qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"')
     assert cli.main(["update"]) == 0 and len(github.asked) == 2  # cached in this process
     assert cli.main(["update", "--check"]) == 0 and len(github.asked) == 4
 
@@ -320,10 +404,10 @@ def test_the_shell_of_this_system_runs_the_line(tmp_path, monkeypatch):
     python.write_text("@echo ran %*\n" if windows else '#!/bin/sh\necho ran "$@"\n', encoding="utf-8")
     python.chmod(0o755)
     monkeypatch.setattr(sys, "executable", str(python))
-    line = updates.update_command("get2work/qwen-proxy", updates.python_here())
+    line = updates.update_command("get2work/neura", updates.python_here())
     done = subprocess.run([shell, *(["-NoProfile", "-Command"] if windows else ["-c"]), line], capture_output=True, text=True, timeout=60)
     said = done.stdout.replace('"', "").strip()
-    assert said == ("ran -m pip install --force-reinstall --no-deps qwen-proxy[mcp] @ git+https://github.com/get2work/qwen-proxy.git"), done
+    assert said == ("ran -m pip install --force-reinstall --no-deps qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"), done
 
 
 def test_cli_update_off_asks_nothing(github, capsys, monkeypatch):

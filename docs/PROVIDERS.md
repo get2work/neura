@@ -1,4 +1,4 @@
-# Qwen and local routes: client examples
+# Neura API: Qwen and local routes
 
 For Qwen follow the [quick start](../README.md#quick-start) to sign in. For [local inference](#local-inference) no Qwen login is needed. Only allow trusted clients and [WireGuard peers](../README.md#wireguard). Prompts, history, tool descriptions and results can reach Qwen. Agent and project IDs are not credentials.
 
@@ -12,13 +12,13 @@ Use `code/` to request the [Qwen Code route](../README.md#qwen-code-route) expli
 
 Open **Local models** (`/ui#local`) on the [running proxy](../README.md#local-models). Choose one target. **Providers** controls Qwen concurrency; **Local assistance** in Settings helps repair and review web answers. Neither enables local chat.
 
-Run **one qwen-proxy per inference host**. To use a Mac and a Windows PC, configure each separately and point the client at the desired proxy. To open a remote dashboard, use a [trusted WireGuard peer](../README.md#wireguard) or forward the proxy's loopback port over SSH. For example, with port 8090 free locally, run `ssh -N -L 127.0.0.1:8090:127.0.0.1:8090 user@host` and open `http://127.0.0.1:8090/ui#local` while connected. Substitute your SSH destination and the printed port. Forward the proxy, not the engine. Hardware readings and setup actions belong to that host. Give access only to people you trust to install software there.
+Run **one Neura instance per inference host**. To use a Mac and a Windows PC, configure each separately and point the client at the desired proxy. To open a remote dashboard, use a [trusted WireGuard peer](../README.md#wireguard) or forward the proxy's loopback port over SSH. For example, with port 8090 free locally, run `ssh -N -L 127.0.0.1:8090:127.0.0.1:8090 user@host` and open `http://127.0.0.1:8090/ui#local` while connected. Substitute your SSH destination and the printed port. Forward the proxy, not the engine. Hardware readings and setup actions belong to that host. Give access only to people you trust to install software there.
 
 For a shared dashboard, see [private device setup and routing headers](LOCAL.md#private-devices). The usual local catalog describes this proxy, not all peers.
 
 ### Connect an existing server
 
-1. On the **proxy computer**, start a trusted OpenAI-compatible server bound to loopback, on a different port from qwen-proxy. Load the model there. It must accept requests without credentials and serve `/v1/models` and `/v1/chat/completions`.
+1. On the **proxy computer**, start a trusted OpenAI-compatible server bound to loopback, on a different port from Neura. Load the model there. It must accept requests without credentials and serve `/v1/models` and `/v1/chat/completions`.
 2. Choose **Connect**. Enter its HTTP or HTTPS base, e.g. `http://127.0.0.1:1234/v1`. Only `localhost`, `127.0.0.1` and `[::1]` are accepted. No user info, query, fragment or custom path. The proxy does not forward client credentials or follow redirects. Check what the server itself logs or forwards.
 3. Choose **Find models**. Use the **exact** returned ID, including case and any owner prefix, as the model. Set **Model alias** to a name such as `desk` (1–64 lowercase letters or digits with single separating hyphens; don't reuse a built-in slug). Choose **Save changes**. The ID for clients is now `local/desk`, not the upstream ID.
 4. [Send a short turn](#local-requests). Listing a configured external target does not prove it is running. If it fails, check the server, port, ID and context there. You manage its process and updates. Save Off to remove the route.
@@ -81,7 +81,7 @@ Finish requests before changing settings. Saving a change stops the managed work
 
 ### Local requests
 
-Point clients at **qwen-proxy**, not the engine. For the `desk` example, check the local-only catalog and send one JSON turn:
+Point clients at **Neura**, not the engine. For the `desk` example, check the local-only catalog and send one JSON turn:
 
 ```sh
 curl 'http://127.0.0.1:8090/v1/models?provider=local'

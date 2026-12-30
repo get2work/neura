@@ -1,12 +1,19 @@
-# qwen-proxy
+# Neura
 
-**Use your own [chat.qwen.ai](https://chat.qwen.ai) account as a local, OpenAI-compatible API** (`http://127.0.0.1:8090/v1`), so any OpenAI client, such as [Enma Studio](https://enma.studio/), an editor, an SDK or a coding agent, can talk to Qwen models like `qwen4-max`.
+![Neura](brand/banner.png)
 
-qwen-proxy is an unofficial project: read the [Disclaimer](#disclaimer) before you use it.
+**Neura — All your AI. One place.**<br>
+AI Inference & Model Management
+
+Run a model on your own hardware or connect your Qwen account. Neura serves both through one OpenAI-compatible chat API and a dashboard for models, requests and settings. Choose the route by model ID, not by changing your client's base URL.
+
+[Quick start](#quick-start) · [Migrate from qwen-proxy](docs/MIGRATION.md) · [Hardware and tuning](docs/LOCAL.md) · [API examples](docs/PROVIDERS.md) · [MCP](#mcp) · [Troubleshooting](#troubleshooting)
+
+Neura is independent of Qwen. Review the [disclaimer](#disclaimer) and [security model](#security) before connecting an account or allowing other devices.
 
 ## What it does
 
-- **OpenAI-compatible API on your own Qwen account.** Chat completions with streaming, reasoning (`reasoning_content`), web search and Qwen's other chat modes, picked by [model suffix](#models). By default every request runs in a real Chrome tab on chat.qwen.ai, signed in with your login.
+- **OpenAI-compatible API on your own Qwen account.** Chat completions with streaming, reasoning (`reasoning_content`), web search and Qwen's other chat modes, picked by [model suffix](#models). By default Qwen web requests run in a real Chrome tab on chat.qwen.ai, signed in with your login.
 - **[Qwen Code route](#qwen-code-route).** With a Plus or Pro plan, agent turns can go to Qwen Code's API (api.qwen.ai) instead: no browser and no captcha.
 - **[Local models](#local-models).** Run chat on this computer instead, using an existing server or a managed engine. Choose `local/<slug>` explicitly; a failed local turn never goes to Qwen.
 - **[Tool calling](#tool-calling)** for OpenAI clients (`tools` / `tool_calls`).
@@ -17,38 +24,51 @@ qwen-proxy is an unofficial project: read the [Disclaimer](#disclaimer) before y
 - **[MCP](#mcp) both ways.** Local agents can ask Qwen over Streamable HTTP at `/mcp`, and Qwen can use approved tools from your MCP servers.
 - **[Images, video and speech](#images-video-and-speech)** on OpenAI-style endpoints: text-to-image, image edits, text-to-video and text-to-speech.
 
-Also: [chat reuse](#chat-reuse) (a follow-up continues the same Qwen chat instead of resending the history), [backup models and refusal retries](#backup-models-and-refusals) (before anything reaches your client, in the same Qwen chat), [chat titles and cleanup](#chat-titles-and-cleanup) (`qwen-proxy chats prune` deletes old chats qwen-proxy created), [login options](#login-and-tokens) (your Chrome login, a Qwen API key, or a browser-less mode), and [local only by default](#security) (binds to `127.0.0.1`, with an optional second listener for [trusted WireGuard peers](#wireguard)).
+Also: [chat reuse](#chat-reuse) (a follow-up continues the same Qwen chat instead of resending the history), [backup models and refusal retries](#backup-models-and-refusals) (before anything reaches your client, in the same Qwen chat), [chat titles and cleanup](#chat-titles-and-cleanup) (`neura chats prune` deletes old chats Neura created), [login options](#login-and-tokens) (your Chrome login, a Qwen API key, or a browser-less mode), and [local only by default](#security) (binds to `127.0.0.1`, with an optional second listener for [trusted WireGuard peers](#wireguard)).
 
 ## Quick start
 
-You need Python 3.10 or newer and, for Qwen web, a Chromium-based browser (Chrome, Chromium, Edge or Brave). For local chat, install as below, then follow [Local models](#local-models) instead of signing in.
+Use Python 3.10+ and Git. Already running `qwen-proxy`? Follow the [migration guide](docs/MIGRATION.md) first. For a fresh installation, create a virtual environment:
 
-**1. Install**
-
-```powershell
-pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/qwen-proxy.git"
-```
-
-**2. Log in once, then start the server**
+**Windows (PowerShell)**
 
 ```powershell
-qwen-proxy warmup   # log in at chat.qwen.ai in the indicated browser and leave it open
-qwen-proxy          # starts the server and prints its address
+py -m venv "$HOME\neura-venv"
+& "$HOME\neura-venv\Scripts\Activate.ps1"
 ```
 
-**3. Point your client at it**
+**macOS or Linux**
+
+```sh
+python3 -m venv "$HOME/neura-venv"
+source "$HOME/neura-venv/bin/activate"
+```
+
+**Install** in that environment. The distribution keeps its original name for update compatibility.
+
+```sh
+python -m pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
+neura --version
+```
+
+**Choose a provider:**
+
+- **Local inference:** To skip browser startup, set `$env:NEURA_BROWSER = "0"` in PowerShell or `export NEURA_BROWSER=0` in a POSIX shell. Run `neura`, open **Local models** on the printed dashboard and [connect or start an engine](#local-models). Use its exact `local/<slug>` ID. This setting does not disable networking.
+- **Qwen web:** Run `neura warmup`, sign in at chat.qwen.ai in the indicated Chromium-based browser and leave it open. Then run `neura`. See [Qwen Code](#qwen-code-route) for the optional agent route.
+
+**Connect a client.** Check the printed port, then open `http://127.0.0.1:8090/ui` or query `GET /v1/models`. For an OpenAI-compatible client:
 
 ```text
 Base URL   http://127.0.0.1:8090/v1
-API key    anything, for example qwen-proxy
-Model      qwen4-max
+API key    neura (placeholder, not access control)
+Model      local/desk (if configured) or qwen4-max (Qwen)
 ```
 
-For a [local MCP client](#use-qwen-from-other-agents), choose **Streamable HTTP** and use the MCP URL printed at startup (normally `http://127.0.0.1:8090/mcp`) instead of `/v1`.
+Try a [first request](#first-run). For [MCP clients](#use-qwen-from-other-agents), choose **Streamable HTTP** and use the printed MCP URL (normally `http://127.0.0.1:8090/mcp`), not `/v1`. To run without a terminal on Windows or macOS, see [desktop setup](docs/desktop.md).
 
-To run without keeping a terminal open, use the optional [macOS menu bar or Windows notification area app](#menu-bar-and-notification-area) instead of starting the server in step 2.
+## Compatibility
 
-For more ways to install, a first request with curl or Python, and what each step does, see [Install](#install) and [First run](#first-run).
+`neura` (also `python -m neura`) and `qwen-proxy` share a CLI, with different data directory defaults on a clean system. Existing scripts, `python -m qwen_proxy`, Python imports under `qwen_proxy` and the `qwen-proxy` package extras keep their names. The reference retains legacy setting keys. For data discovery, environment aliases and rollback see [Migration](docs/MIGRATION.md).
 
 ## Contents
 
@@ -58,11 +78,12 @@ For more ways to install, a first request with curl or Python, and what each ste
 
 ## How it works
 
-Your client sends an OpenAI request to qwen-proxy. For Qwen, the proxy uses one of two routes and passes the reply back.
+Your client sends an OpenAI request to Neura. For Qwen, the proxy uses one of two routes and passes the reply back.
 
 ```mermaid
 flowchart LR
-    client["Your client<br/>Enma, SDK, agent"] <-->|"OpenAI API<br/>127.0.0.1:8090/v1"| proxy["qwen-proxy"]
+    client["Your client<br/>Enma, SDK, agent"] <-->|"OpenAI API<br/>127.0.0.1:8090/v1"| proxy["Neura"]
+    proxy <-->|"local/slug"| engine["Local inference engine"]
     proxy <-->|"web route (default)"| tab["Your Chrome tab<br/>chat.qwen.ai"]
     proxy <-->|"Qwen Code route<br/>QWEN_CODE_MODE"| code["api.qwen.ai"]
 ```
@@ -70,44 +91,44 @@ flowchart LR
 | Route | How it reaches Qwen | Counts against | Captchas |
 |---|---|---|---|
 | **Web** (default) | A `fetch()` inside your logged-in chat.qwen.ai tab, driven over the Chrome DevTools Protocol | Qwen's chat limit | Possible; see [Captchas](#captchas) |
-| **Qwen Code** (opt-in, Plus or Pro) | Qwen Code's OpenAI-compatible API, with qwen-proxy's own Qwen Code login | The weekly Agent limit | None |
+| **Qwen Code** (opt-in, Plus or Pro) | Qwen Code's OpenAI-compatible API, with Neura's own Qwen Code login | The weekly Agent limit | None |
 
 ## Common tasks
 
 | I want to... | Do this | Read more |
 |---|---|---|
 | Use it from Enma Studio | Base URL `http://127.0.0.1:8090/v1`, model `qwen4-max` | [Use with Enma Studio](#use-with-enma-studio) |
-| Log in to Qwen Code | **Log in to Qwen Code** on the dashboard's Overview, or `qwen-proxy code login` | [Qwen Code route](#qwen-code-route) |
-| Send agent turns to Qwen Code first | *When to use it* in the dashboard's Qwen Code card, or `qwen-proxy config set QWEN_CODE_MODE prefer` | [Qwen Code route](#qwen-code-route) |
+| Log in to Qwen Code | **Log in to Qwen Code** on the dashboard's Overview, or `neura code login` | [Qwen Code route](#qwen-code-route) |
+| Send agent turns to Qwen Code first | *When to use it* in the dashboard's Qwen Code card, or `neura config set QWEN_CODE_MODE prefer` | [Qwen Code route](#qwen-code-route) |
 | Run it unattended | Set `QWEN_PROXY_AUTO_LOGIN`, keep the Qwen tab in its own window | [Running unattended](#running-unattended), [Logging back in](#logging-back-in) |
 | Deal with a captcha | Solve it in the Chrome window that came forward | [Captchas](#captchas) |
-| Check my Qwen account setup | `qwen-proxy doctor` | [Recommended Qwen account settings](#recommended-qwen-account-settings) |
+| Check my Qwen account setup | `neura doctor` | [Recommended Qwen account settings](#recommended-qwen-account-settings) |
 | Use several Qwen accounts | **Add account** on the dashboard's Accounts page | [Several Qwen accounts](docs/ACCOUNTS.md) |
-| See my plan, weekly limit and credits | The dashboard's top bar, or `qwen-proxy usage` | [Usage and limits](#usage-and-limits) |
-| See what was sent and which limits were met | **History** on the dashboard's Overview, or `qwen-proxy usage history` | [What qwen-proxy sent](#what-qwen-proxy-sent) |
+| See my plan, weekly limit and credits | The dashboard's top bar, or `neura usage` | [Usage and limits](#usage-and-limits) |
+| See what was sent and which limits were met | **History** on the dashboard's Overview, or `neura usage history` | [What Neura sent](#what-neura-sent) |
 | Try a model myself, with files | The dashboard's Chat tab, `http://127.0.0.1:8090/ui#chat` | [The Chat tab](#the-chat-tab) |
 | Send a PDF or other file with a request | A `file` content part | [File attachments](#file-attachments) |
-| Change a setting | The dashboard's Settings tab, or `qwen-proxy config set KEY VALUE` | [Configuration](#configuration) |
+| Change a setting | The dashboard's Settings tab, or `neura config set KEY VALUE` | [Configuration](#configuration) |
 | Get an alert on my phone when Qwen needs me | The phone alerts in the dashboard's Settings: make a topic, subscribe the phone, send a test | [Mobile alerts](#mobile-alerts-with-ntfy) |
 | Use the dashboard from my phone | The WireGuard address in the dashboard's Settings, then **Restart now** | [WireGuard](#wireguard) |
-| Update qwen-proxy | **Overview → Update → Check for updates** on the dashboard, or run the line that `qwen-proxy update` prints | [Updates](#updates) |
-| Delete old chats it created | **Delete chats unused for 7 days** on the dashboard's Qwen chats tab, or `qwen-proxy chats prune` | [Chat titles and cleanup](#chat-titles-and-cleanup) |
-| Let Claude Code or another local agent ask Qwen | Choose Streamable HTTP and paste the **MCP (HTTP)** URL printed by `qwen-proxy` | [Use Qwen from other agents](#use-qwen-from-other-agents) |
+| Update Neura | **Overview → Update → Check for updates** on the dashboard, or run the line that `neura update` prints | [Updates](#updates) |
+| Delete old chats it created | **Delete chats unused for 7 days** on the dashboard's Qwen chats tab, or `neura chats prune` | [Chat titles and cleanup](#chat-titles-and-cleanup) |
+| Let Claude Code or another local agent ask Qwen | Choose Streamable HTTP and paste the **MCP (HTTP)** URL printed by `neura` | [Use Qwen from other agents](#use-qwen-from-other-agents) |
 | Understand an error | Look up its `code` | [Errors](#errors), [Troubleshooting](#troubleshooting) |
 
 ## Disclaimer
 
-**Unofficial project.** qwen-proxy is an independent, community-made tool. It is not affiliated with, endorsed by, or sponsored by Alibaba Group, Alibaba Cloud, or the Qwen team. "Qwen" and related names and logos are trademarks of their respective owners and are used here only to describe what the tool connects to.
+**Unofficial project.** Neura is an independent, community-made tool. It is not affiliated with, endorsed by, or sponsored by Alibaba Group, Alibaba Cloud, or the Qwen team. "Qwen" and related names and logos are trademarks of their respective owners and are used here only to describe what the tool connects to.
 
-**Your account, your responsibility.** qwen-proxy works with your own Qwen account and acts on your behalf. You alone are responsible for following Qwen's Terms of Service and usage policies. Automated or high-volume use can lead to rate limiting, restrictions, or suspension of your account.
+**Your account, your responsibility.** Neura works with your own Qwen account and acts on your behalf. You alone are responsible for following Qwen's Terms of Service and usage policies. Automated or high-volume use can lead to rate limiting, restrictions, or suspension of your account.
 
-**Captchas go to you.** When Qwen shows a captcha, qwen-proxy brings the browser window forward and waits for a person to complete it. Only if you turn on `QWEN_PROXY_CAPTCHA_SOLVE` (off by default) does it first drag Qwen's slider captcha once itself, in your own browser tab; any other captcha, and a slider it does not pass, still goes to you. It never sends a captcha to an outside solving service. Whether solving a captcha automatically is allowed is yours to check against Qwen's terms.
+**Captchas go to you.** When Qwen shows a captcha, Neura brings the browser window forward and waits for a person to complete it. Only if you turn on `QWEN_PROXY_CAPTCHA_SOLVE` (off by default) does it first drag Qwen's slider captcha once itself, in your own browser tab; any other captcha, and a slider it does not pass, still goes to you. It never sends a captcha to an outside solving service. Whether solving a captcha automatically is allowed is yours to check against Qwen's terms.
 
 **No warranty.** The software is provided "AS IS", without warranty of any kind (see [LICENSE](LICENSE)). The authors accept no liability for any loss or damage arising from its use, including lost or suspended accounts and lost or exposed data.
 
-**Your data.** Prompts, files, and tool results you send through qwen-proxy go to Qwen and are handled under Qwen's own privacy terms. MCP tools run on your machine with your user permissions; review what each server can do and which tools you approve.
+**Your data.** On Qwen routes, prompts, files and tool results go to Qwen and are handled under Qwen's own privacy terms. Local chat goes to the selected engine or authorized peer. Local stdio MCP tools run with your user permissions; review what each server can do and which tools you approve.
 
-**Lawful use only.** Use qwen-proxy for lawful personal, research, or educational purposes. This disclaimer is not legal advice; if you are unsure whether your use is permitted, consult the applicable terms or a qualified professional.
+**Lawful use only.** Use Neura for lawful personal, research, or educational purposes. This disclaimer is not legal advice; if you are unsure whether your use is permitted, consult the applicable terms or a qualified professional.
 
 ---
 
@@ -115,50 +136,52 @@ flowchart LR
 
 ## Install
 
-Requires Python 3.10 or newer and a Chromium-based browser (Chrome, Chromium, Edge or Brave).
+Use the [virtual environment](#quick-start) above. Qwen web needs Chrome, Chromium, Edge or Brave; local chat does not.
 
 From GitHub:
 
 ```powershell
-pip install "git+https://github.com/get2work/qwen-proxy.git"
+pip install "git+https://github.com/get2work/neura.git"
 
 # with the optional MCP SDK, needed for /mcp and letting Qwen use MCP tools
-pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/qwen-proxy.git"
+pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
 ```
 
 From a local clone:
 
 ```powershell
-git clone https://github.com/get2work/qwen-proxy.git
-cd qwen-proxy
+git clone https://github.com/get2work/neura.git
+cd neura
 pip install ".[mcp]"      # or: pip install .   (without MCP)
 ```
 
-This installs the `qwen-proxy` command. `python -m qwen_proxy` does the same thing.
+Extras: `[mcp]` for MCP, `[tray]` for the macOS or Windows launcher and `[dev]` for tests. Combine extras with commas.
 
-For terminal-only use on Windows, `pip install --user` puts `qwen-proxy.exe` in `%APPDATA%\Python\Python3XX\Scripts`. Add that folder to `PATH`, or use `python -m qwen_proxy`.
+For terminal-only use on Windows, `pip install --user` puts `neura.exe` in `%APPDATA%\Python\Python3XX\Scripts`. Add that folder to `PATH`, or use `python -m qwen_proxy`.
 
 ## First run
 
-1. **Sign in to chat.qwen.ai in the browser qwen-proxy uses.**
+These steps use the Qwen provider. For a local-only chat request see [Local requests](docs/PROVIDERS.md#local-requests).
+
+1. **Sign in to chat.qwen.ai in the browser Neura uses.**
 
    ```powershell
-   qwen-proxy warmup
+   neura warmup
    ```
 
    On macOS and Windows, the default is Chrome with a dedicated [profile](#chrome-login-default) at `~/.qwen/browser-profile`. `warmup` prints the profile path on launch. If a browser already answers on DevTools port 9222, `warmup` attaches to it instead and warns that its profile may differ.
 
-   Log in at chat.qwen.ai in that window, finish any verification and leave it open. For use with agents, set up the account as in [Recommended Qwen account settings](#recommended-qwen-account-settings); `qwen-proxy doctor` checks it.
+   Log in at chat.qwen.ai in that window, finish any verification and leave it open. For use with agents, set up the account as in [Recommended Qwen account settings](#recommended-qwen-account-settings); `neura doctor` checks it.
 
 2. **Start the server.**
 
    ```powershell
-   qwen-proxy
+   neura
    ```
 
    The terminal shows the default model, the Web UI (`/ui` when enabled), the OpenAI base URL (`/v1`), `/v1/models` and `/v1/chat/completions`. The **MCP (HTTP)** line shows the [local MCP URL](#use-qwen-from-other-agents) or explains what's missing (the `[mcp]` extra or a loopback bind).
 
-   Routine logs stay out of the terminal by default. See **Logs** on the [dashboard](#dashboard), or use `qwen-proxy serve --log-level info` or `QWEN_DEBUG=1` for console diagnostics.
+   Routine logs stay out of the terminal by default. See **Logs** on the [dashboard](#dashboard), or use `neura serve --log-level info` or `QWEN_DEBUG=1` for console diagnostics.
 
    If you skip step 1, the server tries to attach to or launch the browser at startup and tries again on the first request if needed. Until you log in there, requests run as a guest, and guests cannot use `qwen4-max`.
 
@@ -170,7 +193,7 @@ For terminal-only use on Windows, `pip install --user` puts `qwen-proxy.exe` in 
    | API key  | anything, e.g. `qwen-proxy` (only a real [Qwen API key](#api-keys) is used) |
    | Model    | `qwen4-max`, or any id from `/v1/models` |
 
-If port 8090 is busy and you have not set a port yourself, qwen-proxy takes the next free one (up to 8190) and prints `port 8090 is busy; using 8091`.
+On a fresh installation with no explicit port, Neura can select the next free port through 8190. When sharing legacy data, a busy port can instead block startup to protect the shared store. Quit older instances and check the printed address.
 
 Tools that read the standard variables need `$env:OPENAI_BASE_URL = "http://127.0.0.1:8090/v1"` and `$env:OPENAI_API_KEY = "qwen-proxy"`.
 
@@ -191,7 +214,7 @@ $body = @{ model = "qwen4-max"; messages = @(@{ role = "user"; content = "Hello"
 (Invoke-RestMethod http://127.0.0.1:8090/v1/chat/completions -Method Post -ContentType "application/json" -Body $body).choices[0].message.content
 ```
 
-With the OpenAI Python SDK (`pip install openai`; not a dependency of qwen-proxy):
+With the OpenAI Python SDK (`pip install openai`; not a dependency of Neura):
 
 ```python
 from openai import OpenAI
@@ -205,27 +228,27 @@ print(reply.choices[0].message.content)
 
 ## Menu bar and notification area
 
-After [signing in](#first-run), stop any server running in a terminal with `Ctrl+C`. If the tray controller is running, choose **Quit Qwen Proxy** before running the install commands below.
+After [signing in](#first-run), stop any server running in a terminal with `Ctrl+C`. If the tray controller is running, choose **Quit Neura** before running the install commands below.
 
 Activate a per-user virtual environment you can keep in place. The launcher runs Python in isolated mode (`-I`), so it can't see packages installed with `--user` or supplied through `PYTHONPATH`. Reinstall with dependencies to pick up the latest Git revision even when the version number hasn't changed:
 
 ```powershell
-python -m pip install --force-reinstall "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/qwen-proxy.git"
-qwen-proxy tray install
+python -m pip install --force-reinstall "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+neura tray install
 ```
 
 This creates a launcher for your user account. Open it normally:
 
-- **macOS:** In Finder, open `~/Applications/Qwen Proxy.app`. Click the menu bar icon for the menu.
-- **Windows:** Open **Qwen Proxy** from the Start menu. Right-click the icon by the clock for the menu. The launcher uses the virtual environment's `pythonw.exe`. The window needs `tkinter` (select **Tcl/Tk and IDLE** in the Python.org installer).
+- **macOS:** In Finder, open `~/Applications/Neura.app`. Click the menu bar icon for the menu.
+- **Windows:** Open **Neura** from the Start menu. Right-click the icon by the clock for the menu. The launcher uses the virtual environment's `pythonw.exe`. The window needs `tkinter` (select **Tcl/Tk and IDLE** in the Python.org installer).
 
 The launcher starts the server without a terminal. The [control window](docs/desktop.md) shows server status and connection links. Closing it only hides the window. Choose **Show Window** from the menu to bring it back. Windows versions without **Show Window** are tray-only. Use the [manual upgrade steps](docs/desktop.md#update-an-existing-installation-once) to move to a version with the window.
 
-Use **Start**, **Stop** or **Restart** in the window or menu. **Stop** leaves the controller open. The menu also has **Open Dashboard**, **Launch at Login** (off by default, just for your account) and **Quit Qwen Proxy**. Only one controller runs at a time.
+Use **Start**, **Stop** or **Restart** in the window or menu. **Stop** leaves the controller open. The menu also has **Open Dashboard**, **Launch at Login** (off by default, just for your account) and **Quit Neura**. Only one controller runs at a time.
 
-Keep the virtual environment in place: the launcher uses its Python. The server reads your usual [saved settings](#configuration) (`~/.qwen-proxy/config.env` by default), including [WireGuard](#wireguard). The app doesn't change your shell configuration. Use `qwen-proxy config set` for settings you need outside the terminal rather than relying on shell variables or one-off flags.
+Keep the virtual environment in place: the launcher uses its Python. The server reads your usual [saved settings](#configuration) (`~/.neura/config.env` by default), including [WireGuard](#wireguard). The app doesn't change your shell configuration. Use `neura config set` for settings you need outside the terminal rather than relying on shell variables or one-off flags.
 
-To remove just the launcher and login registration, choose **Quit Qwen Proxy**, then run `qwen-proxy tray uninstall`. This keeps the Python package and your configuration.
+To remove just the launcher and login registration, choose **Quit Neura**, then run `neura tray uninstall`. This keeps the Python package and your configuration.
 
 ## Use with Enma Studio
 
@@ -235,22 +258,22 @@ In [Enma Studio](https://enma.studio/), add an OpenAI-compatible provider with:
 - any API key, e.g. `qwen-proxy`
 - model `qwen4-max`
 
-Then let qwen-proxy file each chat under the Qwen Project of the folder Enma works in, and allow the project names it may create:
+Then let Neura file each chat under the Qwen Project of the folder Enma works in, and allow the project names it may create:
 
 ```powershell
-qwen-proxy config set QWEN_PROJECT_FROM_PROMPT 1
-qwen-proxy config set QWEN_PROJECTS_ALLOWED my-app,other-app
+neura config set QWEN_PROJECT_FROM_PROMPT 1
+neura config set QWEN_PROJECTS_ALLOWED my-app,other-app
 ```
 
-Restart `qwen-proxy` after a `config set`. If the [Qwen Proxy app](docs/desktop.md) runs it: **Restart now** on the dashboard, in the bar above every tab or on **Overview** beside **Health**, or **Restart** from the app's icon.
+Restart `neura` after a `config set`. If the [Neura app](docs/desktop.md) runs it: **Restart now** on the dashboard, in the bar above every tab or on **Overview** beside **Health**, or **Restart** from the app's icon.
 
 <details>
 <summary><b>Details:</b> how Enma's projects map to Qwen Projects, and how to check it works</summary>
 
-- Enma's system prompt for every chat and sub-agent names the project folder (`You work inside a single project directory: D:\code\my-app`). qwen-proxy reads that line and uses the Qwen Project `my-app`, creating it if the name is in `QWEN_PROJECTS_ALLOWED`. Details: [Project from the system prompt](#project-from-the-system-prompt).
+- Enma's system prompt for every chat and sub-agent names the project folder (`You work inside a single project directory: D:\code\my-app`). Neura reads that line and uses the Qwen Project `my-app`, creating it if the name is in `QWEN_PROJECTS_ALLOWED`. Details: [Project from the system prompt](#project-from-the-system-prompt).
 - Each Enma chat and sub-agent keeps its own Qwen chat through [chat reuse](#chat-reuse); later turns post only the new messages.
 - Keep the project's instruction and files empty on chat.qwen.ai, because Qwen applies them to every chat in the project.
-- Turn off account memory, custom instructions and the built-in tools as in [Recommended Qwen account settings](#recommended-qwen-account-settings), and run `qwen-proxy doctor` to check.
+- Turn off account memory, custom instructions and the built-in tools as in [Recommended Qwen account settings](#recommended-qwen-account-settings), and run `neura doctor` to check.
 
 After a request from Enma, check `/health`:
 
@@ -269,13 +292,13 @@ You should see:
 
 ## Coming from qwen-portal
 
-qwen-proxy replaces qwen-portal's headless server. Stop qwen-portal, then:
+Neura replaces qwen-portal's headless server. Stop qwen-portal, then:
 
 ```powershell
 pip uninstall qwen-portal
-pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/qwen-proxy.git"
-qwen-proxy config import-portal --dry-run   # shows what would be copied
-qwen-proxy config import-portal
+pip install "qwen-proxy[mcp] @ git+https://github.com/get2work/neura.git"
+neura config import-portal --dry-run   # shows what would be copied
+neura config import-portal
 ```
 
 The default Chrome profile (`~/.qwen/browser-profile`) and DevTools port (9222) are unchanged. If you set a relative profile path, check [where it now points](#chrome-login-default).
@@ -283,39 +306,39 @@ The default Chrome profile (`~/.qwen/browser-profile`) and DevTools port (9222) 
 <details>
 <summary><b>Details:</b> what <code>import-portal</code> copies, and the old and new names side by side</summary>
 
-`import-portal` copies `~/.qwen-portal/config.env` into `~/.qwen-proxy/config.env`, renaming `QWEN_PORTAL_*` keys to `QWEN_PROXY_*`, and copies or merges `~/.qwen-portal/mcp.json` into `~/.qwen-proxy/mcp.json`. Keys you already set in qwen-proxy are kept unless you pass `--overwrite`. Entries that run `qwen-portal-mcp` are not imported, since an MCP server that calls itself would loop. `~/.qwen-portal` is left unchanged, and uninstalling qwen-portal does not delete it.
+`import-portal` copies `~/.qwen-portal/config.env` into `~/.neura/config.env`, renaming `QWEN_PORTAL_*` keys to `QWEN_PROXY_*`, and copies or merges `~/.qwen-portal/mcp.json` into `~/.neura/mcp.json`. Keys you already set in Neura are kept unless you pass `--overwrite`. Entries that run `qwen-portal-mcp` are not imported, since an MCP server that calls itself would loop. `~/.qwen-portal` is left unchanged, and uninstalling qwen-portal does not delete it.
 
-| qwen-portal | qwen-proxy |
+| qwen-portal | Neura |
 |---|---|
-| `qwen-portal --headless` | `qwen-proxy` |
-| `qwen-portal-warmup` | `qwen-proxy warmup` |
+| `qwen-portal --headless` | `neura` |
+| `qwen-portal-warmup` | `neura warmup` |
 | `qwen-portal-mcp` | [Streamable HTTP at `/mcp`](#use-qwen-from-other-agents) |
-| `~/.qwen-portal/config.env` | `~/.qwen-proxy/config.env` |
-| `~/.qwen-portal/mcp.json` | `~/.qwen-proxy/mcp.json` |
+| `~/.qwen-portal/config.env` | `~/.neura/config.env` |
+| `~/.qwen-portal/mcp.json` | `~/.neura/mcp.json` |
 | `QWEN_PORTAL_CONFIG` | `QWEN_PROXY_CONFIG` (an environment variable only; not copied) |
 | `QWEN_PORTAL_DUMP_SSE`, `_CAPTCHA_SOUND`, `_CAPTCHA_FOCUS` | `QWEN_PROXY_DUMP_SSE`, `_CAPTCHA_SOUND`, `_CAPTCHA_FOCUS` |
 | `QWEN_PORTAL_MCP_CONFIG`, `_URL`, `_MCP_MODEL`, `_MCP_TIMEOUT`, `_MCP_LOG_LEVEL` | `QWEN_PROXY_MCP_CONFIG`, `_URL`, `_MCP_MODEL`, `_MCP_TIMEOUT`, `_MCP_LOG_LEVEL` |
 | `QWEN_API_KEY`, `QWEN_TOKEN`, `QWEN_HOST`, `QWEN_PORT`, `QWEN_BROWSER*`, `QWEN_PROJECT*`, `QWEN_REUSE_*` | unchanged |
 | `QWEN_CHROME` (warmup only) | still read, by the server too; the new name `QWEN_PROXY_BROWSER_PATH` wins |
-| Terminal UI, line REPL, agent launchers, Python library | not part of qwen-proxy |
+| Terminal UI, line REPL, agent launchers, Python library | not part of Neura |
 
-`QWEN_PORTAL_*` environment variables are not read. While `~/.qwen-portal` has settings and `~/.qwen-proxy` has none, `qwen-proxy` prints a one-line reminder to run `import-portal`.
+`QWEN_PORTAL_*` environment variables are not read. While `~/.qwen-portal` has settings and the selected data directory has none, `neura` prints a one-line reminder to run `import-portal`.
 
 </details>
 
 ## Updates
 
-qwen-proxy never installs updates automatically. Background checks and `qwen-proxy update` only report what's available.
+Neura never installs updates automatically. Background checks and `neura update` only report what's available.
 
-**macOS and Windows:** When the [Qwen Proxy app](docs/desktop.md#subsequent-updates) runs the server, choose **Overview → Update → Check for updates** on the dashboard. If offered, choose **Review update…**, compare the two commits and confirm with **Install update**. Finish active requests and sign-ins first. Leave the app open: it stops its server, installs that exact commit from `get2work/qwen-proxy` in the same virtual environment and relaunches. You can also use **Check for Updates** and **Install Update…** in the control window. Only pip installs from the official Git URL in a writable, isolated virtual environment qualify.
+**macOS and Windows:** When the [Neura app](docs/desktop.md#subsequent-updates) runs the server, choose **Overview → Update → Check for updates** on the dashboard. If offered, choose **Review update…**, compare the two commits and confirm with **Install update**. Finish active requests and sign-ins first. Leave the app open: it stops its server, installs that exact commit from `get2work/neura` in the same virtual environment and relaunches. You can also use **Check for Updates** and **Install Update…** in the control window. Only pip installs from the official Git URL in a writable, isolated virtual environment qualify.
 
-**Manual update:** Stop qwen-proxy. In the [menu bar or notification area app](#menu-bar-and-notification-area), choose **Quit Qwen Proxy**. Then run:
+**Manual update:** Stop Neura. In the [menu bar or notification area app](#menu-bar-and-notification-area), choose **Quit Neura**. Then run:
 
 ```sh
-qwen-proxy update
+neura update
 ```
 
-**This installs nothing.** It prints the status and the line that updates qwen-proxy, with the full path of the Python that qwen-proxy runs on. Copy that line and run it, then start qwen-proxy again. You don't need to activate the virtual environment. `--check` asks GitHub again.
+**This installs nothing.** It prints the status and the line that updates Neura, with the full path of the Python that Neura runs on. Copy that line and run it, then start Neura again. You don't need to activate the virtual environment. `--check` asks GitHub again.
 
 - **If it prints `to update` in front of `python -m pip`,** your version is older than this. The command begins at `python` and works only in the activated virtual environment; [here is how to do it without one](docs/LIVE_TEST.md#if-it-prints-to-update-and-python--m-pip).
 - **If a package is missing after an update,** run the line again without `--no-deps`. For the app, repeat its [install steps](#menu-bar-and-notification-area).
@@ -324,7 +347,7 @@ qwen-proxy update
 <details>
 <summary><b>Details:</b> how the update check works, and how to turn it off</summary>
 
-qwen-proxy looks for a newer commit on `main` of [get2work/qwen-proxy](https://github.com/get2work/qwen-proxy) once at start (in the background) and every 12 hours, through GitHub's API without a login, and compares it with what is installed: the commit pip recorded for a `git+https` install, or the checkout's `HEAD` for an editable or source install. These background checks only report the result. When it is behind, qwen-proxy logs one INFO line, the dashboard shows "Update available (N commits behind)", and `/health` has `update: {installed, latest, behind, checked_at, command}`.
+Neura looks for a newer commit on `main` of [get2work/neura](https://github.com/get2work/neura) once at start (in the background) and every 12 hours, through GitHub's API without a login, and compares it with what is installed: the commit pip recorded for a `git+https` install, or the checkout's `HEAD` for an editable or source install. These background checks only report the result. When it is behind, Neura logs one INFO line, the dashboard shows "Update available (N commits behind)", and `/health` has `update: {installed, latest, behind, checked_at, command}`.
 
 GitHub's rate limit (60 requests an hour without a login) and network errors are only noted in the status. `QWEN_PROXY_UPDATE_CHECK=off` turns it off completely: no request is made.
 
@@ -336,7 +359,7 @@ GitHub's rate limit (60 requests an hour without a login) and network errors are
 
 ## Dashboard
 
-While the server runs, open the Web UI address shown in the terminal (normally `http://127.0.0.1:8090/ui`). It shows what qwen-proxy is doing: your Qwen [usage and limits](#usage-and-limits), the server and account checks, recent requests with a timing breakdown each, live logs, projects, chats, MCP servers, models and settings, and it has a Chat tab to talk to the proxy's models yourself. You can change settings and manage MCP servers there.
+While the server runs, open the Web UI address shown in the terminal (normally `http://127.0.0.1:8090/ui`). It shows what Neura is doing: your Qwen [usage and limits](#usage-and-limits), the server and account checks, recent requests with a timing breakdown each, live logs, projects, chats, MCP servers, models and settings, and it has a Chat tab to talk to the proxy's models yourself. You can change settings and manage MCP servers there.
 
 A rail on the left groups the tabs:
 
@@ -349,8 +372,8 @@ A rail on the left groups the tabs:
 | **Providers** | [Qwen concurrency and recent usage](docs/DASHBOARD.md#providers) |
 | **Local models** | [Set up local chat](#local-models), tune limits, compare benchmark trials and manage authorized devices |
 | **Accounts** | Your [Qwen accounts](docs/ACCOUNTS.md): add, sign in and remove them, their limits, and the groups in which they stand in for each other |
-| **Projects** | The [Qwen Projects](#qwen-projects) qwen-proxy may use, their folders, the default, and the switches that let a request choose one |
-| **Qwen chats** | The chats qwen-proxy created: delete all old ones with one button, or choose some to rename, delete or forget |
+| **Projects** | The [Qwen Projects](#qwen-projects) Neura may use, their folders, the default, and the switches that let a request choose one |
+| **Qwen chats** | The chats Neura created: delete all old ones with one button, or choose some to rename, delete or forget |
 | **MCP** | The address [other agents](#use-qwen-from-other-agents) connect to, and your [MCP servers](#let-qwen-use-tools) with their tools |
 | **Models** | The models and their context windows, and the backup-model rules |
 | **Settings** | Every [setting](#configuration), grouped on five sub-tabs with one search over all of them, with drop-downs, switches and number fields |
@@ -361,7 +384,11 @@ The usage strip at the top shows on every tab. The open tab is in the address (`
 
 **Command palette and shortcuts.** `Ctrl+K` (`Cmd+K` on a Mac), or the search button in the top bar, opens a palette: go to any tab, switch the mode, open the usage details, start a new chat or attach files. `/` jumps to the open tab's filter, or to the chat's message box. The tabs can be walked with the arrow keys.
 
-`QWEN_PROXY_UI=0` or `qwen-proxy --no-ui` turns it off: everything under `/ui` is then 404. The API the page uses is described in [docs/DASHBOARD.md](docs/DASHBOARD.md).
+Open a row in **Requests** to see which route answered and how long each phase took.
+
+`QWEN_PROXY_UI=0` or `neura --no-ui` turns it off: everything under `/ui` is then 404. The API the page uses is described in [docs/DASHBOARD.md](docs/DASHBOARD.md).
+
+Use **Accounts** to set the order of accounts in a group and review recent project moves.
 
 ### The Chat tab
 
@@ -376,7 +403,7 @@ For Qwen, attach files with the clip button or `Ctrl+U`, by dropping them on the
 <details>
 <summary><b>Details:</b> what the dashboard shows, what it can and cannot change, and how it is protected</summary>
 
-**What it shows:** on every tab, a strip in the top bar with Qwen's [usage and limits](#usage-and-limits) (the weekly Agent limit as a bar with the % left and "resets in 2d 4h", credits left, the number of reset cards, and a red "chat limit reached, back at 14:32" when Qwen's chat limit was hit); click it for the details. An "Update available" notice appears there when a newer commit is on GitHub ([Updates](#updates)). Below that: the server and account checks, the last 200 requests (model, project, chat, route, status, time waited and duration, never their text), the last 2000 log lines live with keys and tokens masked, the projects, the chats qwen-proxy created, the MCP servers, the settings and the models. A captcha banner has a button that brings the browser window forward.
+**What it shows:** on every tab, a strip in the top bar with Qwen's [usage and limits](#usage-and-limits) (the weekly Agent limit as a bar with the % left and "resets in 2d 4h", credits left, the number of reset cards, and a red "chat limit reached, back at 14:32" when Qwen's chat limit was hit); click it for the details. An "Update available" notice appears there when a newer commit is on GitHub ([Updates](#updates)). Below that: the server and account checks, the last 200 requests (model, project, chat, route, status, time waited and duration, never their text), the last 2000 log lines live with keys and tokens masked, the projects, the chats Neura created, the MCP servers, the settings and the models. A captcha banner has a button that brings the browser window forward.
 
 **Where a request's time went.** Each chat request's timing bar, and one INFO line in the log when it ends, split its time into phases that add up to the total:
 
@@ -388,15 +415,15 @@ timing qwen4-max@my-app: total 35.2s = wait 0.0 + first byte 0.8 + waiting 3.3 +
 
 **What it can change:**
 
-- Settings, sorted into sub-tabs with one search over all of them, saved to `~/.qwen-proxy/config.env` with the same checks as `config set`. Most apply at once; the page says when one needs a restart or is overridden by the environment, a `.env` file or a flag. Eleven are only for experts and read-only here ("change this with `qwen-proxy config set`"), because they widen who can reach the server or name a program, profile, folder or config it uses: `QWEN_HOST`, `QWEN_PUBLIC_URL`, `QWEN_PROXY_ALLOWED_HOSTS`, `QWEN_PROXY_ALLOWED_ORIGINS`, `QWEN_PROXY_UI`, `QWEN_CHROME`, `QWEN_BROWSER_PROFILE`, `QWEN_PROXY_MCP_CONFIG`, `QWEN_PROXY_DUMP_SSE`, `QWEN_PROXY_ALLOW_API_RESET` and `QWEN_PROXY_UPDATE_REPO`.
+- Settings, sorted into sub-tabs with one search over all of them, saved to `~/.neura/config.env` with the same checks as `config set`. Most apply at once; the page says when one needs a restart or is overridden by the environment, a `.env` file or a flag. Eleven are only for experts and read-only here ("change this with `neura config set`"), because they widen who can reach the server or name a program, profile, folder or config it uses: `QWEN_HOST`, `QWEN_PUBLIC_URL`, `QWEN_PROXY_ALLOWED_HOSTS`, `QWEN_PROXY_ALLOWED_ORIGINS`, `QWEN_PROXY_UI`, `QWEN_CHROME`, `QWEN_BROWSER_PROFILE`, `QWEN_PROXY_MCP_CONFIG`, `QWEN_PROXY_DUMP_SSE`, `QWEN_PROXY_ALLOW_API_RESET` and `QWEN_PROXY_UPDATE_REPO`.
 - [Phone alerts](#mobile-alerts-with-ntfy), the [WireGuard address](#wireguard), [the local model](#local-assistance) and [which browser to start](#choosing-the-browser): only from this computer or a trusted WireGuard peer. The page asks first when a change installs or downloads something, sends reply text to the local model, or moves the dashboard's address.
 - Reset cards: "Use reset card" in the usage details, after you type `USE <id>`. It restores the weekly Agent limit only.
 - Projects: add a name (with an optional folder for `QWEN_PROJECT_MAP` and "make default"), or remove one; per row *Make default* and *Folder*; and the two switches `QWEN_PROJECT_HEADER` and `QWEN_PROJECT_FROM_PROMPT`, which apply at once. The names and folders only edit `QWEN_PROJECTS_ALLOWED`, `QWEN_PROJECT_MAP` and `QWEN_PROJECT`; the Qwen project is created on first use and is never deleted from here. With `QWEN_PROJECT_HEADER=1` the page lists the `model@project` ids to paste into a client.
 - MCP servers: add, edit and delete them (delete asks you to type the name), import them from Claude Code, switch them or their tools on and off, and auto-approve tools. New and imported servers start with no auto-approved tools. The dashboard refuses entries that point back to the proxy's own `/mcp` URL or launch a legacy Qwen MCP command. Values of `env` and `headers` are never shown again; leave them as `***` to keep them. Secret-looking arguments and URL parts (query values, token-like path segments, the fragment, a password) are shown masked, as `***` plus at most their last 4 characters. A masked value you leave in the form keeps the stored secret, also when you add or move lines around it. A masked value that matches no stored secret is refused ("re-enter the secret value"), so a mask is never saved in place of a secret.
-- Chats qwen-proxy created: delete them at Qwen (you type `DELETE <n>` once, also for the button that takes all old ones) or forget them.
+- Chats Neura created: delete them at Qwen (you type `DELETE <n>` once, also for the button that takes all old ones) or forget them.
 - The Qwen Code login, and in the same card when to use it: the **Log in to Qwen Code** button (see [Qwen Code route](#qwen-code-route)).
 
-**App controls.** When the [Qwen Proxy app](docs/desktop.md#use-the-window-and-menu) runs the server, you can restart it or [install an update](#updates). Under **Overview → Qwen Proxy app**, switch **Launch at Login** on or off for the app user's next login on that computer. **Logs → Last app error** shows a dated summary, not a traceback or necessarily the current problem.
+**App controls.** When the [Neura app](docs/desktop.md#use-the-window-and-menu) runs the server, you can restart it or [install an update](#updates). Under **Overview → Neura app**, switch **Launch at Login** on or off for the app user's next login on that computer. **Logs → Last app error** shows a dated summary, not a traceback or necessarily the current problem.
 
 **Secrets.** Settings mask saved keys and tokens. On the proxy computer or a trusted WireGuard device, making a [phone alert](#mobile-alerts-with-ntfy) topic or choosing **Subscribe a phone** reveals the secret topic. Keep it private.
 
@@ -408,9 +435,11 @@ The dashboard cannot change your Qwen account settings or shut down the server. 
 
 ## Local models
 
-Start `qwen-proxy` and open [Local models](http://127.0.0.1:8090/ui#local) on the printed dashboard port. Local turns need no Qwen login. The proxy normally starts a Qwen browser in the background; to skip that, set `QWEN_BROWSER=0` for this run. This is not an offline switch.
+**Hardware.** Check **Detect hardware** on the inference host. Managed options include llama.cpp (CPU or supported GPU), MLX-VLM on Apple silicon and vLLM on supported Linux NVIDIA systems. Auto selection depends on drivers, model format and free memory. A memory estimate is not a successful load: start with one slot and verify a short response before increasing context or concurrency.
 
-Run **one qwen-proxy on each inference host**. Hardware detection, downloads and inference run there, not on the device viewing the dashboard. From another computer, use [SSH forwarding or trusted WireGuard](docs/PROVIDERS.md#local-inference). Don't expose the engine or enter a remote server URL.
+Start `neura` and open [Local models](http://127.0.0.1:8090/ui#local) on the printed dashboard port. Local turns need no Qwen login. The proxy normally starts a Qwen browser in the background; to skip that, set `QWEN_BROWSER=0` for this run. This is not an offline switch.
+
+Run **one Neura instance on each inference host**. Hardware detection, downloads and inference run there, not on the device viewing the dashboard. From another computer, use [SSH forwarding or trusted WireGuard](docs/PROVIDERS.md#local-inference). Don't expose the engine or enter a remote server URL.
 
 - **Already running a model?** Choose **Connect**, enter its loopback address (for example `http://127.0.0.1:1234/v1`), choose **Find models** and use the exact server ID. Give it an alias such as `desk` and **Save changes**.
 - **Want the proxy to run it?** Choose **Managed**, a preset and **Preview plan**. Review the recommended engine, memory, download size and licence. Save, then confirm the start action. This can install software and download tens of GB. Wait for **Inference verified** and try a short message. See [hardware choices and a Mac smoke test](docs/PROVIDERS.md#managed-models).
@@ -419,13 +448,13 @@ Use the displayed `local/…` ID (for example `local/desk`) in Chat, your OpenAI
 
 ## Qwen Code route
 
-A Plus or Pro plan includes Qwen Code, whose OpenAI-compatible API (`https://api.qwen.ai/compatible-mode/v1`) draws on the **weekly Agent limit** instead of the chat limit. With this route on, qwen-proxy sends agent turns there first and keeps the web route for the rest. You get native tool calls and thinking, and no browser or captcha is involved.
+A Plus or Pro plan includes Qwen Code, whose OpenAI-compatible API (`https://api.qwen.ai/compatible-mode/v1`) draws on the **weekly Agent limit** instead of the chat limit. With this route on, Neura sends agent turns there first and keeps the web route for the rest. You get native tool calls and thinking, and no browser or captcha is involved.
 
 On the [dashboard](#dashboard)'s Overview, in the Qwen Code card: **Log in to Qwen Code**, approve it on the page that opens (Plus or Pro), then choose under *When to use it* and **Save**. It applies from the next turn on. Or in a terminal:
 
 ```powershell
-qwen-proxy code login                          # approve the login on chat.qwen.ai (Plus or Pro)
-qwen-proxy config set QWEN_CODE_MODE prefer    # then restart qwen-proxy
+neura code login                          # approve the login on chat.qwen.ai (Plus or Pro)
+neura config set QWEN_CODE_MODE prefer    # then restart Neura
 ```
 
 `QWEN_CODE_MODE` decides which turns go to Qwen Code:
@@ -466,29 +495,29 @@ The weekly Agent limit is shared with Agent, Coder and Deep Research, and resets
 <summary><b>Details:</b> logging in to Qwen Code, the login at start, and where the login is kept</summary>
 
 ```powershell
-qwen-proxy code login    # opens the approval page and prints its link and code; approve it (Plus or Pro)
-qwen-proxy code login --no-browser   # only prints the link and the code
-qwen-proxy code status   # logged in or not, the plan, when the access token expires
-qwen-proxy code logout   # revokes the login at auth.qwen.ai and deletes it here
+neura code login    # opens the approval page and prints its link and code; approve it (Plus or Pro)
+neura code login --no-browser   # only prints the link and the code
+neura code status   # logged in or not, the plan, when the access token expires
+neura code logout   # revokes the login at auth.qwen.ai and deletes it here
 ```
 
 `code login` opens the link Qwen Code itself opens, `https://chat.qwen.ai/authorize?user_code=<CODE>&client=cli&entry=qwen_code&paywallScene=cli` (not the `/device?user_code=` link auth.qwen.ai returns, which only opens the chat). It opens it in a new window of the proxy's Chrome, over its DevTools port: that Chrome is already signed in to chat.qwen.ai, and the Qwen tab the proxy works in is left as it is. Without that Chrome (not running, headless, or `QWEN_BROWSER=0`) it opens in your default browser, which must be signed in to chat.qwen.ai with the Plus or Pro account. On a Mac with [several accounts](docs/ACCOUNTS.md#on-a-mac) it opens nothing then, and you open the printed link yourself. It says which it did, and always prints the link and the code too. Only `https://chat.qwen.ai` pages are ever opened.
 
-**Login at start.** When `QWEN_CODE_MODE` is not `off` and there is no Qwen Code login in `code_credentials.json` (none yet, or deleted after Qwen refused the refresh token), the server starts one login in the background as it starts, once the browser is up. The approval page opens as above, and the terminal shows the code and how long it is valid (and the link, when no browser could be opened). The server answers at once and does not wait for it. One line is logged when it ends (logged in with plan X; or expired or failed, with `qwen-proxy code login` to try again); it is never retried on its own. The dashboard's **Log in to Qwen Code** button (`POST /ui/api/code/login`) starts the same login. A login made while the server runs, from the CLI or the dashboard, is used from the next turn on, without a restart. The code appears only in the terminal and the dashboard, never in the log.
+**Login at start.** When `QWEN_CODE_MODE` is not `off` and there is no Qwen Code login in `code_credentials.json` (none yet, or deleted after Qwen refused the refresh token), the server starts one login in the background as it starts, once the browser is up. The approval page opens as above, and the terminal shows the code and how long it is valid (and the link, when no browser could be opened). The server answers at once and does not wait for it. One line is logged when it ends (logged in with plan X; or expired or failed, with `neura code login` to try again); it is never retried on its own. The dashboard's **Log in to Qwen Code** button (`POST /ui/api/code/login`) starts the same login. A login made while the server runs, from the CLI or the dashboard, is used from the next turn on, without a restart. The code appears only in the terminal and the dashboard, never in the log.
 
-The login is qwen-proxy's own (`~/.qwen-proxy/code_credentials.json`, never Qwen Code's `~/.qwen` file): an access token for 15 minutes and a refresh token that changes on every refresh. When Windows will not let the file be replaced (another program has it open), the new pair is kept in memory, used, and saved at the next use or at shutdown, with a WARNING. Tokens are never logged or shown. `/health` has `code: {mode, logged_in, plan, reserve, remaining_pct, remaining_read_at, remaining_pct_age_s, exhausted_until, cooldown_until, requests, fallbacks, empty_replies, last_error, prompt_tokens, cached_tokens}` (`cooldown_until`: when the route is used again after a 429), and the dashboard's request list says which route answered each turn and why (`X-Qwen-Backend: code` on the response).
+The login is Neura's own (`~/.neura/code_credentials.json`, never Qwen Code's `~/.qwen` file): an access token for 15 minutes and a refresh token that changes on every refresh. When Windows will not let the file be replaced (another program has it open), the new pair is kept in memory, used, and saved at the next use or at shutdown, with a WARNING. Tokens are never logged or shown. `/health` has `code: {mode, logged_in, plan, reserve, remaining_pct, remaining_read_at, remaining_pct_age_s, exhausted_until, cooldown_until, requests, fallbacks, empty_replies, last_error, prompt_tokens, cached_tokens}` (`cooldown_until`: when the route is used again after a 429), and the dashboard's request list says which route answered each turn and why (`X-Qwen-Backend: code` on the response).
 
 </details>
 
 ## Usage and limits
 
-qwen-proxy reads what chat.qwen.ai shows under Settings → Usage: your plan, the weekly Agent limit, credits and reset cards. The dashboard shows it in its top bar.
+Neura reads what chat.qwen.ai shows under Settings → Usage: your plan, the weekly Agent limit, credits and reset cards. The dashboard shows it in its top bar.
 
 ```powershell
-qwen-proxy usage                  # a summary
-qwen-proxy usage --json           # the /v1/usage object
-qwen-proxy usage reset [GRANT_ID] # use a reset card (asks first; --yes to skip the question)
-qwen-proxy usage history          # what qwen-proxy itself sent, and the limits it met (--days N, --json)
+neura usage                  # a summary
+neura usage --json           # the /v1/usage object
+neura usage reset [GRANT_ID] # use a reset card (asks first; --yes to skip the question)
+neura usage history          # what Neura itself sent, and the limits it met (--days N, --json)
 ```
 
 <details>
@@ -501,33 +530,35 @@ It reads from Qwen's usage service (`sg-entitlement.qwen.com` and `sg-member.qwe
 - **Credits**: total, subscription and bonus, whether any are left, and the latest changes (a video costs 30).
 - **Reset cards**: each card's id, period (`7D`, `5H`, `30D`) and expiry.
 - **Chat limit**: ordinary chat has its own limit, which has no usage endpoint. When a chat turn hits it (Qwen's `quota_exhausted`), the request fails with HTTP 429, code `quota_exhausted`, a `Retry-After` header and the time it is back in the message. It is not sent again to that account and no [backup model](#backup-models-and-refusals) is tried, because the limit is the account's, not the model's. With [several accounts](docs/ACCOUNTS.md#moving-at-a-limit) and moving on, the next account of the group takes the turn. The next turn sent after that and answered clears it; so does its reset time, or a day when Qwen gave none. A request with an API key of the caller's own neither sets nor clears this limit or a model's.
-- **Model limits**: Qwen also limits some models on their own ("You've reached the limit for Qwen4-Max. Quota resets: ... Switch to another model to continue."), while other models still answer. That reply is never passed on as an answer: the request fails with HTTP 429, code `model_quota_exhausted`, the Qwen model id in `error.model`, the reset time in `error.recovers_at` (ISO, or null) and `Retry-After`, with the time filled into Qwen's text. qwen-proxy remembers it per model (`qwen4-max`, `qwen4-max-thinking`, `qwen4-max@project` are one model): until the reset time, later turns for that model are not sent to Qwen, except one turn every 15 minutes, which is sent to see whether the limit is over (a refused one ends like the others, a turn it answers clears the limit), so a wrong reset time cannot lock a model out. `Retry-After` is the time until the reset, at most 900 s (the next such turn). A reset time more than 10 days away (Qwen's longest limit is a week) or one that is not a time counts as unknown (`recovers_at` null, `Retry-After: 900`). When the limit arrives after part of a streamed answer was already sent, the stream ends with an error frame naming the limit (`model_quota_exhausted`, `model`, `recovers_at`) and Qwen's text is not sent; without streaming, or with tools, it is the 429. To have qwen-proxy switch models by itself, set backup models, for example `QWEN_PROXY_FALLBACK_MODELS=qwen3.8-max` (or `qwen4-max=qwen3.8-max` for this model only): a [backup model](#backup-models-and-refusals) then takes such a turn, also every later turn while the limit is remembered, the summary turn of a [chat rollover](#chat-reuse) included, and the client gets its answer (the switch is shown as `rate_limit`). Without one the client gets the 429. With [moving](docs/ACCOUNTS.md#moving-at-a-limit) on, the other accounts of the group are tried with the same model first. When the backups are limited too, the 429 still names the model that was asked for (its `model`, `recovers_at` and `Retry-After`), and the message lists the limited backups. The Qwen Code route is not used for it, as for the chat limit.
-- **Upload limit**: Qwen also limits how many files an account may upload in a day, whatever the model. While that limit holds, large tool results and text file attachments go into the prompt as text instead of a file. If a conversation is then too long for its model, large tool results and text files of earlier messages are shortened, the oldest first and the newest results last, each with a note in the prompt saying how much was left out (at least 2000 characters stay). What you typed is never shortened. An image, PDF or Office file of an earlier message, needed again when the conversation moves to a new Qwen chat, is replaced by a note that names it. In your newest message such a file, or a text file too long for the prompt, fails with HTTP 429, code `upload_quota_exhausted`, the approximate time it is back in `error.recovers_at` (Qwen gives whole hours; null when it gives none) and `Retry-After`. No backup model is tried, since it would need the same upload. qwen-proxy remembers the limit per account and tries one upload every 15 minutes to see whether it is over. Repeated turns with an image cost Qwen nothing meanwhile. Any other `RateLimited` answer to an upload is a short rate limit: large results of that turn still go as text, a file fails with `rate_limit_exceeded`, and the next turn tries again.
+- **Model limits**: Qwen also limits some models on their own ("You've reached the limit for Qwen4-Max. Quota resets: ... Switch to another model to continue."), while other models still answer. That reply is never passed on as an answer: the request fails with HTTP 429, code `model_quota_exhausted`, the Qwen model id in `error.model`, the reset time in `error.recovers_at` (ISO, or null) and `Retry-After`, with the time filled into Qwen's text. Neura remembers it per model (`qwen4-max`, `qwen4-max-thinking`, `qwen4-max@project` are one model): until the reset time, later turns for that model are not sent to Qwen, except one turn every 15 minutes, which is sent to see whether the limit is over (a refused one ends like the others, a turn it answers clears the limit), so a wrong reset time cannot lock a model out. `Retry-After` is the time until the reset, at most 900 s (the next such turn). A reset time more than 10 days away (Qwen's longest limit is a week) or one that is not a time counts as unknown (`recovers_at` null, `Retry-After: 900`). When the limit arrives after part of a streamed answer was already sent, the stream ends with an error frame naming the limit (`model_quota_exhausted`, `model`, `recovers_at`) and Qwen's text is not sent; without streaming, or with tools, it is the 429. To have Neura switch models by itself, set backup models, for example `QWEN_PROXY_FALLBACK_MODELS=qwen3.8-max` (or `qwen4-max=qwen3.8-max` for this model only): a [backup model](#backup-models-and-refusals) then takes such a turn, also every later turn while the limit is remembered, the summary turn of a [chat rollover](#chat-reuse) included, and the client gets its answer (the switch is shown as `rate_limit`). Without one the client gets the 429. With [moving](docs/ACCOUNTS.md#moving-at-a-limit) on, the other accounts of the group are tried with the same model first. When the backups are limited too, the 429 still names the model that was asked for (its `model`, `recovers_at` and `Retry-After`), and the message lists the limited backups. The Qwen Code route is not used for it, as for the chat limit.
+- **Upload limit**: Qwen also limits how many files an account may upload in a day, whatever the model. While that limit holds, large tool results and text file attachments go into the prompt as text instead of a file. If a conversation is then too long for its model, large tool results and text files of earlier messages are shortened, the oldest first and the newest results last, each with a note in the prompt saying how much was left out (at least 2000 characters stay). What you typed is never shortened. An image, PDF or Office file of an earlier message, needed again when the conversation moves to a new Qwen chat, is replaced by a note that names it. In your newest message such a file, or a text file too long for the prompt, fails with HTTP 429, code `upload_quota_exhausted`, the approximate time it is back in `error.recovers_at` (Qwen gives whole hours; null when it gives none) and `Retry-After`. No backup model is tried, since it would need the same upload. Neura remembers the limit per account and tries one upload every 15 minutes to see whether it is over. Repeated turns with an image cost Qwen nothing meanwhile. Any other `RateLimited` answer to an upload is a short rate limit: large results of that turn still go as text, a file fails with `rate_limit_exceeded`, and the next turn tries again.
 
 `GET /v1/usage` (`?refresh=1` reads now) returns `{available, plan: {tier, expires, status}, agent: {remaining_percent, resets_at, low}, credits: {total, subscription, bonus, any_left, history}, reset_cards: [{id, period, expires}], chat: {exhausted, recovers_at}, models: [{model, exhausted, recovers_at, seen_at, message}], uploads: {exhausted, recovers_at, seen_at, message}, updated_at, errors: {part: message}}` (`models` lists each model whose limit Qwen reported and that is not back yet; `message` is Qwen's text with the time filled in; `uploads` is the upload limit). `/health` has the same as `usage`, without the history. It is the usage of the server's own login (the browser's, or `QWEN_API_KEY`).
 
-**Reset cards.** A reset card restores the **weekly Agent limit only**; it does not touch the chat limit. qwen-proxy never uses one by itself. You can use one:
+**Reset cards.** A reset card restores the **weekly Agent limit only**; it does not touch the chat limit. Neura never uses one by itself. You can use one:
 
-- with `qwen-proxy usage reset`. It asks `Use reset card <id> (<period>, expires <date>)? It restores the weekly Agent limit only. [y/N]`, and refuses without a terminal unless you pass `--yes`;
+- with `neura usage reset`. It asks `Use reset card <id> (<period>, expires <date>)? It restores the weekly Agent limit only. [y/N]`, and refuses without a terminal unless you pass `--yes`;
 - in the dashboard (type `USE <id>`);
-- or with `POST /v1/usage/reset` and the body `{"grant_id": "...", "confirm": true}`. That API route answers 403 `reset_disabled` until you run `qwen-proxy config set QWEN_PROXY_ALLOW_API_RESET 1`; the dashboard cannot change that setting.
+- or with `POST /v1/usage/reset` and the body `{"grant_id": "...", "confirm": true}`. That API route answers 403 `reset_disabled` until you run `neura config set QWEN_PROXY_ALLOW_API_RESET 1`; the dashboard cannot change that setting.
 
 Every use is logged at WARNING.
 
 </details>
 
-### What qwen-proxy sent
+<a id="what-qwen-proxy-sent"></a>
 
-Qwen has no usage meter for ordinary chat, so qwen-proxy keeps its own record in `~/.qwen-proxy/sends.db` (next to `config.env`). **History** on the dashboard's Overview shows it per account and model, for up to the last 180 days, and `qwen-proxy usage history` prints it: how much was sent, and how much went out between one limit and the next. It asks Qwen nothing, and it knows only what went through this proxy: chats in Qwen's own page or app count toward the same limits and are not in it. It says `not enough data yet` where a percentage of the chat limit would be, because Qwen does not publish that limit.
+### What Neura sent
+
+Qwen has no usage meter for ordinary chat, so Neura keeps its own record in `~/.neura/sends.db` (next to `config.env`). **History** on the dashboard's Overview shows it per account and model, for up to the last 180 days, and `neura usage history` prints it: how much was sent, and how much went out between one limit and the next. It asks Qwen nothing, and it knows only what went through this proxy: chats in Qwen's own page or app count toward the same limits and are not in it. It says `not enough data yet` where a percentage of the chat limit would be, because Qwen does not publish that limit.
 
 For each web chat model it also estimates how much of the limit is used: `about 41-73 % (low confidence)`. Qwen has no meter for this, so it is learned from your own limits: what was sent between the end of one and the start of the next. It stays "not enough data yet" until three such periods are recorded that are within a factor of two of each other. The confidence is never above low.
 
 - It is a range on purpose. Nobody knows how long Qwen counts, or whether it counts turns or tokens.
-- Left out: a limit met more than an hour after the last send or after fewer than 10 sends (something other than qwen-proxy reached it), a period with a chat limit of the whole account inside, and one so long that the count may have started again unseen.
-- It counts only what went through qwen-proxy. Use of the same login on Qwen's website is not included. If that changes a lot, the amounts differ and no share is shown; if it is always about the same, the limit shown is what is left for qwen-proxy, not Qwen's own.
+- Left out: a limit met more than an hour after the last send or after fewer than 10 sends (something other than Neura reached it), a period with a chat limit of the whole account inside, and one so long that the count may have started again unseen.
+- It counts only what went through Neura. Use of the same login on Qwen's website is not included. If that changes a lot, the amounts differ and no share is shown; if it is always about the same, the limit shown is what is left for Neura, not Qwen's own.
 - It assumes that Qwen has not changed the limit, and that nobody who took a part of it stopped. Neither can be known before it shows: while less is sent than the old limit, a doubled limit makes the share twice too high. Once more was sent than the old limit allowed, no share is shown until the limit was reached a few more times.
 - If Qwen counts by fixed hours of the clock, or frees the limit bit by bit, the share can be wrong.
-- `at least 36 %`: nothing at all was recorded for an hour or more in this period (a break, qwen-proxy did not run), or `QWEN_PROXY_SEND_LOG=0` is set, so more can have been used. This is only shown while no new period can have begun since the last limit ended, which is as long as the longest wait Qwen has announced so far.
+- `at least 36 %`: nothing at all was recorded for an hour or more in this period (a break, Neura did not run), or `QWEN_PROXY_SEND_LOG=0` is set, so more can have been used. This is only shown while no new period can have begun since the last limit ended, which is as long as the longest wait Qwen has announced so far.
 - No share is shown after that, so not after a night: a message on Qwen's website in the pause would have begun a period that nobody sees. It comes back, as a range, once the pause is longer ago than that wait. There is none either when the chat limit of the whole account was reached in between, or the computer's clock was set back. What was sent and where the limit was before are still shown. A pause under an hour is not noticed.
 
 <details>
@@ -540,50 +571,50 @@ For each web chat model it also estimates how much of the limit is used: `about 
 
 Rows are kept for 180 days, and the oldest quarter is dropped sooner when the file is over 100 MB (a limit that still holds stays). A file that is damaged or in an older format is renamed to `sends.db.corrupt-<time>` and a new one is started. If it only lacks its last byte, which an earlier version could cut off on Windows, the byte is put back and nothing is lost; the file as it was stays under that name. If the file cannot be written, requests go on, one warning is logged, and what is sent meanwhile is missing from the record.
 
-`qwen-proxy config set QWEN_PROXY_SEND_LOG 0` turns it off; then nothing is written. Delete `sends.db` to drop what is there.
+`neura config set QWEN_PROXY_SEND_LOG 0` turns it off; then nothing is written. Delete `sends.db` to drop what is there.
 
 </details>
 
 ## Login and tokens
 
-On the web route, qwen-proxy needs a chat.qwen.ai login. There are three ways to give it one:
+On the web route, Neura needs a chat.qwen.ai login. There are three ways to give it one:
 
 | Login | How | Good for |
 |---|---|---|
-| [Chrome login](#chrome-login-default) (default) | `qwen-proxy warmup`, then log in in that window | Everyday use. The supported and tested way. |
-| [Qwen API key](#api-keys) | Copy a key with the bookmarklet, then `qwen-proxy config set QWEN_API_KEY <key>` | Using an account other than the Chrome profile's, or [browser-less mode](#browser-less-mode) |
+| [Chrome login](#chrome-login-default) (default) | `neura warmup`, then log in in that window | Everyday use. The supported and tested way. |
+| [Qwen API key](#api-keys) | Copy a key with the bookmarklet, then `neura config set QWEN_API_KEY <key>` | Using an account other than the Chrome profile's, or [browser-less mode](#browser-less-mode) |
 | [Browser-less mode](#browser-less-mode) | `QWEN_BROWSER=0` plus an API key | Machines without a browser. Lightly tested. |
 
-The [Qwen Code route](#qwen-code-route) has its own login, `qwen-proxy code login`.
+The [Qwen Code route](#qwen-code-route) has its own login, `neura code login`.
 
-To keep more than one Qwen login and choose one per request or per project, see [Several Qwen accounts](docs/ACCOUNTS.md). Using several accounts may be against Qwen's terms. To [check two real accounts](docs/LIVE_TEST.md), open **Overview → Checks → Live check** and start with `look` (in a terminal: `qwen-proxy live-check look`). **Copy report** takes only the report to share. Keep the directions private.
+To keep more than one Qwen login and choose one per request or per project, see [Several Qwen accounts](docs/ACCOUNTS.md). Using several accounts may be against Qwen's terms. To [check two real accounts](docs/LIVE_TEST.md), open **Overview → Checks → Live check** and start with `look` (in a terminal: `neura live-check look`). **Copy report** takes only the report to share. Keep the directions private.
 
 ### Chrome login (default)
 
-With `QWEN_BROWSER=1` (the default), web chats run inside the attached chat.qwen.ai tab. Both `qwen-proxy warmup` and the server check DevTools port 9222 first. The browser and profile settings apply only when launching a browser.
+With `QWEN_BROWSER=1` (the default), web chats run inside the attached chat.qwen.ai tab. Both `neura warmup` and the server check DevTools port 9222 first. The browser and profile settings apply only when launching a browser.
 
-**Dedicated profile.** Keep the default `~/.qwen/browser-profile` or set `QWEN_BROWSER_PROFILE` to a dedicated folder. Absolute paths are unchanged. Relative paths now start at `~/.qwen-proxy`, not the shell's working directory. No files are moved. To keep the old location, set its absolute path. Where supported, the proxy requests `0700` only for a new profile folder, not its parents or existing directories.
+**Dedicated profile.** Keep the default `~/.qwen/browser-profile` or set `QWEN_BROWSER_PROFILE` to a dedicated folder. Absolute paths are unchanged. Relative paths start at the selected data directory (`~/.neura` on fresh installs), not the shell's working directory. No files are moved. To keep the old location, set its absolute path. Where supported, the proxy requests `0700` only for a new profile folder, not its parents or existing directories.
 
 **If Chrome won't start**, check that the reported profile path is a directory you can read and write. If Chrome exits before DevTools opens, check whether another process is using that dedicated profile.
 
 - **Log in about once a month.** Your chat.qwen.ai login lasts about 30 days. After that, requests fail with 401 `invalid_api_key` and a message asking you to log in again in the proxy's Chrome, unless [`QWEN_PROXY_AUTO_LOGIN`](#logging-back-in) does it for you.
-- **The 15-minute access token renews itself.** When Qwen answers 401 because the tab's access token expired, qwen-proxy renews it inside the tab, the way the page does, and sends the request once more.
+- **The 15-minute access token renews itself.** When Qwen answers 401 because the tab's access token expired, Neura renews it inside the tab, the way the page does, and sends the request once more.
 
 ### Choosing the browser
 
-Without a choice, qwen-proxy launches the first browser it finds, in this order: Chrome, Chromium, Edge, Brave. To pick one, choose it in the dashboard's Settings (*Browser path*) and restart. It has a sign-in of its own, so you may have to sign in to Qwen again. The path of a program can only be set with a command:
+Without a choice, Neura launches the first browser it finds, in this order: Chrome, Chromium, Edge, Brave. To pick one, choose it in the dashboard's Settings (*Browser path*) and restart. It has a sign-in of its own, so you may have to sign in to Qwen again. The path of a program can only be set with a command:
 
 ```powershell
-qwen-proxy --browser edge                                   # this run only
-qwen-proxy config set QWEN_PROXY_BROWSER_PATH edge          # every run
-qwen-proxy config set QWEN_PROXY_BROWSER_PATH "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+neura --browser edge                                   # this run only
+neura config set QWEN_PROXY_BROWSER_PATH edge          # every run
+neura config set QWEN_PROXY_BROWSER_PATH "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
 ```
 
-`qwen-proxy warmup --browser edge` works the same way. Firefox and Safari are refused, because they do not offer the Chrome DevTools Protocol. If a browser already listens on port 9222, qwen-proxy uses that one and logs that your choice was not used; close it first to switch.
+`neura warmup --browser edge` works the same way. Firefox and Safari are refused, because they do not offer the Chrome DevTools Protocol. If a browser already listens on port 9222, Neura uses that one and logs that your choice was not used; close it first to switch.
 
 ### Captchas
 
-By default qwen-proxy leaves every captcha to you. When Qwen shows one in the tab, qwen-proxy brings the browser window to the front, beeps every 30 s, and waits up to 3 minutes for you to solve it. Then it continues the request.
+By default Neura leaves every captcha to you. When Qwen shows one in the tab, Neura brings the browser window to the front, beeps every 30 s, and waits up to 3 minutes for you to solve it. Then it continues the request.
 
 A client that gives up and asks again meets the same captcha. The beep then goes on, but the window comes forward and your phone is alerted only once in 3 minutes. What did not get through is tried again when a client comes back, and every 15 s while one waits. A new captcha, or one on another account, does both at once.
 
@@ -626,7 +657,7 @@ Get a **CAPTCHA needed** alert when the web route is waiting for manual verifica
    - **Mobile app:** Install ntfy and allow notifications. On Android the dashboard's link opens the app and subscribes; on iPhone, add the topic by its name.
 3. Choose what a tap opens (`QWEN_PROXY_NTFY_TARGET`) and send a test alert. The page says whether the server took it.
 
-In a terminal: `qwen-proxy config set QWEN_PROXY_NTFY_URL "https://<server>/<topic>"`, a restart, then `qwen-proxy notify-test`. Your own HTTPS ntfy server works the same way, also on the page.
+In a terminal: `neura config set QWEN_PROXY_NTFY_URL "https://<server>/<topic>"`, a restart, then `neura notify-test`. Your own HTTPS ntfy server works the same way, also on the page.
 
 - **`verify` (default):** Opens [the verification page](#verification-from-a-phone) at `http://<WG_IP>:<port>/ui#verify` over your VPN only when `QWEN_PROXY_WIREGUARD` is configured, the dashboard is enabled and the port is known. Otherwise the alert is text-only. The alert of an added account opens that account's page (`/ui#verify/<account id>`); its id is all the alert says about it. If a cross-site link is blocked, open the address directly or use a bookmark. Keep the dashboard's origin checks enabled.
 - **`jump` (no WireGuard on the phone):** Links directly to [Jump Desktop web](https://app.jumpdesktop.com/) without sharing a private address. Sign in and select your Mac running Jump Desktop Connect 7 or later. No mobile app is needed.
@@ -635,9 +666,9 @@ In a terminal: `qwen-proxy config set QWEN_PROXY_NTFY_URL "https://<server>/<top
 <details>
 <summary><b>Details:</b> the slider solver, hard blocks, backoff, and the <code>captcha</code> fields of <code>/health</code></summary>
 
-When Qwen shows a captcha in the tab, qwen-proxy:
+When Qwen shows a captcha in the tab, Neura:
 
-- with `QWEN_PROXY_CAPTCHA_SOLVE=1` only, and only for the slider captcha, first drags the slider itself, once (`QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS=2` allows a second drag after the slider snapped back or said it failed). It presses nothing but the slider handle and never types. When the slider passes, the page sends the waiting request again by itself. When it does not, or the captcha is another kind, qwen-proxy goes on as below, as if the solver were off (a hard block is different, see below),
+- with `QWEN_PROXY_CAPTCHA_SOLVE=1` only, and only for the slider captcha, first drags the slider itself, once (`QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS=2` allows a second drag after the slider snapped back or said it failed). It presses nothing but the slider handle and never types. When the slider passes, the page sends the waiting request again by itself. When it does not, or the captcha is another kind, Neura goes on as below, as if the solver were off (a hard block is different, see below),
 - brings the browser window to the front (`QWEN_PROXY_CAPTCHA_FOCUS`, or `--no-captcha-focus` to turn it off). For the same captcha it does so again after 3 minutes, or when a client comes back and the window of another account came forward since,
 - beeps, and repeats the beep every 30 s (`QWEN_PROXY_CAPTCHA_SOUND`, or `--no-captcha-sound`),
 - waits up to 3 minutes for you to solve it, then continues the request.
@@ -646,7 +677,7 @@ When Qwen shows a captcha in the tab, qwen-proxy:
 
 **When the solver's drag fails,** nc.js always moves on to a harder challenge. `captcha.solver.last` and the log say which: `escalated:100` (click the characters), `escalated:200` (type the image code), `escalated:260` (pick the images) or `blocked:300` (hard block). `failed` means none showed within 3 s.
 
-**Backoff.** After a captcha, and when the chat.qwen.ai tab reloads under two requests within 5 minutes, qwen-proxy spaces its requests to Qwen `QWEN_PROXY_BACKOFF` seconds apart (default 5) for the next 5 minutes. `QWEN_PROXY_BACKOFF=0` turns this off.
+**Backoff.** After a captcha, and when the chat.qwen.ai tab reloads under two requests within 5 minutes, Neura spaces its requests to Qwen `QWEN_PROXY_BACKOFF` seconds apart (default 5) for the next 5 minutes. `QWEN_PROXY_BACKOFF=0` turns this off.
 
 **What `/health` shows.** While it waits, `GET /health` shows `captcha.pending: true` with the seconds `remaining`, and a streaming response keeps sending `: keep-alive` comments.
 
@@ -660,7 +691,7 @@ If the captcha is not solved in time, the request fails with 503 `captcha_requir
 
 ### Logging back in
 
-When the Chrome tab is logged out (no login in the tab, or Qwen refuses to renew it), requests run as a guest or fail with 401 until someone logs in. With `QWEN_PROXY_AUTO_LOGIN`, qwen-proxy logs the tab back in by itself, once, before it sends the request:
+When the Chrome tab is logged out (no login in the tab, or Qwen refuses to renew it), requests run as a guest or fail with 401 until someone logs in. With `QWEN_PROXY_AUTO_LOGIN`, Neura logs the tab back in by itself, once, before it sends the request:
 
 | `QWEN_PROXY_AUTO_LOGIN` | What it does |
 |---|---|
@@ -669,7 +700,7 @@ When the Chrome tab is logged out (no login in the tab, or Qwen refuses to renew
 | `password` | Fills Qwen's own email and password form with `QWEN_PROXY_LOGIN_EMAIL` and `QWEN_PROXY_LOGIN_PASSWORD` and clicks "Log in". Without both set, it logs a warning at start and does nothing. A password Qwen refused is not sent again until the email or password changes, also after a restart (a retried wrong password can lock the account). |
 
 ```powershell
-qwen-proxy config set QWEN_PROXY_AUTO_LOGIN google
+neura config set QWEN_PROXY_AUTO_LOGIN google
 ```
 
 <details>
@@ -678,8 +709,8 @@ qwen-proxy config set QWEN_PROXY_AUTO_LOGIN google
 Anything it cannot finish (a Google password, 2FA or consent page, a code step, a captcha, a wrong password, 30 s without a login) goes to you like a captcha: the window to the front, a beep every 30 s, a [mobile alert](#mobile-alerts-with-ntfy) if you use them, and up to 3 minutes to log in.
 
 - One attempt per logout, then none for 10 minutes. A tab that turns out to be logged in already starts no wait.
-- The wait and the refused password are kept in `relogin_state.json` next to the config file (the time of the last attempt and a salted fingerprint, never the email or password), so a restart or a second qwen-proxy keeps to them.
-- `qwen-proxy doctor`, `qwen-proxy usage`, the dashboard and the start only check the login; the first chat request logs back in.
+- The wait and the refused password are kept in `relogin_state.json` next to the config file (the time of the last attempt and a salted fingerprint, never the email or password), so a restart or a second Neura keeps to them.
+- `neura doctor`, `neura usage`, the dashboard and the start only check the login; the first chat request logs back in.
 - The activity tick stays off the tab meanwhile.
 - `/health` shows `login: {method, attempts, last, reason, cooldown, running, waiting}` (never the email or password). `waiting` is null, or `{since, waited, remaining}` in seconds while it waits for you. `last` is `logged_in`, `by_person`, `already`, `failed`, `cooldown`, `no_credentials` or `refused`.
 
@@ -687,7 +718,7 @@ Anything it cannot finish (a Google password, 2FA or consent page, a code step, 
 
 ### Running unattended
 
-In browser mode Qwen's own page signs every request for qwen-proxy (its Aliyun anti-bot module, "baxia"), so a captcha mostly means the page had too little to sign with. To make captchas rarer when nobody is at the machine, qwen-proxy does what the site itself does:
+In browser mode Qwen's own page signs every request for Neura (its Aliyun anti-bot module, "baxia"), so a captcha mostly means the page had too little to sign with. To make captchas rarer when nobody is at the machine, Neura does what the site itself does:
 
 - waits for the page's anti-bot module before each request,
 - sends the site's own headers,
@@ -703,9 +734,9 @@ What helps most on your side: keep the chat.qwen.ai tab in a window of its own a
 
 - **It waits for the page's anti-bot module.** Before a request to chat.qwen.ai, and again after the tab loads or reloads, it waits (up to 10 s, checking every 0.2 s) until the page reports its anti-bot module ready, the same check the site makes before its own protected calls. Captchas in our logs came on the first chat after a start, sent without that wait. If the module never gets ready, a warning is logged once for that page load and requests go on.
 - **It sends the site's headers.** Each request carries `Accept: application/json`, a new `X-Request-Id`, `Timezone` and `Accept-Language` as the page would set them (time zone and language read from the page once per page load), and, on chat completions only, `X-Accel-Buffering: no`. It never adds the anti-bot header `bx-ua` itself: the page's module only signs a request that does not have one.
-- **It keeps the tab lightly active.** While qwen-proxy runs, it moves the mouse over the tab `QWEN_PROXY_ACTIVITY` times a minute (default 4) and gives the chat input focus about once a minute, only when nothing else on the page has the focus. It never clicks and never types. It pauses while a request runs or a captcha is up (also one another qwen-proxy on the same tab waits on). `QWEN_PROXY_ACTIVITY=0` turns it off.
+- **It keeps the tab lightly active.** While Neura runs, it moves the mouse over the tab `QWEN_PROXY_ACTIVITY` times a minute (default 4) and gives the chat input focus about once a minute, only when nothing else on the page has the focus. It never clicks and never types. It pauses while a request runs or a captcha is up (also one that another Neura instance on the same tab waits on). `QWEN_PROXY_ACTIVITY=0` turns it off.
 - **It spaces out bursts of new chats.** On top of `QWEN_PROXY_MIN_INTERVAL`, a send that creates a new chat waits a random 0.2 to 1.5 times `QWEN_PROXY_NEWCHAT_JITTER` seconds (default 1.0) after the last send. Follow-ups in an existing chat are not delayed, and an idle gap longer than that is not lengthened.
-- **It keeps the tab awake.** On every attach and page load it turns on focus emulation for the tab (`Emulation.setFocusEmulationEnabled`), so the page reports itself focused while qwen-proxy is attached; it does not make a hidden tab visible. A Chrome that qwen-proxy launches itself also gets `--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows`, so a covered or background window keeps running at full speed. A Chrome you started is left as it is; qwen-proxy logs a hint once: keep the chat.qwen.ai tab in a window of its own and do not minimise it. Chrome slows down timers in a hidden tab (another tab in front, or the window minimised), and Qwen's anti-bot checks run on such timers. The one captcha whose tab state we could check came while the tab was hidden and unfocused.
+- **It keeps the tab awake.** On every attach and page load it turns on focus emulation for the tab (`Emulation.setFocusEmulationEnabled`), so the page reports itself focused while Neura is attached; it does not make a hidden tab visible. A Chrome that Neura launches itself also gets `--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows`, so a covered or background window keeps running at full speed. A Chrome you started is left as it is; Neura logs a hint once: keep the chat.qwen.ai tab in a window of its own and do not minimise it. Chrome slows down timers in a hidden tab (another tab in front, or the window minimised), and Qwen's anti-bot checks run on such timers. The one captcha whose tab state we could check came while the tab was hidden and unfocused.
 - **It never moves the mouse into a hidden tab.** Before each activity tick it reads the tab. When the page says it is hidden (`document.visibilityState`), or its window is minimised (CDP `Browser.getWindowForTarget`; focus emulation cannot hide that), the tick is skipped.
 - **It records how the tab was.** Each send to Qwen records whether the tab was hidden, `document.hasFocus()`, and the seconds since the page's last input (yours or the proxy's) and since the proxy's own last mouse move, at no extra cost (the readiness check reads them). They show in the dashboard's request details and at DEBUG in the log. At a captcha they are logged at INFO and counted in `/health` `captcha.tab` (hidden versus visible).
 
@@ -713,7 +744,7 @@ What helps most on your side: keep the chat.qwen.ai tab in a window of its own a
 
 ### When Qwen stalls
 
-Sometimes Qwen accepts a turn and then sends nothing usable for minutes: one turn on the web route took 299 s, 287 of them silent before the answer. qwen-proxy now notices. Once Qwen's first byte has arrived, a turn whose reply sends no thinking, answer or tool call for `QWEN_PROXY_STALL_TIMEOUT` seconds (default 120) is stopped and sent once more in a new chat with the whole history. If that stalls too, the turn goes to [Qwen Code](#qwen-code-route) when `QWEN_CODE_MODE` would send it there during a captcha, or else it fails with a 504 that says how long Qwen was silent. `0` turns the guard off.
+Sometimes Qwen accepts a turn and then sends nothing usable for minutes: one turn on the web route took 299 s, 287 of them silent before the answer. Neura now notices. Once Qwen's first byte has arrived, a turn whose reply sends no thinking, answer or tool call for `QWEN_PROXY_STALL_TIMEOUT` seconds (default 120) is stopped and sent once more in a new chat with the whole history. If that stalls too, the turn goes to [Qwen Code](#qwen-code-route) when `QWEN_CODE_MODE` would send it there during a captcha, or else it fails with a 504 that says how long Qwen was silent. `0` turns the guard off.
 
 <details>
 <summary><b>Details:</b> what counts, what it costs, what is logged</summary>
@@ -736,7 +767,7 @@ To get one, create a bookmark with this URL, open chat.qwen.ai while logged in, 
 javascript:(async()=>{if(location.host!=='chat.qwen.ai'){location.href='https://chat.qwen.ai/';return}try{const v=(document.documentElement.outerHTML.match(/qwen-chat-fe\/([\d.]+)\//)||[])[1]||'0.3.65';const r=await fetch('https://auth.qwen.ai/api/v2/auths/refresh',{credentials:'include',headers:{source:'web',Version:v,Timezone:new Date().toString().replace(/\s*\(.*\)\s*$/,''),'x-request-origin':location.origin}});const j=await r.json().catch(()=>null);const d=j&&j.data;if(!j||!j.success||!d||!d.access_token||!d.refresh_token){alert('qwen-proxy: could not read the tokens (HTTP '+r.status+'). Log in to chat.qwen.ai and try again.');return}const k=btoa(d.access_token+'|'+d.refresh_token);try{await navigator.clipboard.writeText(k);alert('qwen-proxy API key copied to the clipboard.')}catch(e){prompt('qwen-proxy API key:',k)}}catch(e){alert('qwen-proxy: '+e.message)}})();
 ```
 
-Store it with `qwen-proxy config set QWEN_API_KEY <key>`, or set `QWEN_API_KEY` in the environment or a `.env` file. Treat a key like a password. `~/.qwen-proxy/config.env` and `.env` hold it in plain text; keep `.env` out of version control.
+Store it with `neura config set QWEN_API_KEY <key>`, or set `QWEN_API_KEY` in the environment or a `.env` file. Treat a key like a password. `~/.neura/config.env` and `.env` hold it in plain text; keep `.env` out of version control.
 
 <details>
 <summary><b>Details:</b> accepted key forms, refresh and revocation, and per-request keys</summary>
@@ -749,7 +780,7 @@ Accepted forms:
 
 Any of them may start with `Bearer `.
 
-- When a request finds the access token less than 4 minutes from expiring, qwen-proxy refreshes it in the background and the request goes on with the current token. From 2 minutes before it expires (no request came earlier, or the background refresh failed, which logs one WARNING) the request itself waits for the refresh. It is also refreshed once after a 401. Refreshed tokens are kept in memory only.
+- When a request finds the access token less than 4 minutes from expiring, Neura refreshes it in the background and the request goes on with the current token. From 2 minutes before it expires (no request came earlier, or the background refresh failed, which logs one WARNING) the request itself waits for the refresh. It is also refreshed once after a 401. Refreshed tokens are kept in memory only.
 - The refresh token lasts about 30 days and is not rotated. When it has expired, requests fail with 401 `invalid_api_key`: run the bookmarklet again and replace the key.
 - Qwen also revokes the refresh token early, apparently when the browser session the key was copied from renews its login or logs out. Requests then fail with 401 `key_revoked`, and the server log says so once at WARNING. Copy a new key, or use the Chrome login.
 - In Chrome mode the refresh runs inside the chat.qwen.ai tab.
@@ -760,22 +791,22 @@ Any of them may start with `Bearer `.
 
 ### Browser-less mode
 
-With `QWEN_BROWSER=0`, qwen-proxy talks to chat.qwen.ai over plain HTTP, with the WAF headers and cookies a browser would send built locally. No browser is started, so there is no Chrome login: give it an [API key](#api-keys).
+With `QWEN_BROWSER=0`, Neura talks to chat.qwen.ai over plain HTTP, with the WAF headers and cookies a browser would send built locally. No browser is started, so there is no Chrome login: give it an [API key](#api-keys).
 
 ```powershell
-qwen-proxy config set QWEN_BROWSER 0
-qwen-proxy config set QWEN_API_KEY <key from the bookmarklet>
-qwen-proxy
+neura config set QWEN_BROWSER 0
+neura config set QWEN_API_KEY <key from the bookmarklet>
+neura
 ```
 
-> **Lightly tested.** Chrome mode is the supported and tested way to run qwen-proxy. In browser-less mode, expect to copy a new key often, or use Chrome mode.
+> **Lightly tested.** Chrome mode is the supported and tested way to run Neura. In browser-less mode, expect to copy a new key often, or use Chrome mode.
 
 <details>
 <summary><b>Details:</b> the test results, guests, challenges and uploads</summary>
 
 **Tested status (2026-12-17).** Browser-less mode was tried with one `QWEN_API_KEY`, and it worked only while the key's own access token was valid (about 15 minutes). By the time we tested further, Qwen had already revoked that key's refresh token, apparently because the browser session it was copied from had renewed its login, so every request failed with 401 `key_revoked`. A full chat in browser-less mode was not completed in that test. No firewall challenge was seen on the direct calls that were made.
 
-- Without a key in the settings, qwen-proxy prints a note at startup, and each request must carry its own key; a request with none runs as a guest.
+- Without a key in the settings, Neura prints a note at startup, and each request must carry its own key; a request with none runs as a guest.
 - Nobody can solve a captcha in this mode. When Qwen's WAF answers with a challenge, the request fails with 502 `upstream_error` ("browser-less mode cannot pass a challenge, try QWEN_BROWSER=1"); a challenged token refresh fails with 503 `captcha_required`.
 - Uploads, image edits, video and speech use the same HTTP connection.
 
@@ -783,7 +814,7 @@ qwen-proxy
 
 ## Qwen Projects
 
-By default every request opens a chat in your chat.qwen.ai chat list. qwen-proxy can put its chats in a Qwen Project instead: one fixed project, or one chosen per request.
+By default every request opens a chat in your chat.qwen.ai chat list. Neura can put its chats in a Qwen Project instead: one fixed project, or one chosen per request.
 
 | Way to pick the project | Turn it on with | Missing project |
 |---|---|---|
@@ -794,11 +825,11 @@ By default every request opens a chat in your chat.qwen.ai chat list. qwen-proxy
 
 All of this is on the dashboard's **Projects** tab: *Make default*, *Folder*, and under *Routing* the switches *By model id* (`QWEN_PROJECT_HEADER`) and *By the agent's folder* (`QWEN_PROJECT_FROM_PROMPT`).
 
-**Keep the project's instruction and files empty.** Qwen applies them to every chat in the project, so replies change. If the project has either, qwen-proxy logs a warning and shows it as `project.warning` in `/health`.
+**Keep the project's instruction and files empty.** Qwen applies them to every chat in the project, so replies change. If the project has either, Neura logs a warning and shows it as `project.warning` in `/health`.
 
 ### Default project
 
-Set `QWEN_PROJECT=<name>` (up to 150 characters). qwen-proxy creates the project on first use, with no instruction and no files, and finds it by name after that. To use an existing project without ever creating one, set `QWEN_PROJECT_ID=<id>`; when both are set, the id is used.
+Set `QWEN_PROJECT=<name>` (up to 150 characters). Neura creates the project on first use, with no instruction and no files, and finds it by name after that. To use an existing project without ever creating one, set `QWEN_PROJECT_ID=<id>`; when both are set, the id is used.
 
 ### Per-request projects
 
@@ -808,7 +839,7 @@ Set `QWEN_PROJECT=<name>` (up to 150 characters). qwen-proxy creates the project
 
 ### Project from the system prompt
 
-Set `QWEN_PROJECT_FROM_PROMPT=1` and qwen-proxy looks for `project directory: <path>` in the system or developer messages. It takes the path's last part (`D:\code\my-app` gives `my-app`) as the project name. The path ends at the first space unless it is in quotes or backticks.
+Set `QWEN_PROJECT_FROM_PROMPT=1` and Neura looks for `project directory: <path>` in the system or developer messages. It takes the path's last part (`D:\code\my-app` gives `my-app`) as the project name. The path ends at the first space unless it is in quotes or backticks.
 
 - To choose names yourself, map directories: `QWEN_PROJECT_MAP='D:\code\my-app=my-app;/home/me/other=other'`. Paths match case-insensitively, with `\` and `/` treated the same and trailing slashes ignored. Mapped names are created when missing.
 - An unmapped name is created only if it is in `QWEN_PROJECTS_ALLOWED`. Otherwise it is used only if that project already exists.
@@ -824,8 +855,8 @@ Set `QWEN_PROJECT_FROM_PROMPT=1` and qwen-proxy looks for `project directory: <p
 - Each resolved project is logged with its source (`header`, `suffix`, `prompt` or `default`), and `/health` shows the last one as `project.last`.
 - The project is resolved before any output, so a refusal is a plain HTTP 400 even on a streaming request.
 - Images, video and speech follow the same rules except the prompt directory, as they have no system prompt.
-- Qwen limits the number of projects per account (10 when the account's limit cannot be read). At the limit, qwen-proxy answers 400 `project_limit_reached` instead of creating one.
-- A cached project id is checked again after 60 s, in the background: the request that finds the check due goes on with the cached id. If you delete the project on chat.qwen.ai, qwen-proxy notices with that check and resolves or creates it again on the next request. So after a deletion one more turn (and any sent while the check runs) still goes out with the old project id, which Qwen accepts without an error. Deleting a project on chat.qwen.ai deletes its chats.
+- Qwen limits the number of projects per account (10 when the account's limit cannot be read). At the limit, Neura answers 400 `project_limit_reached` instead of creating one.
+- A cached project id is checked again after 60 s, in the background: the request that finds the check due goes on with the cached id. If you delete the project on chat.qwen.ai, Neura notices with that check and resolves or creates it again on the next request. So after a deletion one more turn (and any sent while the check runs) still goes out with the old project id, which Qwen accepts without an error. Deleting a project on chat.qwen.ai deletes its chats.
 
 </details>
 
@@ -833,7 +864,7 @@ Set `QWEN_PROJECT_FROM_PROMPT=1` and qwen-proxy looks for `project directory: <p
 
 For separate agents, send a distinct `X-Agent-Id` per agent and optionally `X-Project-Id` per workspace. These scope local history, not access permissions. See [conversation IDs](docs/PROVIDERS.md#keep-conversations-apart) and [retry keys](docs/PROVIDERS.md#retries-and-recovery). The rules below describe Qwen web.
 
-OpenAI clients resend the whole conversation every turn. When a request continues a conversation qwen-proxy already answered (the same earlier messages, followed by the reply it returned), it posts only the new messages (a user message or tool results) into the same Qwen chat. It is on by default; `QWEN_REUSE_CHATS=0` sends every request to a new chat.
+OpenAI clients resend the whole conversation every turn. When a request continues a conversation Neura already answered (the same earlier messages, followed by the reply it returned), it posts only the new messages (a user message or tool results) into the same Qwen chat. It is on by default; `QWEN_REUSE_CHATS=0` sends every request to a new chat.
 
 <details>
 <summary><b>Details:</b> when a new chat starts, size caps, retries, and <code>conversation_id</code></summary>
@@ -855,28 +886,28 @@ Every chat response also carries two extra fields, `conversation_id` and `parent
 
 ## Chat titles and cleanup
 
-Every request that starts a Qwen chat leaves it in your chat.qwen.ai history. qwen-proxy names each chat it creates after what you asked (for example `my-app: Fix the failing build`), records it, and lets you delete old ones. It never deletes anything automatically, and it never touches chats you started in the web app.
+Every request that starts a Qwen chat leaves it in your chat.qwen.ai history. Neura names each chat it creates after what you asked (for example `my-app: Fix the failing build`), records it, and lets you delete old ones. It never deletes anything automatically, and it never touches chats you started in the web app.
 
 **On the [dashboard](#dashboard)**, tab **Qwen chats**: **Delete chats unused for 7 days** says how many there are, asks once and shows how far it is. You can change the days. With [several accounts](docs/ACCOUNTS.md) it covers all of them or the one you choose; an account whose Chrome is not open keeps its chats until you open it. You can also select individual chats.
 
 To fix empty titles, `Untitled chat` or titles starting with `[`, tick the chats and choose **Preview titles**. Compare the changes before confirming **Rename**. The preview uses the local record, not Qwen's current title: **renaming can overwrite edits made on chat.qwen.ai**. The dashboard skips chats without a saved request. Without a confirmed original login, older records can only be forgotten here.
 
-**Only the Qwen login that made a chat can delete it.** Cleanup never starts Chrome or signs you in. If somebody else is signed in, use the original login and try again. If qwen-proxy couldn't confirm the login at creation, including for older records, delete the chat yourself on chat.qwen.ai. **Forget** removes the local record and stops this server from automatically reusing that chat. It stays on chat.qwen.ai, so a client can still ask for it explicitly by `conversation_id`. A turn still running on this server keeps its chat.
+**Only the Qwen login that made a chat can delete it.** Cleanup never starts Chrome or signs you in. If somebody else is signed in, use the original login and try again. If Neura couldn't confirm the login at creation, including for older records, delete the chat yourself on chat.qwen.ai. **Forget** removes the local record and stops this server from automatically reusing that chat. It stays on chat.qwen.ai, so a client can still ask for it explicitly by `conversation_id`. A turn still running on this server keeps its chat.
 
 In a terminal, for the default account:
 
 ```powershell
-qwen-proxy chats list                       # recorded chats of the current login, least recently used first
-qwen-proxy chats prune --dry-run            # candidates, without asking Qwen
-qwen-proxy chats prune                      # delete chats unused for 7 days, after a y/N prompt
+neura chats list                       # recorded chats of the current login, least recently used first
+neura chats prune --dry-run            # candidates, without asking Qwen
+neura chats prune                      # delete chats unused for 7 days, after a y/N prompt
 ```
 
 <details>
 <summary><b>Details:</b> the record, title placeholders, what titles skip, and <code>retitle</code></summary>
 
-qwen-proxy records each chat it creates in `~/.qwen-proxy/chats.json` (next to `config.env`, so `QWEN_PROXY_CONFIG` moves it too): the chat id, account, a fingerprint of the confirmed login (not the email or token), project, model, title and when it was created and last used. Chats you start in the web app are never recorded, so the commands below never touch them.
+Neura records each chat it creates in `~/.neura/chats.json` (next to `config.env`, so `QWEN_PROXY_CONFIG` moves it too): the chat id, account, a fingerprint of the confirmed login (not the email or token), project, model, title and when it was created and last used. Chats you start in the web app are never recorded, so the commands below never touch them.
 
-**Titles.** Every chat qwen-proxy creates is renamed once, in the background, so the reply is not delayed. That happens after its first reply, or, for a chat a request left behind (a refusal sent again in a new chat, a rejected turn moved, a failed turn, the chat limit), when the request ends. A failed rename only logs a warning with Qwen's status. The title comes from `QWEN_PROXY_CHAT_TITLE`, default `{project}{first}`:
+**Titles.** Every chat Neura creates is renamed once, in the background, so the reply is not delayed. That happens after its first reply, or, for a chat a request left behind (a refusal sent again in a new chat, a rejected turn moved, a failed turn, the chat limit), when the request ends. A failed rename only logs a warning with Qwen's status. The title comes from `QWEN_PROXY_CHAT_TITLE`, default `{project}{first}`:
 
 | Placeholder | Becomes |
 |---|---|
@@ -898,9 +929,9 @@ Of what is left, code fences and markdown are removed and the sentence that read
 In a terminal, to fix titles for the default browser or configured API key (unlike the dashboard, this does not check the recorded owner):
 
 ```powershell
-qwen-proxy chats retitle --dry-run          # the new titles, nothing renamed
-qwen-proxy chats retitle                    # rename them, after a y/N prompt
-qwen-proxy chats retitle --older-than 1d --yes
+neura chats retitle --dry-run          # the new titles, nothing renamed
+neura chats retitle                    # rename them, after a y/N prompt
+neura chats retitle --older-than 1d --yes
 ```
 
 `retitle` works only on chats whose recorded title is empty, `Untitled chat` or starts with `[`, renames them a second apart, and needs `--yes` without a terminal. The record keeps the cleaned request of each new chat (at most 200 characters) for this; records written before that are skipped and counted.
@@ -913,15 +944,15 @@ qwen-proxy chats retitle --older-than 1d --yes
 Nothing is ever deleted automatically. List and delete old chats yourself:
 
 ```powershell
-qwen-proxy chats list                       # recorded chats of the current login, least recently used first
-qwen-proxy chats list --all --older-than 7d # every login's chats unused for 7 days
-qwen-proxy chats prune --dry-run            # candidates, without asking Qwen
-qwen-proxy chats prune                      # delete chats unused for 7 days, after a y/N prompt
-qwen-proxy chats prune --older-than 12h --project my-app --yes
-qwen-proxy chats forget <id>                # drop a chat from the record, keep it on chat.qwen.ai
+neura chats list                       # recorded chats of the current login, least recently used first
+neura chats list --all --older-than 7d # every login's chats unused for 7 days
+neura chats prune --dry-run            # candidates, without asking Qwen
+neura chats prune                      # delete chats unused for 7 days, after a y/N prompt
+neura chats prune --older-than 12h --project my-app --yes
+neura chats forget <id>                # drop a chat from the record, keep it on chat.qwen.ai
 ```
 
-`qwen-proxy chats retitle` (above) renames chats instead of deleting them.
+`neura chats retitle` (above) renames chats instead of deleting them.
 
 - `prune` selects only recorded chats of the current login (`QWEN_API_KEY` when set, else the browser's login) whose last use is older than `--older-than` (default `7d`; `d`, `h` and `m` work; an empty or unitless age is an error, and `0m` selects every recorded chat). It never lists your account's chats to delete them.
 - It shows the chats and asks `Delete N chats? [y/N]`. `--yes` skips the question; without a terminal (a script, a pipe) it refuses unless `--yes` is given.
@@ -933,7 +964,7 @@ qwen-proxy chats forget <id>                # drop a chat from the record, keep 
 
 ## Prompt style
 
-Qwen's web chat takes one user message per turn, so qwen-proxy writes the conversation into it. `QWEN_PROXY_PROMPT_STYLE` chooses how:
+Qwen's web chat takes one user message per turn, so Neura writes the conversation into it. `QWEN_PROXY_PROMPT_STYLE` chooses how:
 
 | Value | How the conversation is written |
 |---|---|
@@ -946,7 +977,7 @@ You might try `user` because it may reduce `qwen4-max` treating the tool instruc
 
 For scoped Qwen calls, see [function schemas, results and validation dependencies](docs/PROVIDERS.md#function-tools-and-mcp).
 
-Send OpenAI `tools` as usual. qwen-proxy describes them to Qwen in the prompt, reads the calls from Qwen's reply, and returns them as `tool_calls` with `finish_reason: "tool_calls"`. It never runs the tools itself: your client runs them and sends the results back as `role: "tool"` messages. With [chat reuse](#chat-reuse), the follow-up turn posts only the tool results.
+Send OpenAI `tools` as usual. Neura describes them to Qwen in the prompt, reads the calls from Qwen's reply, and returns them as `tool_calls` with `finish_reason: "tool_calls"`. It never runs the tools itself: your client runs them and sends the results back as `role: "tool"` messages. With [chat reuse](#chat-reuse), the follow-up turn posts only the tool results.
 
 <details>
 <summary><b>Details:</b> streaming, refusals, accepted call formats and long tool results</summary>
@@ -976,31 +1007,31 @@ If a batch lost or gained several of these marks (`{ } [ ] , :`), the parser loo
 
 If the parser cannot read a complete reply consisting only of malformed tool-call JSON, a local model can suggest punctuation fixes. It gets the structure with argument values masked, not images. It cannot add or change names or values. Prose, fenced examples and truncated replies are not candidates. If the suggestion fails validation, the server is unavailable or the request times out, repair leaves the text alone.
 
-This helper handles repair and optional [answer review](#optional-answer-review). To chat with a model directly, use [Local models](#local-models) instead. **Set it up in the dashboard's Settings, under Local assistance.** A change there applies at once, without a restart, and the page shows how far an installation is, stops it, and says what went wrong. The commands below do the same from a terminal; after them, restart qwen-proxy.
+This helper handles repair and optional [answer review](#optional-answer-review). To chat with a model directly, use [Local models](#local-models) instead. **Set it up in the dashboard's Settings, under Local assistance.** A change there applies at once, without a restart, and the page shows how far an installation is, stops it, and says what went wrong. The commands below do the same from a terminal; after them, restart Neura.
 
 **External: llama.cpp on Windows.** If `llama-server.exe` is already listening on `127.0.0.1:8080` with `--alias assistant-local`, choose *External* and enter its address and model ID or alias. In PowerShell, with your server's port:
 
 ```powershell
-qwen-proxy config set QWEN_PROXY_MLX_URL http://127.0.0.1:8080/v1
-qwen-proxy config set QWEN_PROXY_MLX_MODEL_ID assistant-local
-qwen-proxy config set QWEN_PROXY_MLX_MODE external
+neura config set QWEN_PROXY_MLX_URL http://127.0.0.1:8080/v1
+neura config set QWEN_PROXY_MLX_MODEL_ID assistant-local
+neura config set QWEN_PROXY_MLX_MODE external
 ```
 
-The same settings work with other local OpenAI-compatible servers. Give the HTTP or HTTPS URL of the server root, `/v1` or `/v1/chat/completions`. Only `localhost`, `127.0.0.1` and `[::1]` are allowed, not LAN or public addresses. With an explicit URL, qwen-proxy sends a standard OpenAI Chat Completions request body. Choose an endpoint that needs no credentials: qwen-proxy sends none. In `external` mode you install, start and update the server yourself.
+The same settings work with other local OpenAI-compatible servers. Give the HTTP or HTTPS URL of the server root, `/v1` or `/v1/chat/completions`. Only `localhost`, `127.0.0.1` and `[::1]` are allowed, not LAN or public addresses. With an explicit URL, Neura sends a standard OpenAI Chat Completions request body. Choose an endpoint that needs no credentials: Neura sends none. In `external` mode you install, start and update the server yourself.
 
 **External: MLX-VLM.** Leave `QWEN_PROXY_MLX_URL` and `QWEN_PROXY_MLX_MODEL_ID` empty to use `127.0.0.1` on `QWEN_PROXY_MLX_PORT` (default `8080`) and the MLX model ID selected by `QWEN_PROXY_MLX_MODEL`. Match the preset to the weights your server runs.
 
 ```sh
-qwen-proxy config set QWEN_PROXY_MLX_PORT 8080
-qwen-proxy config set QWEN_PROXY_MLX_MODEL 4b
-qwen-proxy config set QWEN_PROXY_MLX_MODE external
+neura config set QWEN_PROXY_MLX_PORT 8080
+neura config set QWEN_PROXY_MLX_MODEL 4b
+neura config set QWEN_PROXY_MLX_MODE external
 ```
 
-**Managed: Apple Silicon only.** Choosing `managed` authorizes qwen-proxy to install MLX-VLM in a private Python virtual environment and to download and load the selected weights, now and at each start. On any other computer the page says so and does not offer it. *Off* stops it, also in the middle of an installation; what was downloaded stays for the next time. This leaves your existing Python installation and packages alone. Allow network access and disk space for the first download.
+**Managed: Apple Silicon only.** Choosing `managed` authorizes Neura to install MLX-VLM in a private Python virtual environment and to download and load the selected weights, now and at each start. On any other computer the page says so and does not offer it. *Off* stops it, also in the middle of an installation; what was downloaded stays for the next time. This leaves your existing Python installation and packages alone. Allow network access and disk space for the first download.
 
 ```sh
-qwen-proxy config set QWEN_PROXY_MLX_MODEL auto
-qwen-proxy config set QWEN_PROXY_MLX_MODE managed
+neura config set QWEN_PROXY_MLX_MODEL auto
+neura config set QWEN_PROXY_MLX_MODE managed
 ```
 
 On an M5 Pro with 64 GB, start with `auto` (the speed-first `4b` choice). To try the larger model, choose `9b` (`QWEN_PROXY_MLX_MODEL`). Managed upgrades are off unless you switch them on (`QWEN_PROXY_MLX_AUTO_UPDATE`); the weekly check runs at startup.
@@ -1009,7 +1040,7 @@ On an M5 Pro with 64 GB, start with `auto` (the speed-first `4b` choice). To try
 
 `mlx.attempts`, `mlx.repaired` and `mlx.rejected` track local model repair attempts and their outcomes, not answer reviews. For example, **Repaired: 0 of 0** and **1 flagged** mean the reviewer flagged an answer but the local model attempted no repairs. `mlx.last_ms` shows how long the last review or repair attempt took.
 
-To disable assistance, choose *Off*, or run `qwen-proxy config set QWEN_PROXY_MLX_MODE off` and restart.
+To disable assistance, choose *Off*, or run `neura config set QWEN_PROXY_MLX_MODE off` and restart.
 
 #### Optional answer review
 
@@ -1018,16 +1049,16 @@ Review is a **separate opt-in** in both modes. Unlike punctuation repair, it sen
 - `suspicious` checks replies that show signs of a problem when tools were offered but no call was parsed.
 - `all` also buffers ordinary web text answers for review before delivery. This delays streaming even when no tools were offered.
 
-To opt in, choose it on the dashboard, or run `qwen-proxy config set QWEN_PROXY_MLX_REVIEW suspicious` (or `all`) and restart. `off` stops review without disabling repair.
+To opt in, choose it on the dashboard, or run `neura config set QWEN_PROXY_MLX_REVIEW suspicious` (or `all`) and restart. `off` stops review without disabling repair.
 
-Review looks for tool calls left in text, simulated tool results and incomplete answers. It can miss problems or flag a good answer. qwen-proxy replaces the answer with its own fixed warning only if the reviewer flags a leaked call or simulated result with high confidence and the proxy's own rules independently confirm it. The reviewer never runs a tool or rewrites the answer with generated text. `GET /health` reports `mlx.review`, `mlx.reviews`, `mlx.flagged` and `mlx.last_verdict`.
+Review looks for tool calls left in text, simulated tool results and incomplete answers. It can miss problems or flag a good answer. Neura replaces the answer with its own fixed warning only if the reviewer flags a leaked call or simulated result with high confidence and the proxy's own rules independently confirm it. The reviewer never runs a tool or rewrites the answer with generated text. `GET /health` reports `mlx.review`, `mlx.reviews`, `mlx.flagged` and `mlx.last_verdict`.
 
 ## Backup models and refusals
 
 Set a chain of backup models and a turn the model fails or refuses is forwarded to the next one before any of the answer reaches your client: your client gets that model's answer (HTTP 200), not the error. The error is returned only when every model in the chain failed. Without a chain there is nothing to forward to, and the error is returned as before.
 
 ```powershell
-qwen-proxy config set QWEN_PROXY_FALLBACK_MODELS "qwen3.8-max,qwen3.7-max,qwen3.7-plus"
+neura config set QWEN_PROXY_FALLBACK_MODELS "qwen3.8-max,qwen3.7-max,qwen3.7-plus"
 # or per requested model: "qwen4-max=qwen3.8-max,qwen3.7-max;*=qwen3.8-max"
 ```
 
@@ -1053,7 +1084,7 @@ The response's `model` stays the one you asked for; the `X-Qwen-Model` header an
 
 ## Running several agents at once
 
-Several agents can use one qwen-proxy at the same time. Each conversation gets its own Qwen chat. Sends to Qwen are limited and paced, so a burst does not reach Qwen all at once:
+Several agents can use one Neura instance at the same time. Each conversation gets its own Qwen chat. Sends to Qwen are limited and paced, so a burst does not reach Qwen all at once:
 
 | Setting | Default | Limit |
 |---|---|---|
@@ -1085,7 +1116,7 @@ Chat requests can attach files to any message's `content` list, as OpenAI `file`
 ]}
 ```
 
-Images can still come as `image_url` (or `input_image`) parts, as `data:` or http(s) URLs. qwen-proxy uploads every attachment to Qwen and attaches it to the turn the way chat.qwen.ai does; the file goes into the prompt text only when Qwen's per-message caps leave no room for it (below).
+Images can still come as `image_url` (or `input_image`) parts, as `data:` or http(s) URLs. Neura uploads every attachment to Qwen and attaches it to the turn the way chat.qwen.ai does; the file goes into the prompt text only when Qwen's per-message caps leave no room for it (below).
 
 | | |
 |---|---|
@@ -1105,7 +1136,7 @@ Images can still come as `image_url` (or `input_image`) parts, as `data:` or htt
 - **Names of images.** An `image_url` with a `data:` URL is uploaded as `image-1.png`, `image-2.jpg`, ... (the extension from its type); an http(s) one under the last part of its path.
 - **Chat reuse.** The same file twice in one turn is uploaded once. A follow-up in the same Qwen chat uploads only the new messages' files; a turn that has to start a new chat with the whole history uploads them again, within the caps above. A summary [rollover](#chat-reuse) uploads the files of the messages it keeps word for word and names those of the summarized ones. The base64 does not count toward the chat's size, so an attachment does not make a conversation [roll over](#chat-reuse).
 - **Logging.** The log and the dashboard name each file with its type and size, never its content. Upload time shows as `upload` in the request's [timing](#dashboard).
-- **Request size.** qwen-proxy sets no limit on the request body, so five 20 MB files (about 140 MB as base64) are accepted; the whole body is held in memory while it is read. Each file is decoded once per request and its bytes are let go once it is uploaded.
+- **Request size.** Neura sets no limit on the request body, so five 20 MB files (about 140 MB as base64) are accepted; the whole body is held in memory while it is read. Each file is decoded once per request and its bytes are let go once it is uploaded.
 
 </details>
 
@@ -1141,39 +1172,41 @@ print(image.data[0].url)
 
 `POST /v1/images/edits` takes a multipart upload (`image` file, `prompt`, `model`, `size`) or JSON whose `image` is an `https://` or `data:` URL. Very small images (such as 1x1 pixels) are refused by Qwen.
 
-Chat requests can include images as OpenAI `image_url` parts (`data:` or http(s) URLs), and files as [`file` parts](#file-attachments). qwen-proxy uploads them to Qwen first. The model suffixes `-image` and `-video` also work in chat; the result arrives as a Markdown link in the reply.
+Chat requests can include images as OpenAI `image_url` parts (`data:` or http(s) URLs), and files as [`file` parts](#file-attachments). Neura uploads them to Qwen first. The model suffixes `-image` and `-video` also work in chat; the result arrives as a Markdown link in the reply.
 
 ### Video
 
 `POST /v1/videos/generations` takes `{prompt, model, size}` and returns `{created, data: [{url}]}`. It needs a logged-in account (guests get 401).
 
 - **Each video costs Qwen credits**, charged when the request is sent, whether or not you wait for the result.
-- Qwen renders the video in the background; in testing it took about 3 minutes. qwen-proxy polls it every 10 s for up to `QWEN_PROXY_VIDEO_TIMEOUT` seconds (default 600) and answers when the video is ready. Give your HTTP client a timeout at least that long. A status it cannot read does not end the wait early.
+- Qwen renders the video in the background; in testing it took about 3 minutes. Neura polls it every 10 s for up to `QWEN_PROXY_VIDEO_TIMEOUT` seconds (default 600) and answers when the video is ready. Give your HTTP client a timeout at least that long. A status it cannot read does not end the wait early.
 - If the wait runs out, the request fails with 504 `upstream_timeout`, and the message names the Qwen task and chat. The video was paid for, so do not resend: open the chat on chat.qwen.ai to get it.
 
 ### Text to speech
 
-`POST /v1/audio/speech` takes `{input, model, voice, response_format}` and returns audio. `response_format` is `wav` (the default) or `pcm`; the audio is 16-bit mono at 24 kHz, and the `X-Sample-Rate` header says so. qwen-proxy first runs a chat turn that repeats your text, then has Qwen voice that reply.
+`POST /v1/audio/speech` takes `{input, model, voice, response_format}` and returns audio. `response_format` is `wav` (the default) or `pcm`; the audio is 16-bit mono at 24 kHz, and the `X-Sample-Rate` header says so. Neura first runs a chat turn that repeats your text, then has Qwen voice that reply.
 
 `GET /v1/audio/voices` returns Qwen's speech configuration, including the speaker names (`audio_tts_speakers`, such as `Cherry` and `Ethan`). `voice` is passed to Qwen as is.
 
 ```powershell
-$body = @{ model = "qwen4-max"; input = "Hello from qwen-proxy"; voice = "Cherry" } | ConvertTo-Json
+$body = @{ model = "qwen4-max"; input = "Hello from Neura"; voice = "Cherry" } | ConvertTo-Json
 Invoke-WebRequest http://127.0.0.1:8090/v1/audio/speech -Method Post -ContentType "application/json" -Body $body -OutFile speech.wav
 ```
 
 ## MCP
 
-qwen-proxy speaks MCP in both directions. Both need the `mcp` extra (see [Install](#install)).
+Neura speaks MCP in both directions. Both need the `mcp` extra (see [Install](#install)).
 
 | Direction | What you get | Start with |
 |---|---|---|
 | [Other agents ask Qwen](#use-qwen-from-other-agents) | `ask_qwen`, `list_qwen_models` and `qwen_agent` over Streamable HTTP | `http://127.0.0.1:8090/mcp` (default) |
-| [Qwen uses your tools](#let-qwen-use-tools) | `qwen_agent` hands Qwen a task it may solve with the tools of your MCP servers | `qwen-proxy mcp add fetch -- uvx mcp-server-fetch` |
+| [Qwen uses your tools](#let-qwen-use-tools) | `qwen_agent` hands Qwen a task it may solve with the tools of your MCP servers | `neura mcp add fetch -- uvx mcp-server-fetch` |
+
+On the **MCP** tab, copy the address for other agents or add a server for Qwen to use.
 
 ### Use Qwen from other agents
 
-**Streamable HTTP.** [Install](#install) with the `[mcp]` extra and run `qwen-proxy` on loopback (the default). Copy the **MCP (HTTP)** URL from the terminal into your local agent's MCP settings, using the port shown even if it differs from `8090`. For example, in Claude Code:
+**Streamable HTTP.** [Install](#install) with the `[mcp]` extra and run `neura` on loopback (the default). Copy the **MCP (HTTP)** URL from the terminal into your local agent's MCP settings, using the port shown even if it differs from `8090`. For example, in Claude Code:
 
 ```powershell
 claude mcp add --transport http qwen http://127.0.0.1:8090/mcp
@@ -1189,30 +1222,30 @@ Or put the same URL in `.mcp.json`:
 }
 ```
 
-**Migrating from stdio?** The `qwen-proxy-mcp` command has been removed. If your agent used it or `qwen-portal-mcp`, remove the old entry (`claude mcp remove qwen` in Claude Code), start `qwen-proxy` yourself and register the URL above. This doesn't affect third-party stdio servers in the proxy's `mcp.json`.
+**Migrating from stdio?** The `qwen-proxy-mcp` command has been removed. If your agent used it or `qwen-portal-mcp`, remove the old entry (`claude mcp remove qwen` in Claude Code), start `neura` yourself and register the URL above. This doesn't affect third-party stdio servers in the proxy's `mcp.json`.
 
-Keep `qwen-proxy` running. `/mcp` works with `--no-ui` and accepts only local clients by default. With [WireGuard](#wireguard) enabled, permitted peers use the private address instead of `127.0.0.1`. The dashboard's **MCP** tab shows this URL, and manages the other direction: [tools Qwen can use](#let-qwen-use-tools).
+Keep `neura` running. `/mcp` works with `--no-ui` and accepts only local clients by default. With [WireGuard](#wireguard) enabled, permitted peers use the private address instead of `127.0.0.1`. The dashboard's **MCP** tab shows this URL, and manages the other direction: [tools Qwen can use](#let-qwen-use-tools).
 
 Your agent gets three tools:
 
 | Tool | What it does |
 |---|---|
 | `ask_qwen` | One question to Qwen: `prompt`, optional `system` and `model`, and the flags `thinking`, `search` and `include_reasoning`. An unknown model is refused with the list of base models. |
-| `list_qwen_models` | The base models qwen-proxy offers, with the default marked. |
+| `list_qwen_models` | The base models Neura offers, with the default marked. |
 | `qwen_agent` | Hands Qwen a `task` that it may solve with the tools of your [MCP servers](#let-qwen-use-tools) (`max_steps` 1 to 50, default 10; `servers` limits which). Returns the answer and a log of the tool calls. |
 
 Set `QWEN_PROXY_MCP_MODEL` on the proxy to change the default model and `QWEN_PROXY_MCP_TIMEOUT` to change how long it waits for each reply. When Qwen needs a captcha, the tool result tells the calling agent that a person must solve it in the Chrome window.
 
 ### Let Qwen use tools
 
-For `qwen_agent`, qwen-proxy connects to third-party MCP servers over stdio, Streamable HTTP or legacy HTTP+SSE. List them in `~/.qwen-proxy/mcp.json` (or the file named by `QWEN_PROXY_MCP_CONFIG`) in the usual `mcpServers` format. Manage them with `qwen-proxy mcp`, or on the dashboard's MCP tab:
+For `qwen_agent`, Neura connects to third-party MCP servers over stdio, Streamable HTTP or legacy HTTP+SSE. List them in `~/.neura/mcp.json` (or the file named by `QWEN_PROXY_MCP_CONFIG`) in the usual `mcpServers` format. Manage them with `neura mcp`, or on the dashboard's MCP tab:
 
 ```powershell
-qwen-proxy mcp list
-qwen-proxy mcp add fetch -- uvx mcp-server-fetch            # stdio: NAME -- CMD ARGS...
-qwen-proxy mcp add remote --url http://127.0.0.1:9000/mcp   # streamable HTTP; add --sse for the older HTTP+SSE transport
-qwen-proxy mcp tools fetch                                  # start it and list its tools
-qwen-proxy mcp disable remote                               # also: enable, remove NAME, path
+neura mcp list
+neura mcp add fetch -- uvx mcp-server-fetch            # stdio: NAME -- CMD ARGS...
+neura mcp add remote --url http://127.0.0.1:9000/mcp   # streamable HTTP; add --sse for the older HTTP+SSE transport
+neura mcp tools fetch                                  # start it and list its tools
+neura mcp disable remote                               # also: enable, remove NAME, path
 ```
 
 **The selected model only sees tools you approved in advance**, because `qwen_agent` has nobody to ask. Approved tools run with your user permissions, so approve only what you would run yourself.
@@ -1222,14 +1255,14 @@ qwen-proxy mcp disable remote                               # also: enable, remo
 
 `add` replaces a server of the same name and takes `--env K=V` and `--header K=V` (both repeatable), `--timeout SECONDS` and `--disabled`. Every `mcp` subcommand takes `--mcp-config PATH` before the subcommand.
 
-**Import from Claude.** `qwen-proxy mcp import claude` reads Claude Code's `~/.claude.json` (user scope and every project), `.mcp.json` in the current directory and in each `--project DIR`, and Claude Desktop's config. Each server is marked new, duplicate, conflict or self. The proxy skips self entries (its own `/mcp` URL or a legacy Qwen MCP command). In a terminal you pick from a list; otherwise name the servers or pass `--all`. `--dry-run` only shows what would happen.
+**Import from Claude.** `neura mcp import claude` reads Claude Code's `~/.claude.json` (user scope and every project), `.mcp.json` in the current directory and in each `--project DIR`, and Claude Desktop's config. Each server is marked new, duplicate, conflict or self. The proxy skips self entries (its own `/mcp` URL or a legacy Qwen MCP command). In a terminal you pick from a list; otherwise name the servers or pass `--all`. `--dry-run` only shows what would happen.
 
 ```powershell
-qwen-proxy mcp import claude --dry-run
-qwen-proxy mcp import claude fetch filesystem
+neura mcp import claude --dry-run
+neura mcp import claude fetch filesystem
 ```
 
-**Approvals.** `qwen_agent` offers Qwen only tools on the server's `autoApprove` list in `mcp.json`. Imported servers start with no tool approved, since Claude's own approvals are not copied. `allowedTools` limits which tools of a server exist for Qwen at all; `qwen-proxy mcp tools NAME` marks approved tools `A` and hidden ones `-`.
+**Approvals.** `qwen_agent` offers Qwen only tools on the server's `autoApprove` list in `mcp.json`. Imported servers start with no tool approved, since Claude's own approvals are not copied. `allowedTools` limits which tools of a server exist for Qwen at all; `neura mcp tools NAME` marks approved tools `A` and hidden ones `-`.
 
 ```json
 {
@@ -1246,15 +1279,15 @@ qwen-proxy mcp import claude fetch filesystem
 Edit the approvals from the command line:
 
 ```powershell
-qwen-proxy mcp approve fetch fetch            # NAME TOOL...: add tools to the server's autoApprove list
-qwen-proxy mcp approve fetch --all            # every tool the server reports (starts it to ask)
-qwen-proxy mcp unapprove fetch fetch          # NAME TOOL... or NAME --all
-qwen-proxy mcp add fetch --auto-approve fetch -- uvx mcp-server-fetch   # approve while adding (repeatable)
+neura mcp approve fetch fetch            # NAME TOOL...: add tools to the server's autoApprove list
+neura mcp approve fetch --all            # every tool the server reports (starts it to ask)
+neura mcp unapprove fetch fetch          # NAME TOOL... or NAME --all
+neura mcp add fetch --auto-approve fetch -- uvx mcp-server-fetch   # approve while adding (repeatable)
 ```
 
 Approved tools run with your user permissions, so approve only what you would run yourself. `${VAR}` and `${VAR:-default}` in a server entry are expanded when it starts. Servers' stderr goes to `mcp-servers.log` next to `mcp.json`.
 
-**Many tools.** When more than 60 tools are offered to Qwen, `qwen-proxy` logs a warning, because tool choice gets unreliable. Narrow the set with `allowedTools`, fewer approvals, or `qwen_agent`'s `servers` argument.
+**Many tools.** When more than 60 tools are offered to Qwen, `neura` logs a warning, because tool choice gets unreliable. Narrow the set with `allowedTools`, fewer approvals, or `qwen_agent`'s `servers` argument.
 
 </details>
 
@@ -1265,13 +1298,13 @@ Approved tools run with your user permissions, so approve only what you would ru
 
 ### WireGuard
 
-**Off by default.** Enable this only on a trusted private network. **Every device in that network can do everything on the dashboard**: use your paid Qwen account, change settings, restart qwen-proxy, install the local model, and add MCP servers, which are programs that run on this computer with your user permissions. There is **no extra password**. Use WireGuard and firewall rules that allow only peers you trust with all of that access.
+**Off by default.** Enable this only on a trusted private network. **Every device in that network can do everything on the dashboard**: use your paid Qwen account, change settings, restart Neura, install the local model, and add MCP servers, which are programs that run on this computer with your user permissions. There is **no extra password**. Use WireGuard and firewall rules that allow only peers you trust with all of that access.
 
 Use the proxy machine's own private IPv4 address (RFC 1918) and an explicit CIDR prefix (`/24` through `/32`), not a peer's IP or the network address. The examples use `10.77.0.5` and trust the whole `10.77.0.0/24` subnet. Substitute the proxy machine's actual WireGuard address and the prefix for your trusted subnet. Choose one:
 
 - **On the dashboard:** enter `10.77.0.5/24` as the WireGuard address in Settings. Before it saves, the page says where the dashboard will be for your phone, and whether this computer has that address now. Then **Restart now**.
-- **In a terminal:** `qwen-proxy config set QWEN_PROXY_WIREGUARD 10.77.0.5/24`, then restart qwen-proxy.
-- **For one run:** `qwen-proxy --wireguard 10.77.0.5/24`.
+- **In a terminal:** `neura config set QWEN_PROXY_WIREGUARD 10.77.0.5/24`, then restart Neura.
+- **For one run:** `neura --wireguard 10.77.0.5/24`.
 
 Local clients keep using `127.0.0.1`. The second listener binds only `10.77.0.5` on the **same port**, even when the system picks it (`--port 0`). Peers in `10.77.0.0/24` use these URLs (replace `8090` with the actual port on the terminal's **WireGuard** line):
 
@@ -1283,13 +1316,13 @@ Local clients keep using `127.0.0.1`. The second listener binds only `10.77.0.5`
 
 `--host` (`QWEN_HOST`) must be a literal loopback IP; leave it at `127.0.0.1`.
 
-**The tunnel may come up later.** If this computer doesn't have the private address yet, qwen-proxy starts on `127.0.0.1` at once and looks for the address every 3 seconds. The dashboard and the log say that it is waiting. When the tunnel goes down and comes back while qwen-proxy runs, no restart is needed. If another program uses the port on either address at the start, startup stops.
+**The tunnel may come up later.** If this computer doesn't have the private address yet, Neura starts on `127.0.0.1` at once and looks for the address every 3 seconds. The dashboard and the log say that it is waiting. When the tunnel goes down and comes back while Neura runs, no restart is needed. If another program uses the port on either address at the start, startup stops.
 
-qwen-proxy binds the private IP and checks the source CIDR; it **does not establish or verify a WireGuard tunnel**. This mode does not bind publicly, start or configure a WireGuard daemon, or change firewall rules to open the port.
+Neura binds the private IP and checks the source CIDR; it **does not establish or verify a WireGuard tunnel**. This mode does not bind publicly, start or configure a WireGuard daemon, or change firewall rules to open the port.
 
 Connect directly using the private IP and port. The second listener rejects forwarded requests and foreign origins, even if the API normally allows them. Dashboard changes still need the session token and an exact same-origin `Origin` header, here `http://10.77.0.5:8090`.
 
-To switch it off, empty the setting on the dashboard, or run `qwen-proxy config unset QWEN_PROXY_WIREGUARD`, and restart without `--wireguard`.
+To switch it off, empty the setting on the dashboard, or run `neura config unset QWEN_PROXY_WIREGUARD`, and restart without `--wireguard`.
 
 ### Request checks
 
@@ -1304,27 +1337,27 @@ The `Host` and `Origin` checks protect against websites, not against clients on 
 - **Dashboard changes need its session token and its own page.** Every change made through `/ui/api` needs the `X-QP-Token` header, which `/ui/api/session` gives only to the dashboard page's own origin, and a same-origin check. The primary listener requires `Sec-Fetch-Site: same-origin`. The WireGuard listener requires the page's exact `Origin` and accepts `Sec-Fetch-Site` only if absent or `same-origin`. Reads sent by another site's page are refused, and settings that widen access or name a program are read-only there; the WireGuard address, the phone alerts, the local model and the browser are only for this computer and trusted peers. The page sends a strict Content-Security-Policy and cannot be framed.
 - **JSON only.** JSON endpoints refuse any other `Content-Type` with 415 `unsupported_media_type`, so a web page cannot post a form or plain text to them. The only multipart endpoint is `/v1/images/edits`.
 - **No local file paths.** Images are accepted as uploads, `data:` URLs or http(s) URLs, and [file attachments](#file-attachments) only as base64 `data:` URLs, never as paths on your disk. An http(s) URL is downloaded only from public addresses, up to 64 MB. In browser mode the download runs in the chat.qwen.ai tab and does not follow redirects, since their targets cannot be checked there: pass the final URL. In browser-less mode each redirect is checked like the first URL.
-- **Chats are deleted only on request.** `qwen-proxy chats prune` deletes only chats in `chats.json` for the current login, and qwen-proxy refuses to send `DELETE /api/v2/chats/`, which would delete every chat of the account. Only plain chat ids (8-64 of `A-Z a-z 0-9 _ -`) are put into a URL, and both transports check every DELETE after URL normalisation (`%2e`, `.`, `..`, whitespace).
+- **Chats are deleted only on request.** `neura chats prune` deletes only chats in `chats.json` for the current login, and Neura refuses to send `DELETE /api/v2/chats/`, which would delete every chat of the account. Only plain chat ids (8-64 of `A-Z a-z 0-9 _ -`) are put into a URL, and both transports check every DELETE after URL normalisation (`%2e`, `.`, `..`, whitespace).
 
 </details>
 
 ## Recommended Qwen account settings
 
-For use with agents, set these at chat.qwen.ai → Settings → Personalization. qwen-proxy does not change them for you; it reads them at start and every hour, warns in the log, and shows them in `/health` as `account: {memory, custom_instruction, tools_on}`. `qwen-proxy doctor` prints the same findings and exits with 1 when something differs from this list.
+For use with agents, set these at chat.qwen.ai → Settings → Personalization. Neura does not change them for you; it reads them at start and every hour, warns in the log, and shows them in `/health` as `account: {memory, custom_instruction, tools_on}`. `neura doctor` prints the same findings and exits with 1 when something differs from this list.
 
 | Setting on chat.qwen.ai | Set it to | Why |
 |---|---|---|
 | Memory: "Reference saved memories" and "Reference the chat history" | **Off**, and clear the stored memories under "Manage" | Otherwise Qwen carries facts between unrelated chats: in testing it recalled code words and personal details from other chats inside brand-new ones. |
-| Customize Qwen: "Enable in new chat" | **Off** | A custom instruction is applied to every chat, qwen-proxy's included. |
+| Customize Qwen: "Enable in new chat" | **Off** | A custom instruction is applied to every chat, Neura's included. |
 | Advanced (the built-in tools) | **Off as a whole** | The built-in tools (code interpreter, web scraping, retrieve historical memory, update memory and others) compete with the tools your client sends. In testing, the model sometimes used its own tools, or ran ours on Qwen's side, instead of returning a tool call. "Retrieve historical memory" also reads other chats. |
 
-**Exceptions you may switch on yourself:** "Image generation" if you use `/v1/images/generations`, and "Web search" if you want the `-search` model variants to search. qwen-proxy does not warn about these two. Whether a `-search` request searches while "Web search" is off has not been tested.
+**Exceptions you may switch on yourself:** "Image generation" if you use `/v1/images/generations`, and "Web search" if you want the `-search` model variants to search. Neura does not warn about these two. Whether a `-search` request searches while "Web search" is off has not been tested.
 
 ```powershell
-qwen-proxy doctor
+neura doctor
 ```
 
-`doctor` uses the same browser (or `QWEN_API_KEY`) as the server, so it works while the server runs, and sends only GET requests to Qwen. It reports the config file, whether a newer qwen-proxy is on GitHub, the browser, the login, memory, the custom instruction and the built-in tools that are on.
+`doctor` uses the same browser (or `QWEN_API_KEY`) as the server, so it works while the server runs, and sends only GET requests to Qwen. It reports the config file, whether a newer Neura is on GitHub, the browser, the login, memory, the custom instruction and the built-in tools that are on.
 
 ---
 
@@ -1332,30 +1365,32 @@ qwen-proxy doctor
 
 ## Configuration
 
-Every setting is a variable such as `QWEN_PORT`. There are three ways to set one:
+The table uses the legacy registry names, such as `QWEN_PORT`. The corresponding environment alias is `NEURA_PORT`. Paths below show fresh installs (`~/.neura`); an existing `~/.qwen-proxy` can remain the active directory. See [Migration](docs/MIGRATION.md). There are three ways to set one:
 
 | Way | Applies to | Example |
 |---|---|---|
-| **`qwen-proxy config`** (recommended for pip installs) | Every run, wherever you start qwen-proxy. Stored in `~/.qwen-proxy/config.env`. | `qwen-proxy config set QWEN_PROJECT_FROM_PROMPT 1` |
-| **Command-line flags** of `qwen-proxy serve` | This run only | `qwen-proxy --port 8091` |
+| **`neura config`** (recommended for pip installs) | Every run, wherever you start Neura. Stored in `~/.neura/config.env`. | `neura config set QWEN_PROJECT_FROM_PROMPT 1` |
+| **Command-line flags** of `neura serve` | This run only | `neura --port 8091` |
 | **Environment variables, or a `.env` file** | Where they are set | `$env:QWEN_PORT = "8091"` |
 
-Precedence, highest first: command-line flags > environment variables > `.env` > `~/.qwen-proxy/config.env` > built-in defaults. `config set` and `config unset` tell you when a higher source hides the stored value. The dashboard's Settings tab edits the same file.
+Precedence, highest first: command-line flags > `NEURA_*` environment variables > legacy environment variables > `.env` > the selected `config.env` > built-in defaults. `config set` and `config unset` tell you when a higher source hides the stored value. The dashboard's Settings tab edits the same file.
 
 ```powershell
-qwen-proxy config set QWEN_PROJECT_FROM_PROMPT 1
-qwen-proxy config list            # what is stored (keys and tokens masked)
-qwen-proxy config list --all      # every setting, the value in effect and where it comes from
-qwen-proxy config unset QWEN_PROJECT_FROM_PROMPT
-qwen-proxy config path            # where the file is
+neura config set QWEN_PROJECT_FROM_PROMPT 1
+neura config list            # what is stored (keys and tokens masked)
+neura config list --all      # every setting, the value in effect and where it comes from
+neura config unset QWEN_PROJECT_FROM_PROMPT
+neura config path            # where the file is
 ```
+
+In **Settings**, select **Changed only** to find settings that differ from their defaults.
 
 <details>
 <summary><b>Details:</b> value formats, Windows paths, <code>.env</code> files, and which flags exist</summary>
 
-1. **`qwen-proxy config`**, stored in `~/.qwen-proxy/config.env` and used wherever you start qwen-proxy. Unknown keys are refused; `--force` stores them anyway. On/off settings take `1/0`, `true/false`, `yes/no` or `on/off`. Windows paths need no escaping: `qwen-proxy config set QWEN_PROJECT_MAP "D:\code\my-app=my-app"`. A change applies the next time qwen-proxy starts. To use another file, set the environment variable `QWEN_PROXY_CONFIG` to its path.
-2. **Command-line flags** of `qwen-proxy serve` for this run only: `--browser`, `--host`, `--wireguard`, `--port`, `--no-captcha-sound`, `--no-captcha-focus`, `--fallback-models`, `--no-ui` and the project flags (see [CLI](#cli)).
-3. **Environment variables, or a `.env` file** in the directory you start qwen-proxy from or one of its parents. In `.env`, put Windows paths in single quotes or use forward slashes: python-dotenv expands escapes such as `\n` inside double quotes.
+1. **`neura config`**, stored in `~/.neura/config.env` and used wherever you start Neura. Unknown keys are refused; `--force` stores them anyway. On/off settings take `1/0`, `true/false`, `yes/no` or `on/off`. Windows paths need no escaping: `neura config set QWEN_PROJECT_MAP "D:\code\my-app=my-app"`. A change applies the next time Neura starts. To use another file, set `NEURA_CONFIG` (legacy `QWEN_PROXY_CONFIG`) in the process environment to its path.
+2. **Command-line flags** of `neura serve` for this run only: `--browser`, `--host`, `--wireguard`, `--port`, `--no-captcha-sound`, `--no-captcha-focus`, `--fallback-models`, `--no-ui` and the project flags (see [CLI](#cli)).
+3. **Environment variables, or a `.env` file** in the directory you start Neura from or one of its parents. In `.env`, put Windows paths in single quotes or use forward slashes: python-dotenv expands escapes such as `\n` inside double quotes.
 
 </details>
 
@@ -1386,7 +1421,7 @@ Grouped as on the dashboard's Settings tab. Click a group to open it.
 | `QWEN_CODE_MODELS` | `qwen4-max,qwen3.8-max,qwen3.8-flash` | Models the Qwen Code route takes: `id`, or `web-id=code-id` to send one model as another |
 | `QWEN_CODE_CACHE` | `on` | [Prompt caching](#qwen-code-route) on the Qwen Code route: `on` sends Qwen Code's `cache_control` markers, `off` sends the messages as they came |
 | `QWEN_CODE_DEDUPE` | `off` | [Duplicate tool results](#qwen-code-route) on the Qwen Code route: `on` sends a tool result of 2000+ characters that repeats an earlier one exactly as a short pointer to that one, when the earlier one can be named unambiguously (else whole); `off` sends it whole and only counts it |
-| `QWEN_CODE_USER_AGENT` | (qwen-proxy's own) | User-Agent sent to `auth.qwen.ai` and `api.qwen.ai`; the default is `qwen-proxy/<version> (QwenCode-compatible; <platform>; <arch>)` |
+| `QWEN_CODE_USER_AGENT` | (Neura's own) | User-Agent sent to `auth.qwen.ai` and `api.qwen.ai`; the default is `qwen-proxy/<version> (QwenCode-compatible; <platform>; <arch>)` |
 
 </details>
 
@@ -1397,11 +1432,11 @@ Grouped as on the dashboard's Settings tab. Click a group to open it.
 |---|---|---|
 | `QWEN_PROXY_MLX_MODE` | `off` | [Local assistance](#local-assistance): `external` uses a running local OpenAI-compatible server such as llama.cpp or MLX-VLM; `managed` authorizes MLX-VLM installation and model downloads on Apple Silicon only |
 | `QWEN_PROXY_MLX_MODEL` | `auto` | `auto` and `4b` select `mlx-community/Qwen3.5-4B-4bit`; `9b` selects `mlx-community/Qwen3.5-9B-4bit` |
-| `QWEN_PROXY_MLX_PORT` | `8080` | External server port on `127.0.0.1` when `QWEN_PROXY_MLX_URL` is empty (1-65535). Use a different port from qwen-proxy |
+| `QWEN_PROXY_MLX_PORT` | `8080` | External server port on `127.0.0.1` when `QWEN_PROXY_MLX_URL` is empty (1-65535). Use a different port from Neura |
 | `QWEN_PROXY_MLX_URL` | empty | Optional external endpoint, e.g. `http://127.0.0.1:8080/v1`. Root, `/v1` or `/v1/chat/completions` on `localhost`, `127.0.0.1` or `[::1]` only. Overrides `QWEN_PROXY_MLX_PORT` |
 | `QWEN_PROXY_MLX_MODEL_ID` | empty | Optional external model ID or alias (e.g. `assistant-local`). If empty, use the ID from `QWEN_PROXY_MLX_MODEL` |
 | `QWEN_PROXY_MLX_TIMEOUT` | `4` | Seconds to wait for the local model (0.1-30) |
-| `QWEN_PROXY_MLX_AUTO_UPDATE` | `false` | Set to `true` to check for and install managed MLX-VLM upgrades at startup at most once a week. Does not update qwen-proxy |
+| `QWEN_PROXY_MLX_AUTO_UPDATE` | `false` | Set to `true` to check for and install managed MLX-VLM upgrades at startup at most once a week. Does not update Neura |
 | `QWEN_PROXY_MLX_REVIEW` | `off` | [Answer review](#optional-answer-review): `suspicious` checks suspect replies with unparsed calls; `all` also buffers web text answers, delaying streaming. Both send potentially sensitive answer excerpts to the local model |
 
 </details>
@@ -1518,7 +1553,7 @@ These settings are for [groups of accounts](docs/ACCOUNTS.md#groups). Read the [
 | `QWEN_BROWSER_HEADLESS` | `0` | Launch Chrome headless. Captchas cannot be solved then |
 | `QWEN_PROXY_BROWSER_PATH` | auto | Browser to launch: `chrome`, `edge`, `brave`, `chromium` or the path of a Chromium-based executable |
 | `QWEN_CHROME` | none | Older name of `QWEN_PROXY_BROWSER_PATH` (that one wins) |
-| `QWEN_BROWSER_PROFILE` | `~/.qwen/browser-profile` | [Dedicated user data directory](#chrome-login-default) on launch; relative to `~/.qwen-proxy` unless absolute |
+| `QWEN_BROWSER_PROFILE` | `~/.qwen/browser-profile` | [Dedicated user data directory](#chrome-login-default) on launch; relative to the selected data directory unless absolute |
 
 </details>
 
@@ -1544,7 +1579,7 @@ These settings are for [groups of accounts](docs/ACCOUNTS.md#groups). Read the [
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `QWEN_PROXY_MCP_CONFIG` | `~/.qwen-proxy/mcp.json` | MCP servers whose tools Qwen may use |
+| `QWEN_PROXY_MCP_CONFIG` | `~/.neura/mcp.json` | MCP servers whose tools Qwen may use |
 | `QWEN_PROXY_URL` | `http://127.0.0.1:8090` | Unused legacy setting, kept for compatibility. `/mcp` uses the proxy's actual host and port |
 | `QWEN_PROXY_MCP_MODEL` | `qwen4-max` | Default model for `ask_qwen` and `qwen_agent` when the caller omits `model` |
 | `QWEN_PROXY_MCP_TIMEOUT` | `300` | Seconds to wait for each Qwen reply over `/mcp` (`0` = no limit) |
@@ -1557,10 +1592,10 @@ These settings are for [groups of accounts](docs/ACCOUNTS.md#groups). Read the [
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `QWEN_PROXY_SEND_LOG` | `1` | Keep a [record of what goes to Qwen](#what-qwen-proxy-sent) and of the limits it meets in `sends.db`: times, models, counts and sizes, never text. `0` = nothing is written |
+| `QWEN_PROXY_SEND_LOG` | `1` | Keep a [record of what goes to Qwen](#what-neura-sent) and of the limits it meets in `sends.db`: times, models, counts and sizes, never text. `0` = nothing is written |
 | `QWEN_PROXY_UPDATE_CHECK` | `on` | Look for a newer commit on GitHub at start and every 12 hours ([Updates](#updates)); `off` = no request at all |
-| `QWEN_PROXY_UPDATE_REPO` | `https://github.com/get2work/qwen-proxy` | The repository whose `main` the update check compares with (dashboard: read-only) |
-| `QWEN_PROXY_ALLOW_API_RESET` | `0` | Allow `POST /v1/usage/reset` to use a [reset card](#usage-and-limits). Set it with `qwen-proxy config set` only (the dashboard shows it read-only) |
+| `QWEN_PROXY_UPDATE_REPO` | `https://github.com/get2work/neura` | The repository whose `main` the update check compares with (dashboard: read-only) |
+| `QWEN_PROXY_ALLOW_API_RESET` | `0` | Allow `POST /v1/usage/reset` to use a [reset card](#usage-and-limits). Set it with `neura config set` only (the dashboard shows it read-only) |
 
 </details>
 
@@ -1578,38 +1613,41 @@ For the following settings, a bad value that reaches the server another way does
 
 ## CLI
 
-`qwen-proxy` with no subcommand, or with only flags, runs `serve`. Ctrl+C stops it and closes a browser it launched.
+For data adoption see [`neura migrate --dry-run`, `neura migrate` and `neura migrate --undo`](docs/MIGRATION.md).
+
+`neura` with no subcommand, or with only flags, runs `serve`. Ctrl+C stops it and closes a browser it launched.
 
 ```
-qwen-proxy [serve] [--browser PATH] [--host HOST] [--wireguard IP/PREFIX] [--port PORT] [--log-level LEVEL]
+neura [serve] [--browser PATH] [--host HOST] [--wireguard IP/PREFIX] [--port PORT] [--log-level LEVEL]
                    [--no-captcha-sound] [--no-captcha-focus]
                    [--project NAME] [--project-id ID] [--[no-]project-from-prompt] [--[no-]project-header]
                    [--projects-allowed A,B] [--project-map 'DIR=NAME;...'] [--fallback-models 'A,B'] [--no-ui]
-qwen-proxy warmup [--browser PATH]
-qwen-proxy accounts {list | add browser LABEL [--profile PATH] [--port N] [--no-open]
+neura migrate [--dry-run | --undo]
+neura warmup [--browser PATH]
+neura accounts {list | add browser LABEL [--profile PATH] [--port N] [--no-open]
                      | add code LABEL [--credentials PATH] [--link ACCOUNT]
                      | login ID [--no-browser] | rename ID LABEL | enable ID | disable ID
                      | remove ID [--delete-profile] [--delete-credentials] [--forget-chats]
                      | group {list | add NAME | remove NAME | use NAME ACCOUNT... | drop ACCOUNT
                               | projects NAME [PROJECT...] | rest NAME [--off]}}
-qwen-proxy tray [install | uninstall]
-qwen-proxy notify-test
-qwen-proxy config {set KEY VALUE [--force] | unset KEY | list [--all] | path | import-portal [--dry-run] [--overwrite]}
-qwen-proxy mcp [--mcp-config PATH] {list | add NAME [options] [--auto-approve TOOL]... (-- CMD ARGS... | --url URL)
+neura tray [install | uninstall]
+neura notify-test
+neura config {set KEY VALUE [--force] | unset KEY | list [--all] | path | import-portal [--dry-run] [--overwrite]}
+neura mcp [--mcp-config PATH] {list | add NAME [options] [--auto-approve TOOL]... (-- CMD ARGS... | --url URL)
                                     | remove NAME | enable NAME | disable NAME
                                     | approve NAME (TOOL... | --all [--timeout S]) | unapprove NAME (TOOL... | --all)
                                     | tools NAME [--timeout S] | path
                                     | import claude [NAMES...] [--all] [--project DIR] [--dry-run]}
-qwen-proxy chats {list [--older-than AGE] [--project NAME] [--all]
+neura chats {list [--older-than AGE] [--project NAME] [--all]
                   | prune [--older-than AGE] [--project NAME] [--dry-run] [--yes] [--browser PATH]
                   | retitle [--older-than AGE] [--dry-run] [--yes] [--browser PATH]
                   | forget ID... | path}
-qwen-proxy code {login [--no-browser] | status | logout}
-qwen-proxy doctor [--browser PATH]
-qwen-proxy usage [--json] [--browser PATH] [history [--days N] [--json] | reset [GRANT_ID] [--yes]]
-qwen-proxy update [--check]
-qwen-proxy live-check CHECK [--url URL] [--first NAME] [--second NAME] [--model MODEL] [--out FOLDER]   # docs/LIVE_TEST.md
-qwen-proxy --version
+neura code {login [--no-browser] | status | logout}
+neura doctor [--browser PATH]
+neura usage [--json] [--browser PATH] [history [--days N] [--json] | reset [GRANT_ID] [--yes]]
+neura update [--check]
+neura live-check CHECK [--url URL] [--first NAME] [--second NAME] [--model MODEL] [--out FOLDER]   # docs/LIVE_TEST.md
+neura --version
 ```
 
 <details>
@@ -1727,7 +1765,7 @@ Errors use the OpenAI shape:
 | 429 | `quota_exhausted` | The account's chat limit is reached; `Retry-After` and the message say when it is back. Not retried, no backup model; another account may [take the turn](docs/ACCOUNTS.md#moving-at-a-limit). The error has `recovers_at`: when the limit is over (ISO time), null when Qwen did not say. In a stream that has begun, which has no `Retry-After`, too |
 | 429 | `model_quota_exhausted` | One model's limit is reached; the body adds `model` and `recovers_at`, with `Retry-After` (at most 900). That model is not sent turns until then, but for one every 15 minutes. For automatic switching set `QWEN_PROXY_FALLBACK_MODELS` (e.g. `qwen3.8-max`): a backup model then takes the turn and you get its answer; this 429 comes only when no backup answered ([Model limits](#usage-and-limits)). Mid-stream it is the stream's error frame |
 | 429 | `upload_quota_exhausted` | Qwen's daily file-upload limit is reached and the newest message holds a file that cannot go as text; the body adds `recovers_at` (approximate), with `Retry-After`. Not retried, no backup model ([Upload limit](#usage-and-limits)). Once a stream has begun it is the stream's error frame |
-| 500 | `internal_error` | A bug in qwen-proxy; the server log has one line about it, with the traceback at debug level |
+| 500 | `internal_error` | A bug in Neura; the server log has one line about it, with the traceback at debug level |
 | 502 | `upstream_error` | Any other Qwen, browser or network failure |
 | 503 | `captcha_required` | A captcha was not solved in time, or cannot be (headless or browser-less) |
 | 503 | `qwen_blocked` | [Local web cooldown](#captchas); `Retry-After` and `error.scope`, `error.retry_after`, `error.retry_at` |
@@ -1736,29 +1774,31 @@ Errors use the OpenAI shape:
 
 ## Troubleshooting
 
+If the command is missing, activate the environment that installed Neura and check `python -m pip show qwen-proxy`. If your settings look empty, check the [active directory and overrides](docs/MIGRATION.md) before creating new accounts. For a missing local model, confirm the engine is running and copy the complete model ID from `/v1/models` on the printed port.
+
 Click a problem to see the fix.
 
 <details>
 <summary><b>No menu bar or notification area icon, or the app can't start or stop the server</b></summary>
 
-- **No icon:** Check the menu bar on macOS or the hidden icons by the clock on Windows. With the app closed, run `qwen-proxy tray` in the original virtual environment to try it interactively in the foreground. If you moved or replaced the environment, [install the launcher again](#menu-bar-and-notification-area) from the new one.
-- **Server already running:** The app can only stop or restart a server it started. Stop a separate `qwen-proxy` with `Ctrl+C` in its own terminal first, then choose **Start**.
-- **The phone gets no page after a login of the computer:** Connect [WireGuard](#wireguard) on the computer. qwen-proxy runs already and answers there within a few seconds.
-- **Startup failed (…):** The app names the error type. `~/.qwen-proxy/tray-error.log` keeps where the latest such failure happened, without the error text because it can contain credentials. Run `qwen-proxy serve` in a terminal for the full message.
+- **No icon:** Check the menu bar on macOS or the hidden icons by the clock on Windows. With the app closed, run `neura tray` in the original virtual environment to try it interactively in the foreground. If you moved or replaced the environment, [install the launcher again](#menu-bar-and-notification-area) from the new one.
+- **Server already running:** The app can only stop or restart a server it started. Stop a separate `neura` with `Ctrl+C` in its own terminal first, then choose **Start**.
+- **The phone gets no page after a login of the computer:** Connect [WireGuard](#wireguard) on the computer. Neura runs already and answers there within a few seconds.
+- **Startup failed (…):** The app names the error type. `~/.neura/tray-error.log` keeps where the latest such failure happened, without the error text because it can contain credentials. Run `neura serve` in a terminal for the full message.
 
 </details>
 
 <details>
 <summary><b>404 <code>model_not_found</code> for <code>qwen4-max</code>, or <code>/v1/models</code> without it</b></summary>
 
-The request ran as a guest: the browser is not logged in, or qwen-proxy is attached to another browser on port 9222. Run `qwen-proxy warmup`, log in to chat.qwen.ai in that window, or set an [API key](#api-keys). If some other browser already holds port 9222, close it first.
+The request ran as a guest: the browser is not logged in, or Neura is attached to another browser on port 9222. Run `neura warmup`, log in to chat.qwen.ai in that window, or set an [API key](#api-keys). If some other browser already holds port 9222, close it first.
 
 </details>
 
 <details>
 <summary><b>401 <code>invalid_api_key</code></b></summary>
 
-The login expired. In Chrome mode, log in to chat.qwen.ai in the proxy's window again (`qwen-proxy warmup` opens it). With an API key, run the bookmarklet again and replace the key.
+The login expired. In Chrome mode, log in to chat.qwen.ai in the proxy's window again (`neura warmup` opens it). With an API key, run the bookmarklet again and replace the key.
 
 </details>
 
@@ -1779,7 +1819,7 @@ Solve the captcha in the browser window, then retry. See [Captchas](#captchas).
 <details>
 <summary><b>Replies follow instructions you did not write</b></summary>
 
-Your account's custom instructions (chat.qwen.ai personalization settings) apply to every chat, including qwen-proxy's. Turn them off there if they interfere. A project's instruction does the same inside that project.
+Your account's custom instructions (chat.qwen.ai personalization settings) apply to every chat, including Neura's. Turn them off there if they interfere. A project's instruction does the same inside that project.
 
 </details>
 
@@ -1793,28 +1833,28 @@ The request came through a host name or a web page that is not allowed. See [Sec
 <details>
 <summary><b>Garbled replies, tool calls that show up as text, or reasoning that repeats</b></summary>
 
-Record what Qwen sent: set `QWEN_PROXY_DUMP_SSE` to a folder (`$env:QWEN_PROXY_DUMP_SSE = "dumps"`), restart qwen-proxy and reproduce the problem. Each reply is written raw to `sse-<time>-<id>.txt` in that folder, with authorization, cookie, token and JWT values redacted; still read a dump before you share it. Unset the variable afterwards, since dumps grow quickly.
+Record what Qwen sent: set `QWEN_PROXY_DUMP_SSE` to a folder (`$env:QWEN_PROXY_DUMP_SSE = "dumps"`), restart Neura and reproduce the problem. Each reply is written raw to `sse-<time>-<id>.txt` in that folder, with authorization, cookie, token and JWT values redacted; still read a dump before you share it. Unset the variable afterwards, since dumps grow quickly.
 
 </details>
 
 <details>
 <summary><b>Port already in use</b></summary>
 
-Without a configured port, qwen-proxy moves on from 8090 by itself and prints the port it took. A port from `--port`, `QWEN_PORT` or the config file is used as given, so choose another one. `netstat -ano | findstr :8090` shows which process holds the port.
+Without a configured port, Neura moves on from 8090 by itself and prints the port it took. A port from `--port`, `QWEN_PORT` or the config file is used as given, so choose another one. `netstat -ano | findstr :8090` shows which process holds the port.
 
 </details>
 
 <details>
 <summary><b>Old behaviour after upgrading</b></summary>
 
-Another install may shadow the new one. Check `where.exe qwen-proxy` and `pip show qwen-proxy`, uninstall until none is left, and install again.
+Another installation may be first on your PATH. Activate the Neura environment and check `where.exe neura` on Windows or `command -v neura` on macOS. Compare with `python -m pip show qwen-proxy`. Keep the original environment intact.
 
 </details>
 
 <details>
 <summary><b>Known limitations</b></summary>
 
-- `qwen4-max` occasionally ignores the tool instructions on the first try. qwen-proxy sends the turn again (see [Backup models and refusals](#backup-models-and-refusals)), but a retry can be refused too.
+- `qwen4-max` occasionally ignores the tool instructions on the first try. Neura sends the turn again (see [Backup models and refusals](#backup-models-and-refusals)), but a retry can be refused too.
 - Refusal detection holds back the first ~200 characters of a streamed answer, so text starts a little later.
 - Re-sending a turn as an edit in the same chat is confirmed live: Qwen accepts the branch and the model switch. Whether the model then sees only the branch, and not the refused reply, could not be confirmed, because the test account's memory was on (see below).
 - Use either a copied API key or the browser login for an account, not both: using an old key may sign the browser out (seen once; the cause is not proven).
@@ -1831,24 +1871,24 @@ Another install may shadow the new one. Check `where.exe qwen-proxy` and `pip sh
 
 Qwen accounts have a Memory feature ("Reference saved memories" and "Reference chat history"), on by default. With it on, Qwen stores facts from one chat and brings them into others: in a live test it recalled code words and personal details from unrelated chats inside brand-new ones. For an agent that is leakage between conversations.
 
-When the browser is logged in, qwen-proxy reads the account's settings at start and every hour (it never changes them). If memory is on, it logs one warning, and `/health` shows `account: {memory, custom_instruction, tools_on}`: the first two as `on`, `off` or `unknown` (`unknown` in browser-less mode, or when Qwen does not say), and `tools_on` as the names of the built-in tools that are on (`null` when unknown). See [Recommended Qwen account settings](#recommended-qwen-account-settings).
+When the browser is logged in, Neura reads the account's settings at start and every hour (it never changes them). If memory is on, it logs one warning, and `/health` shows `account: {memory, custom_instruction, tools_on}`: the first two as `on`, `off` or `unknown` (`unknown` in browser-less mode, or when Qwen does not say), and `tools_on` as the names of the built-in tools that are on (`null` when unknown). See [Recommended Qwen account settings](#recommended-qwen-account-settings).
 
-Turn memory off at chat.qwen.ai → Settings → Personalization → Memory, or keep the chats in a [Qwen project](#qwen-projects) (`QWEN_PROJECT`), whose memory stays inside the project. `custom_instruction` is `on` when the account's custom instructions apply to new chats; they then shape every reply, qwen-proxy's included (see "Replies follow instructions you did not write" above).
+Turn memory off at chat.qwen.ai → Settings → Personalization → Memory, or keep the chats in a [Qwen project](#qwen-projects) (`QWEN_PROJECT`), whose memory stays inside the project. `custom_instruction` is `on` when the account's custom instructions apply to new chats; they then shape every reply, Neura's included (see "Replies follow instructions you did not write" above).
 
 </details>
 
 ## Development
 
 ```powershell
-git clone https://github.com/get2work/qwen-proxy.git
-cd qwen-proxy
+git clone https://github.com/get2work/neura.git
+cd neura
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[dev,mcp]"
 python -m pytest -q
 ```
 
-The tests need no network, Chrome or Qwen account. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the modules, and [docs/SPEC.md](docs/SPEC.md) is the behaviour spec the implementation was built from.
+Tests use fixtures instead of a live Qwen account. Some checks use loopback servers, Node.js or a local Chromium installation. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the modules, and [docs/SPEC.md](docs/SPEC.md) is the behaviour spec the implementation was built from.
 
 ## Credits
 

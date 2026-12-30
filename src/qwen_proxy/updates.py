@@ -99,6 +99,23 @@ class Installed:
         return row
 
 
+def _manual_command(mine: Installed, repo: str) -> str:
+    # Both projects use the same distribution name. Keep a copied dashboard line inert in PowerShell and sh.
+    origin = None
+    if mine.kind == "git" and mine.where:
+        try:
+            origin = parse_repo(mine.where.lower())
+        except ValueError:
+            pass
+    if origin is None:
+        return "# Cannot verify the installation source. Install Neura in a separate virtual environment."
+    if origin == "get2work/qwen-proxy":
+        return "# Keep the original qwen-proxy installation. Install Neura in a separate virtual environment to migrate."
+    if repo.lower() == "get2work/qwen-proxy" or origin != repo.lower():
+        return "# Check the update repository before switching sources. Install Neura in a separate virtual environment."
+    return update_command(repo)
+
+
 def _git_dir(folder: Path) -> Path | None:
     dot = folder / ".git"
     if dot.is_dir():
@@ -315,18 +332,19 @@ class UpdateState:
         try:
             repo = parse_repo(settings.update_repo)
         except ValueError:
-            repo = "get2work/qwen-proxy"
+            repo = "get2work/neura"
         enabled = bool(getattr(settings, "update_check", True))
+        mine = self._installed()
         return {
             "enabled": enabled,
             "repo": f"https://github.com/{repo}",
-            "installed": self._installed().as_dict(),
+            "installed": mine.as_dict(),
             "latest": dict(self.latest) if self.latest else None,
             "behind": self.behind,
             "ahead": self.ahead,
             "checked_at": _iso(self.checked_at),
             "error": self.error if enabled else None,
-            "command": update_command(repo),
+            "command": _manual_command(mine, repo),
         }
 
     def summary(self) -> str:
@@ -350,10 +368,10 @@ class UpdateState:
         while True:
             settings = _settings()
             if settings.update_check:
-                await self.check(settings, force=True)
+                status = await self.check(settings, force=True)
                 if self.behind and not self.announced:
                     self.announced = True
-                    log.info("qwen-proxy %s; to update: %s", self.summary(), update_command(parse_repo(settings.update_repo)))
+                    log.info("qwen-proxy %s; to update: %s", self.summary(), status["command"].removeprefix("# "))
             await asyncio.sleep(CHECK_EVERY)
 
 
