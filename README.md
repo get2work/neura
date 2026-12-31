@@ -1,69 +1,98 @@
 # ![Neura — Centralized Intelligence Network](brand/banner.png)
 
-Neura gives your apps one OpenAI-compatible chat API for models on your computer, a paired device or Qwen. Switch models without changing your client’s base URL.
+**Neura** connects your apps to models on your computer, a paired device or Qwen online. Switch models in one dashboard or through one OpenAI-compatible chat API.
 
-[Quick start](#quick-start) · [User guide](docs/GUIDE.md) · [API examples](docs/PROVIDERS.md) · [Migrate from qwen-proxy](docs/MIGRATION.md)
+[Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Visual tour](#visual-tour) · [User guide](docs/GUIDE.md)
 
-![Neura dashboard showing a Mac and a Flow Z13 with device status and activity graphs](.github/readme/devices.svg)
+![Neura Devices showing the status of a Mac mini and a Flow Z13, with host CPU, GPU and memory graphs](.github/readme/devices.png)
 
-*Illustration with sample readings. Open the dashboard to see your devices and their current status.*
+*All screenshots show the real Neura interface with sample data, not measured results.*
 
 ## Quick start
 
-For a fresh install, use **Python 3.10+** and **Git**. If you already use `qwen-proxy`, [migrate first](docs/MIGRATION.md). Neura still uses `qwen-proxy` as its package name.
+Already using `qwen-proxy`? [Migrate first](docs/MIGRATION.md). Neura keeps the package name.
 
-### macOS or Linux
+With **Python 3.10+** and **Git** installed, copy one block. No activation or `PATH` changes needed. To restart without a Qwen browser, repeat the last two lines.
 
-```sh
-python3 -m venv "$HOME/neura-venv"
-. "$HOME/neura-venv/bin/activate"
-python -m pip install "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
-neura --version
-```
-
-### Windows (PowerShell)
+**Windows · PowerShell**
 
 ```powershell
-py -m venv "$HOME\neura-venv"
-& "$HOME\neura-venv\Scripts\python.exe" -m pip install "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
-& "$HOME\neura-venv\Scripts\neura.exe" --version
-```
-
-If PowerShell blocked activation, resume at the `python.exe` line. You don’t need to activate the environment, run as administrator or change `PATH` or the execution policy. In every PowerShell session, replace the `neura` command in examples with `& "$HOME\neura-venv\Scripts\neura.exe"`.
-
-### Start Neura
-
-In the same terminal, choose where to run your first chat:
-
-- **Local model:** No Qwen account needed. To skip browser startup, run `export NEURA_BROWSER=0` on macOS or Linux, or `$env:NEURA_BROWSER = "0"` in PowerShell. This doesn’t block network access.
-- **Qwen web:** Run `neura warmup` (PowerShell: `& "$HOME\neura-venv\Scripts\neura.exe" warmup`). Sign in at chat.qwen.ai in the indicated Chrome or Chromium-based browser and leave it open.
-
-Start the server with `neura` on macOS or Linux, or in PowerShell:
-
-```powershell
+py -3 -m venv "$HOME\neura-venv"
+$package = "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+& "$HOME\neura-venv\Scripts\python.exe" -m pip install $package
+$env:NEURA_BROWSER = "0"
 & "$HOME\neura-venv\Scripts\neura.exe"
 ```
 
-Open the [dashboard](http://127.0.0.1:8090/ui) at the port printed in your terminal. For local chat, open **Local models** to [start or connect an engine](docs/GUIDE.md#local-models). Then choose a model in **Chat** and send a message.
+**macOS or Linux · Terminal**
 
-Prefer the [desktop app](docs/desktop.md)? Stop the server with `Ctrl+C`. On Windows, run `& "$HOME\neura-venv\Scripts\neura.exe" tray install`, then open **Neura** from the Start menu. On macOS, follow the linked steps.
+```sh
+python3 -m venv "$HOME/neura-venv"
+package="qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+"$HOME/neura-venv/bin/python" -m pip install "$package"
+export NEURA_BROWSER=0
+"$HOME/neura-venv/bin/neura"
+```
+
+Open the [dashboard](http://127.0.0.1:8090/ui). Use the printed **Web UI** port if different.
+
+**Local chat needs no Qwen account or key.** In [Local models](docs/GUIDE.md#local-models), choose **Connect** for an existing server or **Managed** to install and start a model. Try it in **Chat → Local**.
+
+<details>
+<summary>Use Qwen web instead</summary>
+
+Stop Neura with `Ctrl+C`, then run:
+
+**PowerShell**
+
+```powershell
+$env:NEURA_BROWSER = "1"
+& "$HOME\neura-venv\Scripts\neura.exe" warmup
+```
+
+**macOS or Linux**
+
+```sh
+export NEURA_BROWSER=1
+"$HOME/neura-venv/bin/neura" warmup
+```
+
+[Sign in](docs/GUIDE.md#first-run) at chat.qwen.ai in the indicated browser. Leave it open and repeat the last line without `warmup`.
+
+</details>
+
+**Desktop:** Press `Ctrl+C`, then [install the Windows or macOS launcher](docs/desktop.md). It uses saved settings, not terminal overrides.
 
 ## Connect a client
 
-![An app sends a request to Neura, which routes it to a local model, a paired private device or Qwen](.github/readme/workflow.svg)
+In an [OpenAI-compatible Chat Completions client](docs/PROVIDERS.md#openai-clients), set:
 
-| Client setting | Default setup |
-| --- | --- |
-| Base URL | `http://127.0.0.1:8090/v1` |
-| API key | `neura` if required by your client (placeholder only) |
-| Model | Copy an ID from `GET /v1/models`, including the `local/` prefix for local models. |
+- **Base URL:** Copy the **API base** printed at startup (default: `http://127.0.0.1:8090/v1`).
+- **API key:** `neura` if required (placeholder, not access control).
+- **Model:** Copy the full ID, including `local/` for [local requests](docs/PROVIDERS.md#local-requests).
 
-Neura listens only on this computer by default. Local requests never fall back to Qwen. Choosing a Qwen model sends your request to Qwen.
+`GET /v1/models?provider=local` lists this host’s models, not [paired devices](docs/LOCAL.md#select-a-device). `GET /v1/models` can contact Qwen and list built-in IDs even when signed out. Neither verifies readiness.
 
-[Pair devices](docs/LOCAL.md#pair-in-the-app) · [Connect over MCP](docs/GUIDE.md#use-qwen-from-other-agents) · [Run live checks](docs/LIVE_TEST.md) · [Troubleshooting](docs/GUIDE.md#troubleshooting)
+## Visual tour
 
----
+[Pair two computers](docs/LOCAL.md#pair-in-the-app) in **Local models → Devices**. On the host, grant **Chat inference** and make sure a verified **Managed** model is running. Choose it in **Chat → Local → Remote**. **Connect** models aren’t available there. [MCP tool sharing](docs/LOCAL.md#share-mcp-tools) is opt-in.
 
-Neura is independent of Qwen. Review the [security model](docs/GUIDE.md#security) and [disclaimer](docs/GUIDE.md#disclaimer) before connecting an account or sharing access.
+### Follow a benchmark
 
-[MIT license](LICENSE)
+Once your managed model is verified and idle, [optimize for context](docs/LOCAL.md#optimize-for-context) in **Local models → Benchmarks**. Trials pause local chat on that host. The ETA covers only the current phase.
+
+![A running benchmark with the active stage highlighted, elapsed time, estimated phase time remaining and host CPU and GPU graphs](.github/readme/benchmark.png)
+
+### Compare settings
+
+In **Trial history → Optimizer finals**, pick two trials at the same context size, including the baseline. Choose [**Compare selected**](docs/LOCAL.md#compare-before-applying).
+
+In this example, both trials passed 4/4 checks. Compare long input throughput and time to first token. These sample figures aren’t a speed claim or a general accuracy score.
+
+![Two trial columns showing checks passed, long input rate, median generation speed and changes relative to the baseline](.github/readme/comparison.png)
+
+## Privacy and help
+
+Neura listens on loopback by default. Local requests never fall back to Qwen. `NEURA_BROWSER=0` doesn’t block networking. Selecting a paired host or Qwen sends the conversation there. Neura is independent of Qwen.
+
+[Security](docs/GUIDE.md#security) · [Disclaimer](docs/GUIDE.md#disclaimer) · [MCP clients](docs/GUIDE.md#use-qwen-from-other-agents) · [Live checks](docs/LIVE_TEST.md) · [Troubleshooting](docs/GUIDE.md#troubleshooting) · [MIT license](LICENSE)
