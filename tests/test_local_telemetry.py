@@ -12,15 +12,17 @@ from qwen_proxy.local import hardware, telemetry
 
 _FIELDS = {"cpu_percent", "gpu_percent", "ram_available_gb", "ram_used_gb", "vram_available_gb", "vram_used_gb",
            "swap_used_gb", "pressure", "power_w", "temperature_c", "battery_percent", "on_battery", "thermal",
-           "power_mode", "neura_rss_mb"}
+           "power_mode", "neura_rss_mb", "gpu_shared_used_gb"}
 
 
 @pytest.fixture
 def host(monkeypatch):
-    def fake(system, files=None, outputs=None):
+    def fake(system, files=None, outputs=None, *, shared=False):
         monkeypatch.setattr(hardware, "platform", SimpleNamespace(system=lambda: system))
         monkeypatch.setattr(hardware, "_read", lambda name: (files or {}).get(name, ""))
         monkeypatch.setattr(telemetry, "_previous", {})
+        if not shared:
+            monkeypatch.setattr(telemetry, "_shared_usage", lambda adapters: None)
 
         def run(command, **options):
             assert 0 < options["timeout"] <= 1 and options["stdin"] == subprocess.DEVNULL and not options.get("shell")

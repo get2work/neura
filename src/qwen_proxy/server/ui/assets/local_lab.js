@@ -4,13 +4,17 @@ import { field, openDialog } from "./dialog.js";
 import { badge, el, fill, fmtBytes, fmtFull, fmtInt, plural, setBadge, setText } from "./dom.js";
 import { stopOnly } from "./local_devices.js";
 import { addGuide } from "./local_options.js";
-import { createComparison, measure, promptTested, rankingSummary, TRIAL_METRICS, trialMetric } from "./model_comparison.js";
+import { contextUsage, createComparison, measure, promptTested, rankingSummary, trialNotes, TRIAL_METRICS, trialMetric } from "./model_comparison.js";
+import { createTrialOptions, optionSummary, sameTrials, supportsOptions, trialPlan } from "./trial_options.js";
 import { button, outcome } from "./setup_parts.js";
 
+// Leave room for the 120 s device relay and Windows worker cleanup on server changes.
+export const CONTROL_TIMEOUT = 150000;
 export const ASSISTANCE = "Settings → Models & answers → Local assistance";
 const GOALS = {
   generation: "Generation speed", prompt: "Prompt processing", throughput: "Throughput", quality: "Quality (weight bits)",
   model: "Model size", context: "Context retention", sustained: "Sustained performance", power: "Power efficiency",
+  mcp: "MCP readiness",
 };
 const ENGINES = { auto: "Auto", llama: "llama.cpp", mlx: "MLX", vllm: "vLLM" };
 const READINGS = [
@@ -30,6 +34,7 @@ const METRICS = {
   sustained_tps: ["Sustained speed", " tok/s"], weight_bits: ["Weight precision", " bits"], weights_gb: ["Estimated weight size", " GiB"],
   parallel: ["Parallel requests"], repetitions: ["Repetitions"], mean_power_w: ["Mean power", " W"],
   tokens_per_watt: ["Tokens per watt"], peak_ram_gb: ["Peak RAM", " GiB"], peak_vram_gb: ["Peak VRAM", " GiB"],
+  peak_gpu_shared_gb: ["Peak shared GPU memory", " GiB"],
   peak_swap_gb: ["Peak swap", " GiB"], peak_power_w: ["Peak power", " W"], peak_temperature_c: ["Peak temperature", " °C"],
   peak_cpu_percent: ["Peak CPU", "%"], peak_gpu_percent: ["Peak GPU", "%"],
   ...TRIAL_METRICS,
@@ -56,24 +61,43 @@ const SOURCES = { __proto__: null, managed: "Managed by Neura", huggingface: "Hu
 const validId = (value) => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
 const shortRevision = (value) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value) ? value.slice(0, 10) + "…" : value;
 
+function selectionLabel(item) {
+  if (item.source !== "managed" || item.engine !== "llama" || item.projector == null) return "";
+  return item.projector ? `Vision + ${String(item.projector).toUpperCase()} projector` : "Text only";
+}
+
+function sharedWeights(items) {
+  const seen = new Set();
+  return items.some((item) => {
+    if (!selectionLabel(item) || !item.repo || !item.revision || !Array.isArray(item.files)) return false;
+    const base = item.projector ? item.files.slice(0, -1) : item.files;
+    if (!base.length) return false;
+    const key = JSON.stringify([item.repo.toLowerCase(), item.revision, item.quant, base]);
+    if (seen.has(key)) return true;
+    seen.add(key);
+    return false;
+  });
+}
+
 function inventoryRow(item, select) {
+  const selection = selectionLabel(item);
   const files = Array.isArray(item.files) ? item.files.length : item.files;
   const state = item.complete == null ? "Unknown" : item.complete ? "Complete" : "Incomplete";
   const details = [item.location, runtime(item), item.quant, item.revision && `Revision ${shortRevision(item.revision)}`, known(files) && plural(files, "file"),
-    known(item.bytes) && fmtBytes(item.bytes), item.projector != null && `Projector: ${item.projector === true ? "Yes" : item.projector || "No"}`];
+    known(item.bytes) && fmtBytes(item.bytes), !selection && item.projector != null && `Projector: ${item.projector === true ? "Yes" : item.projector || "No"}`];
   const use = button("Use model", () => select(row, use), "btn btn-small btn-primary");
   const remove = button("Remove model", () => select(row, remove), "btn btn-small btn-danger");
   const source = SOURCES[item.source];
   const valid = source && validId(item.id);
   use.hidden = !(valid && item.usable === true && item.complete === true && item.settings);
   remove.hidden = !(valid && item.source !== "folder" && item.removable === true);
-  const label = [item.repo, item.settings?.model_file, item.quant, item.revision, source, item.location].filter(Boolean).join(" · ");
+  const label = [item.repo, selection, item.settings?.model_file, item.quant, item.revision, source, item.location].filter(Boolean).join(" · ");
   for (const action of [use, remove]) action.setAttribute("aria-label", action.textContent + ": " + label);
   use.title = "Load a draft without saving or starting the server.";
   const actions = toolbar(use, remove);
   actions.hidden = use.hidden && remove.hidden;
   const node = el("li", { class: "lab-model" }, el("div", {},
-    toolbar(el("strong", { text: item.repo }), badge(state, item.complete ? "ok" : "unknown"), source && badge(source, "outline")),
+    toolbar(el("strong", { text: item.repo }), selection && badge(selection, "outline"), badge(state, item.complete ? "ok" : "unknown"), source && badge(source, "outline")),
     el("p", { class: "panel-sub", text: details.filter(Boolean).join(" · "), title: item.revision }), item.reason && note(item.reason),
     Array.isArray(item.files) && item.files.length > 0 && el("details", {}, el("summary", { text: "File names" }), note(item.files.join("\n")))),
     actions);
@@ -84,8 +108,9 @@ function inventoryRow(item, select) {
 function createInventory(select, remote, onUse) {
   const heading = el("h3");
   const hint = note();
+  const shared = note();
   const list = el("ul", { class: "lab-list small" });
-  const node = el("section", { id: "local-inventory", tabindex: "-1", "aria-label": "Model inventory" }, heading, hint, list);
+  const node = el("section", { id: "local-inventory", tabindex: "-1", "aria-label": "Model inventory" }, heading, shared, hint, list);
   let previous, rows = [];
   function update(items, reset) {
     const key = JSON.stringify(items);
@@ -93,6 +118,8 @@ function createInventory(select, remote, onUse) {
     previous = key;
     rows = Array.isArray(items) ? items.map((item) => inventoryRow(item, select)) : [];
     setText(heading, rows.length ? `Model inventory · ${plural(rows.length, "entry", "entries")}` : "Model inventory");
+    shared.hidden = !rows.length || !sharedWeights(items);
+    setText(shared, shared.hidden ? "" : "These entries are model selections. Sizes include shared weights. Don’t add them together to estimate disk usage.");
     fill(list, rows.map((row) => row.node));
     list.hidden = !rows.length;
     hint.hidden = false;
@@ -166,7 +193,8 @@ function createMonitor(detect) {
       el("dt", { text: "Neura server only" }), rss),
     el("div", { title: "Separate from local chat. Manage in " + ASSISTANCE + "." }, el("dt", { text: "Repair helper" }), helper));
   const cells = READINGS.map(() => el("dd"));
-  const status = el("dl", { class: "lab-readings num" }, READINGS.map(([, label, , title], i) => el("div", { title }, el("dt", { text: label }), cells[i])));
+  const readings = READINGS.map(([, label, , title], i) => el("div", { title }, el("dt", { text: label }), cells[i]));
+  const status = el("dl", { class: "lab-readings num" }, readings);
   const configured = el("dd");
   const running = el("dd");
   const verified = el("dd");
@@ -196,9 +224,14 @@ function createMonitor(detect) {
     setText(rss, known(telemetry?.neura_rss_mb) ? measure(telemetry.neura_rss_mb, " MiB RSS") : "Not measured");
     setText(helper, [assistant?.state, assistant?.version, assistant?.model].filter(Boolean).join(" · ") || "Not reported");
     setText(advice, ["Host use includes Neura. Server RSS excludes model workers and the repair helper.",
-      hw?.unified && "CPU and GPU share unified memory; there is no separate VRAM pool.",
+      hw?.unified && "Shared GPU memory is system-wide and already part of RAM, not dedicated VRAM. Do not add it to RAM.",
       "Missing readings are not zero. If pressure or swap rises, reduce context or try a smaller model."].filter(Boolean).join(" "));
-    READINGS.forEach(([key, , unit], i) => setText(cells[i], key === "vram_used_gb" && hw?.unified ? "Shared RAM" : measure(telemetry?.[key], unit)));
+    READINGS.forEach(([key, label, unit, title], i) => {
+      const shared = key === "vram_used_gb" && hw?.unified;
+      setText(readings[i].firstElementChild, shared ? "Shared GPU memory" : label);
+      readings[i].title = shared ? "System RAM used by the GPU across the host. Not dedicated VRAM." : title;
+      setText(cells[i], measure(telemetry?.[shared ? "gpu_shared_used_gb" : key], unit));
+    });
     condition(pressure, "Memory pressure", telemetry?.pressure);
     condition(thermal, "Thermal", telemetry?.thermal);
     setText(power, [telemetry?.on_battery === true && "On battery", telemetry?.power_mode?.replaceAll("_", " ")].filter(Boolean).join(" · "));
@@ -253,7 +286,8 @@ function metricFacts(metrics, fields) {
 }
 
 function trialScore(metrics, includeRetention = true) {
-  return [scoreText(metrics, includeRetention), ...metricFacts(metrics, TRIAL_METRICS)].join(" · ");
+  return [scoreText(metrics, includeRetention), ...metricFacts(metrics, TRIAL_METRICS), trialNotes(metrics),
+    known(metrics?.peak_gpu_shared_gb) && `Peak shared GPU memory (part of RAM): ${measure(metrics.peak_gpu_shared_gb, " GiB")}`].filter(Boolean).join(" · ");
 }
 
 function measuredWinner(row, { benchmark, settings, engine, accelerator }) {
@@ -265,14 +299,15 @@ function measuredWinner(row, { benchmark, settings, engine, accelerator }) {
     && row.engine === engine && row.accelerator === accelerator && row.validated === true
     && row.context === row.settings?.context && row.context === benchmark.fit_context
     && row.context <= benchmark.target_context && (benchmark.find_fit || row.context === benchmark.target_context)
-    && metrics?.retained === true && metrics.verified_context > 0 && metrics.verified_context <= row.context
+    && metrics?.retained === true && !metrics.screening && sameTrials(metrics, benchmark)
+    && metrics.verified_context > 0 && metrics.verified_context <= row.context
     && metrics.quality_passed > 0 && metrics.quality_passed <= metrics.quality_total && metrics.generation_tps > 0;
 }
 
 function optimizedChoice(best, data) {
   const { settings, benchmark } = data;
   const baseline = benchmark.results.find((row) => row.id === benchmark.baseline_id && row.objective === "optimize"
-    && !row.stale && row.validated && row.context === best.context && row.metrics?.retained);
+    && !row.stale && row.validated && row.context === best.context && row.metrics?.retained && !row.metrics.screening);
   const comparison = baseline && (baseline.id === best.id ? "Baseline settings selected"
     : `Baseline at the same window: ${trialScore(baseline.metrics, false)}`);
   const lower = best.context < benchmark.target_context && `Below the requested ${context(benchmark.target_context)}`;
@@ -285,7 +320,20 @@ function resultRow(row, metric, peak, best) {
   const value = reading(metrics, metric);
   const [, unit] = METRICS[metric];
   const facts = metricFacts(metrics, METRICS);
+  const usage = (row.objective === "context" || row.objective === "optimize") && contextUsage(metrics);
   const optimized = row.objective === "optimize";
+  const mcp = row.objective === "mcp";
+  const readiness = mcp && (Number.isInteger(metrics?.mcp_passed) && metrics.mcp_total > 0
+    ? `${metrics.mcp_passed}/${metrics.mcp_total} checks passed` : "Checks unavailable");
+  if (mcp) {
+    facts.push("Synthetic readiness checks only. No real tools executed.");
+    if (metrics?.mcp_version) facts.push(`Check version: ${metrics.mcp_version}`);
+    for (const [key, passed] of Object.entries(metrics?.mcp_checks ?? {})) {
+      facts.push(`${key.replaceAll("_", " ")}: ${passed === true ? "Pass" : passed === false ? "Fail" : "Not measured"}`);
+    }
+    if (row.reason) facts.push(row.reason);
+  }
+  if (Object.hasOwn(metrics ?? {}, "peak_gpu_shared_gb") && !known(metrics.peak_gpu_shared_gb)) facts.push("Peak shared GPU memory: Unavailable");
   if (optimized && !promptTested(metrics)) facts.push("Retained: Not tested");
   else if (typeof metrics?.retained === "boolean") facts.push(`Retained: ${metrics.retained ? "Yes" : "No"}`);
   if (optimized) {
@@ -294,17 +342,18 @@ function resultRow(row, metric, peak, best) {
     }
     if (row.reason) facts.push(row.reason);
   }
-  const label = [goal(row.objective), optimized && row.repo, describe(row)].filter(Boolean).join(" · ");
-  const tuning = optimized && [settingsText(row.settings), row.baseline ? "Baseline" : tuningText(row.settings),
+  const label = [goal(row.objective), readiness, optimized && row.repo, describe(row)].filter(Boolean).join(" · ");
+  const tuning = optimized && [trialNotes(metrics), settingsText(row.settings), row.baseline ? "Baseline" : tuningText(row.settings),
     metrics?.quality_total > 0 && `${metrics.quality_passed}/${metrics.quality_total} checks`].filter(Boolean).join(" · ");
   const details = el("details", { "data-id": row.id }, el("summary", {}, label, tuning && [el("br"), tuning]),
     note([fmtFull(row.at), !optimized && row.repo, row.revision, !optimized && settingsText(row.settings)].filter(Boolean).join(" · ")),
     optimized && note(scoreText(metrics)),
-    note(facts.join(optimized ? "\n" : " · ") || "No measurements reported."));
+    usage && note(usage),
+    note(facts.join(optimized || mcp ? "\n" : " · ") || "No measurements reported."));
   const meter = known(value) && peak > 0 && el("meter", { class: "usage-meter", max: peak, value, "aria-hidden": "true" });
   return el("li", { class: "lab-trial" }, details,
     el("div", { class: "lab-score num" }, row.stale ? badge("Stale", "warn") : row.validated === false ? badge("Unverified", "warn") : row === best && badge("Recommended", "ok"),
-      meter, el("strong", { text: measure(value, unit) })));
+      meter, (!mcp || known(value)) && el("strong", { text: measure(value, unit) })));
 }
 
 function createHistory() {
@@ -351,11 +400,11 @@ function strixWorker(data) {
     && data.plan?.tuning_target === "strix_halo_395";
 }
 
-function optimizerDevice(data) {
+function optimizerDevice(data, tuning) {
   const strix = strixWorker(data);
   const gpu = strix ? "Detected: Ryzen AI Max+ 395 · Radeon 8060S" : data.hardware?.gpu;
   const engine = strix ? { engine: data.engine, version: data.version } : data;
-  return [gpu, runtime(engine), strix && "Vulkan shared-memory trials at the same precision"].filter(Boolean).join(" · ");
+  return [gpu, runtime(engine), strix && (tuning ? "Vulkan shared-memory trials with KV tuning" : "Vulkan shared-memory trials at the same weight precision")].filter(Boolean).join(" · ");
 }
 
 function ranking(data, size) {
@@ -372,16 +421,17 @@ function createOptimizer(start, changed, withTarget, remote) {
   target.node.querySelector(".inline-error").setAttribute("aria-live", "polite");
   const slider = addGuide(target.node, input, "context", { slider: true,
     help: "Choose the full window for history, prompt and reply. Enter an exact number or use the slider for common sizes.",
-    recommendation: "Start with the saved context. Set tuning options back to Auto for more trials. Explicit values stay fixed." });
+    recommendation: "Start with the saved context. Set tuning options back to Auto for more trials. Only Tune KV can override pinned cache precision." });
   const fit = el("input", { type: "checkbox", id: "local-find_fit", "aria-describedby": "local-fit-hint" });
   const check = el("label", { class: "check", for: fit.id }, fit, "Find a fit");
+  const options = createTrialOptions(changed, remote);
   const run = button(OPTIMIZE, start, "btn btn-primary");
   const host = note();
   const hint = el("p", { class: "panel-sub", id: "local-fit-hint" });
-  run.setAttribute("aria-describedby", hint.id);
+  run.setAttribute("aria-describedby", `${options.hint.id} ${hint.id}`);
   const node = el("div", { class: "lab-optimizer", role: "group", "aria-label": OPTIMIZE },
-    toolbar(target.node, check, run), hint, host);
-  const read = () => ({ target_context: Number(input.value), ...(fit.checked && { find_fit: true }) });
+    toolbar(target.node, check), toolbar(options.node, el("span", { class: "spacer" }), run), options.hint, hint, host);
+  const read = () => ({ target_context: Number(input.value), ...(fit.checked && { find_fit: true }), ...options.read() });
   input.addEventListener("input", changed);
   input.addEventListener("change", changed);
   fit.addEventListener("change", changed);
@@ -398,6 +448,7 @@ function createOptimizer(start, changed, withTarget, remote) {
         && typeof bench.find_fit === "boolean";
       input.value = String(resume ? bench.target_context : data.settings.context ?? "");
       fit.checked = Boolean(resume && bench.find_fit);
+      options.reset(resume && bench);
       selection = key;
     }
   }
@@ -412,11 +463,12 @@ function createOptimizer(start, changed, withTarget, remote) {
     const hold = settings.memory_override ? "Turn off memory override and save before optimizing."
       : typeof config_stamp !== "string" || !/^[a-f0-9]{64}$/.test(config_stamp) ? "Refresh the saved setup before optimizing." : "";
     setText(hint, `${ranking(data, size)} Find a fit tests smaller windows if needed. Review before applying.`);
-    const device = [!remote && "This proxy", optimizerDevice(data)].filter(Boolean).join(" · ");
+    const invalid = options.sync(data, blocked, size);
+    const device = [!remote && "This proxy", optimizerDevice(data, options.read().tune_kv)].filter(Boolean).join(" · ");
     const notice = "Local chat may pause for a long time. Keep Neura running. You can still use Qwen or other devices.";
     setText(host, withTarget([device, hold || notice].filter(Boolean).join(" · ")));
     input.disabled = fit.disabled = blocked;
-    run.disabled = blocked || Boolean(error || hold) || data.active !== 0 || data.queued !== 0
+    run.disabled = blocked || invalid || Boolean(error || hold) || data.active !== 0 || data.queued !== 0
       || !["idle", "complete", "error", "cancelled"].includes(data.benchmark?.state);
     slider();
   }
@@ -435,7 +487,7 @@ const STARTUP = "Startup may install or update a private runtime and download te
 function queueLabels(data, ids) {
   return ids.map((id) => {
     const item = data.inventory?.find((row) => row.id === id);
-    const label = item && [item.repo, item.settings?.model_file, item.quant, SOURCES[item.source], item.location].filter(Boolean).join(" · ");
+    const label = item && [item.repo, selectionLabel(item), item.settings?.model_file, item.quant, SOURCES[item.source], item.location].filter(Boolean).join(" · ");
     return { label, revision: item?.revision };
   });
 }
@@ -458,8 +510,8 @@ function question(action, data, objective, best, target) {
       `Save these settings only after startup checks pass. If they fail, the proxy will try to restore the previous server.${warning}`], "Apply settings"];
   }
   if (objective === "optimize") {
-    const device = [optimizerDevice(data), settings.quant, settingsText(settings)].filter(Boolean).join(" · ");
-    const window = target.find_fit ? "Find a fit adds a limited search for smaller windows, not a guaranteed maximum." : "Test only this exact window.";
+    const device = [optimizerDevice(data, target.tune_kv), settings.quant, settingsText(settings)].filter(Boolean).join(" · ");
+    const window = target.find_fit ? "Find a fit adds a limited search for smaller windows, not a guaranteed maximum." : "Use this exact window for final trials.";
     const extra = queueLabels(data, target.model_ids || []);
     return ["Optimize for context?", [
       `Current model: ${settings.model || data.model_id}`,
@@ -467,12 +519,14 @@ function question(action, data, objective, best, target) {
       extra.length > 0 && [`${plural(extra.length, "model")} for comparison only:`, extra.map(({ label, revision }) =>
         [el("br"), label, revision && [" · ", el("span", { title: revision, text: shortRevision(revision) })]])],
       [el("strong", { text: `Target: ${context(target.target_context)}` }), el("br"), window],
-      "Test 1 to 6 eligible configurations per model with fixed accelerator, concurrency and precision. Synthetic prompts run locally, offline.",
+      ...trialPlan(target, true),
+      "Accelerator, concurrency and weight precision stay fixed. Synthetic prompts run locally, offline.",
       `Check retention near the limit. ${ranking(data, target.target_context)}`,
       [el("strong", { text: "Trials interrupt local chat" }), " and may restart the server. Neura restores the original setup."],
       "Only the current model’s winner can be applied, after your review.",
     ], "Run benchmark"];
   }
+  if (objective === "mcp") return ["Check MCP readiness?", `${model}. Run five synthetic checks on this managed model. No real tools execute and no settings are applied. Local chat may pause.${warning}`, "Run benchmark"];
   if (action === "benchmark") return ["Run a local benchmark?", `${goal(objective)} · ${model}. Synthetic prompts will use the managed server offline. Trials interrupt local chat and may restart the server. Results are not applied automatically.${warning}`, "Run benchmark"];
 }
 
@@ -480,14 +534,17 @@ function describeProgress(bench, remote) {
   const { index, total, context: size, message, phase, settings, model_index, model_total, model } = bench.progress ?? {};
   const optimizing = bench.objective === "optimize";
   const progress = optimizing && !bench.busy && bench.state !== "running" ? [] : [model_index > 0 && model_total > 0 && `Model ${model_index} of ${model_total}`, model,
-    index > 0 && total > 0 && `${phase === "search" ? "Fit probe" : "Trial"} ${index} of ${total}`,
+    index > 0 && total > 0 && `${phase === "search" ? "Fit probe" : phase === "screen" ? "Preliminary screen" : "Trial"} ${index} of ${total}`,
     index > 0 && context(size), optimizing && settingsText(settings), optimizing && tuningText(settings), !remote && message];
   const sizes = optimizing && [bench.target_context > 0 && `Requested: ${context(bench.target_context)}`,
     known(bench.estimated_safe) && `Estimated safe: ${context(bench.estimated_safe)}`,
     bench.fit_context > 0 && `Largest tested fit: ${context(bench.fit_context)}`].filter(Boolean).join(" · ");
   const trial = progress.filter(Boolean).join(" · ");
   const detail = remote ? bench.state === "error" && "Benchmark failed. Check Neura on the host device for details." : bench.message;
-  return [goal(bench.objective), sizes, trial, !progress.includes(detail) && detail]
+  const options = optimizing && (bench.quick_context || bench.resume || bench.tune_kv) && optionSummary(bench);
+  const reused = optimizing && Number.isInteger(bench.reused) && (bench.resume || bench.reused > 0) && `Reused: ${plural(bench.reused, "trial")}`;
+  const usage = bench.state === "running" && (optimizing || bench.objective === "context") && contextUsage(bench.progress);
+  return [goal(bench.objective), sizes, options, reused, trial, !progress.includes(detail) && detail, usage]
     .filter(Boolean).join(optimizing ? "\n" : " · ");
 }
 
@@ -508,7 +565,10 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
   const told = outcome();
   const performance = button("Find Maximum Performance", () => submit("benchmark", "generation"));
   const capacity = button("Find Maximum Context", () => submit("benchmark", "context"));
-  const objective = picker("Benchmark objective", Object.entries(GOALS));
+  const objective = picker("Benchmark objective", Object.entries(GOALS), editTarget);
+  const mcpHelp = el("p", { class: "panel-sub", id: "local-mcp-hint", role: "status" });
+  const recovery = note();
+  objective.setAttribute("aria-describedby", mcpHelp.id);
   const run = button("Run benchmark", () => submit("benchmark", objective.value));
   const cancel = button("Cancel benchmark", () => submit("benchmark/cancel"));
   const apply = button("Apply recommendation", () => submit("benchmark/apply"));
@@ -526,8 +586,8 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
   }
   let trialState;
   const trials = el("details", { class: "lab-bench" }, el("summary", {}, "Benchmarks ", status),
-    el("div", { class: "local-stack" }, progress, cancel, models, help, optimizer.node, comparison.queue, offer,
-      toolbar(performance, capacity, el("span", { class: "spacer" }), objective, run), comparison.node, history.node));
+    el("div", { class: "local-stack" }, progress, cancel, models, recovery, help, optimizer.node, comparison.queue, offer,
+      toolbar(performance, capacity, el("span", { class: "spacer" }), objective, run), mcpHelp, comparison.node, history.node));
   const node = el("section", { class: "card local-lab local-stack", "aria-label": "Models, host activity and benchmarks", hidden: true },
     inventory.node, removal.node, monitor.node, controls, told.node, trials);
   progress.setAttribute("role", "status");
@@ -572,16 +632,24 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     download.disabled = blocked || download.hidden;
     restore.hidden = !data.can_restore;
     restore.disabled = blocked || restore.hidden;
-    performance.disabled = capacity.disabled = run.disabled = objective.disabled = blocked || !ready || unavailable;
+    performance.disabled = capacity.disabled = objective.disabled = blocked || !ready || unavailable;
+    const mcp = objective.value === "mcp";
+    const mcpHold = !supportsOptions(bench, remote) ? "Update Neura on the host to check MCP readiness."
+      : data.settings.tools !== true ? "Enable Allow tool calls in Advanced safety and save before checking MCP readiness."
+        : typeof data.config_stamp !== "string" || !/^[a-f0-9]{64}$/.test(data.config_stamp) ? "Refresh the saved setup before checking MCP readiness." : "";
+    setText(mcpHelp, mcp ? mcpHold || "Five synthetic checks. No real tools execute and there’s no recommendation to apply." : "");
+    mcpHelp.hidden = !mcp;
+    run.disabled = objective.disabled || mcp && Boolean(mcpHold);
     cancel.hidden = !testing;
     cancel.disabled = busy || refreshing || changed || !managed || bench?.state !== "running";
-    optimizer.sync(data, run.disabled);
+    optimizer.sync(data, objective.disabled);
     comparison.configure(data, remote, optimizer.run.disabled);
     const optimized = best?.objective === "optimize";
     const choice = optimizer.read();
-    const mismatch = optimized && (choice.target_context !== bench.target_context || Boolean(choice.find_fit) !== Boolean(bench.find_fit));
-    apply.disabled = run.disabled || !best || optimized && (optimizer.run.disabled || mismatch);
-    const reset = mismatch ? `Set the target to ${context(bench.target_context)} with Find a fit ${bench.find_fit ? "on" : "off"}, or run again.` : "";
+    const mismatch = optimized && (choice.target_context !== bench.target_context || Boolean(choice.find_fit) !== Boolean(bench.find_fit)
+      || !sameTrials(choice, bench) || Boolean(choice.resume) !== (bench.resume ?? false));
+    apply.disabled = objective.disabled || !best || optimized && (optimizer.run.disabled || mismatch);
+    const reset = mismatch ? `Set the target to ${context(bench.target_context)} with Find a fit ${bench.find_fit ? "on" : "off"}. ${optionSummary(bench)}. Or run again.` : "";
     const lines = optimized ? optimizedChoice(best, data) : best ? [describe(best)] : [];
     setText(heading, optimized ? "Recommended for the current model: " : best && `Recommended for ${goal(best.objective)}: `);
     setText(details, [...lines, reset].filter(Boolean).join("\n"));
@@ -612,13 +680,13 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
       if (target === scope) removal.say("The selection or server changed. Review the inventory before removing files.", "error");
       return false;
     };
-    const options = { timeout: 60000, shouldSend: current, retryToken: false };
+    const options = { timeout: CONTROL_TIMEOUT, shouldSend: current, retryToken: false };
     let sent = false;
     busy = true;
     sync();
     try {
       removal.say("Checking model files…");
-      const preview = await post("/local/remove/preview", { id: item.id }, options);
+      const preview = await post("/local/remove/preview", { id: item.id }, { ...options, timeout: 60000 });
       if (!current()) return;
       removal.say("");
       if (!await reviewRemoval(item, preview) || !current()) return;
@@ -652,9 +720,9 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
   async function submit(action, selected) {
     if (busy || !data) return;
     const optimizing = selected === "optimize";
-    const control = { detect, restart, download, restore, benchmark: optimizing ? optimizer.run : run, "benchmark/cancel": cancel, "benchmark/apply": apply }[action];
+    const control = { detect, restart, download, restore, benchmark: optimizing ? optimizer.run : performance, "benchmark/cancel": cancel, "benchmark/apply": apply }[action];
     sync();
-    if (control.disabled) return;
+    if (control.disabled || selected === "mcp" && (run.disabled || objective.value !== "mcp")) return;
     const before = revision;
     const target = scope;
     const extended = optimizing || selected === "context" || selected === "sustained";
@@ -679,7 +747,8 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
       if (prompt && (!await confirmAction(...prompt) || !current())) return;
       if (extended) {
         const warning = `${goal(selected)} can use large amounts of memory and power for a long time. The host may heat up, swap or become unresponsive. Save your work first.`;
-        const message = optimizing ? [warning, `Target: ${context(choice.target_context)}. Allow for up to 6 variants per model`
+        const message = optimizing ? [warning, `Target: ${context(choice.target_context)}. Allow for `
+          + (choice.quick_context ? "up to 6 screens and 2 final trials per model, or up to 6 regular trials" : "up to 6 variants per model")
           + `${choice.find_fit ? " plus up to 6 fit probes each" : ""}.`,
           "Keep Neura running. You can still use Qwen or other devices."] : warning;
         if (!await confirmAction("Allow an extended trial?", message, "Run extended trial") || !current()) return;
@@ -690,7 +759,8 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
       sent = true;
       sync();
       told.say("Sending request…");
-      await post(`/local/${action}`, body, { timeout: 60000, shouldSend: current, retryToken: false });
+      const timeout = action === "detect" || action === "benchmark" ? 60000 : CONTROL_TIMEOUT;
+      await post(`/local/${action}`, body, { timeout, shouldSend: current, retryToken: false });
       if (target === scope && !withdrawn) {
         refreshing = true;
         told.say("Request accepted. Refreshing status…");
@@ -714,14 +784,16 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     data = snapshot;
     const bench = data.benchmark || {};
     const rows = Array.isArray(bench.results) ? bench.results : [];
-    best = rows.find((row) => row.id && row.id === bench.best_id && !row.stale && row.validated !== false);
+    best = rows.find((row) => row.id && row.id === bench.best_id && !row.stale && row.validated !== false
+      && bench.objective !== "mcp" && row.objective !== "mcp" && !row.metrics?.screening);
     if (best && (best.objective === "optimize" || bench.objective === "optimize") && !measuredWinner(best, data)) best = null;
     optimizer.update(data, best);
     const key = identity(data);
     const reset = scope !== key;
     scope = key;
     const stamp = JSON.stringify([scope, data.config_stamp, data.state, data.verified, data.active, data.queued, data.can_restore, bench.state, bench.busy, best, dirty(),
-      bench.run_id, bench.target_context, bench.fit_context, bench.find_fit, bench.baseline_id, data.plan?.context?.native, data.plan?.tuning_target,
+      bench.run_id, bench.target_context, bench.fit_context, bench.find_fit, bench.baseline_id, bench.quick_context, bench.resume, bench.tune_kv,
+      supportsOptions(bench, remote), data.plan?.context?.native, data.plan?.tuning_target,
       data.can_remove, data.assistant]);
     if (stamp !== previous) revision++;
     previous = stamp;
@@ -735,8 +807,13 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     monitor.update(data, reset);
     const state = bench.state || "";
     const reports = Array.isArray(bench.models) ? bench.models : [];
+    const interrupted = bench.objective === "optimize" && ["error", "cancelled", "interrupted"].includes(state);
+    const stale = !best && !bench.busy && (state === "idle" || state === "complete") && (!bench.objective || bench.objective === "optimize")
+      && rows.find((row) => row.objective === "optimize" && row.model_index === 1 && row.stale
+        && (state === "idle" || row.run_id === bench.run_id && bench.run_ids?.includes(row.id)
+          && !row.metrics?.screening && row.context === bench.fit_context));
     if (reset || state !== trialState) {
-      if (bench.busy || ["running", "cancelling", "error"].includes(state)) trials.open = true;
+      if (bench.busy || interrupted || stale || ["running", "cancelling", "error"].includes(state)) trials.open = true;
       else if (reset) trials.open = state === "complete" && (rows.length > 0 || reports.length > 0);
       trialState = state;
     }
@@ -747,6 +824,14 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
       fit_context > 0 ? `Largest tested fit: ${context(fit_context)}` : !bench.busy && "No fit verified", reason]
       .filter(Boolean).join(" · ")).join("\n"));
     models.hidden = !models.textContent;
+    const advice = interrupted || stale ? [interrupted ? "Optimization interrupted." : "Stale trials can’t be applied directly.",
+      interrupted && "If the server couldn’t stop, try Stop again on the host before restarting it.",
+      stale && state === "idle" && stale.target_context > 0 && `Last target: ${context(stale.target_context)} · Find a fit: ${stale.find_fit ? "On" : "Off"}.`,
+      stale && state === "idle" && stale.metrics?.quick_context && `Quick screen: ${context(stale.metrics.quick_context)}.`,
+      stale && state === "idle" && stale.metrics?.tune_kv && "KV tuning was on.",
+      supportsOptions(bench, remote) && "Verify the original managed model, match the target, options and queue, then select Resume saved trials and optimize again. Only exact matches can be reused."] : [];
+    setText(recovery, advice.filter(Boolean).join(" "));
+    recovery.hidden = !recovery.textContent;
     const description = state === "idle" && !bench.target_context ? "" : describeProgress(bench, remote);
     setText(progress, state === "running" || state === "error" ? withTarget(description) : description);
     progress.hidden = !progress.textContent;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import queue
 import subprocess
@@ -126,6 +127,19 @@ class _View:
     def browser_url(self, action: str) -> str | None:
         if action == "open":
             return self.url
+        if action == "open:WireGuard settings":
+            if self.state != "running" or not self.url or dict(self.links).get("Dashboard") != self.url:
+                return None
+            origin = self.snapshot.origin or self.url.removesuffix("/ui")
+            try:
+                url = urlsplit(origin)
+                host = ipaddress.ip_address(url.hostname or "")
+                if (not host.is_loopback or "%" in origin or not url.port
+                        or origin != tray_process._origin(str(host), url.port)):
+                    return None
+            except ValueError:
+                return None
+            return self.url + "#settings/phone" if self.url == origin + "/ui" else None
         label = action.removeprefix("open:")
         if label.removeprefix("WireGuard ") in ("Dashboard", "Models", "Verification"):
             return dict(self.links).get(label)
@@ -352,7 +366,7 @@ class _Tray:
         self.relaunch = False
         self.window_warning = ""
         self.window = window_factory(self) if window_factory else None
-        self.process = None  # The worker's. Only cancel(), asked() and answer() may be called from here.
+        self.process = None  # The worker's. Only nonblocking control and identity checks from the GUI.
         self.worker = threading.Thread(
             target=_worker, name="tray-proxy",
             args=(self.commands, self.results, self.window is not None,
@@ -626,6 +640,10 @@ def main() -> int:
     if threading.current_thread() is not threading.main_thread():
         return _error("start the tray on the main thread")
 
+    if sys.platform == "win32":
+        from . import tray_windows
+
+        tray_windows.set_app_id()
     windows_window = None
     started = time.time_ns()
 

@@ -22,7 +22,7 @@ _RUN_FIELDS = {"run_id", "model_index", "baseline", "target_context", "find_fit"
 _OBJECTIVES = {
     "generation": "generation_tps", "prompt": "prompt_tps", "throughput": "throughput_tps",
     "context": "verified_context", "sustained": "sustained_tps", "power": "tokens_per_watt",
-    "quality": "weight_bits", "model": "weights_gb", "optimize": "generation_tps",
+    "quality": "weight_bits", "model": "weights_gb", "optimize": "generation_tps", "mcp": "mcp_passed",
 }
 _TUNABLE = ("engine", "accelerator", "gpu_layers", "context", "concurrency")
 
@@ -83,8 +83,25 @@ def calibrated(config: Config, sample: dict) -> bool:
     return sample.get("retained") is True and calibrated_count(config, sample, sample.get("verified_context"))
 
 
-def score(row: dict) -> float | None:
-    if row["validated"] is not True or row.get("stale"):
+def _eligible(row: dict, *, screening: bool = False) -> bool:
+    metrics = row.get("metrics")
+    if (not isinstance(metrics, dict) or type(screening) is not bool
+            or metrics.get("screening", False) is not screening):
+        return False
+    if row["objective"] != "optimize":
+        return not screening and not {"quick_context", "tune_kv", "reused_at"}.intersection(metrics)
+    quick = metrics.get("quick_context")
+    reused = metrics.get("reused_at")
+    return (type(metrics.get("tune_kv", False)) is bool
+            and (not screening or type(row.get("context")) is int and row["context"] == quick)
+            and ("quick_context" not in metrics or type(quick) is int and quick in (32768, 65536))
+            and ("reused_at" not in metrics or type(reused) is int and type(row.get("at")) is int
+                 and 0 < reused <= row["at"]))
+
+
+def score(row: dict, *, screening: bool = False) -> float | None:
+    if (row["validated"] is not True or row.get("stale") or row["objective"] == "mcp"
+            or not _eligible(row, screening=screening)):
         return None
     if row["objective"] == "optimize":
         from . import quality
@@ -92,7 +109,8 @@ def score(row: dict) -> float | None:
         metrics = row["metrics"]
         checks = metrics.get("quality_checks")
         if (row["extended"] is not True or row.get("reason") or metrics.get("retained") is not True
-                or metrics.get("parallel") != 1 or metrics.get("repetitions") != 3
+                or type(metrics.get("parallel")) is not int or metrics["parallel"] != 1
+                or type(metrics.get("repetitions")) is not int or metrics["repetitions"] != 3
                 or type(metrics.get("quality_version")) is not int or metrics["quality_version"] != quality.VERSION
                 or type(metrics.get("quality_total")) is not int or metrics["quality_total"] != len(quality.CHECKS)
                 or not isinstance(checks, dict) or len(checks) != metrics["quality_total"]
@@ -117,26 +135,57 @@ def record(current: dict, original: Config, accelerator: str, config: Config, ob
     return dict(row, id=_digest(row))
 
 
+def matches(row: dict, config: Config, accelerator: str, current: dict) -> bool:
+    """A current tool check can be displayed, but never recommends settings."""
+    if row["objective"] == "mcp":
+        metrics = row.get("metrics")
+        if not isinstance(metrics, dict):
+            return False
+        checks = metrics.get("mcp_checks")
+        if (row["extended"] is not False or not isinstance(checks, dict) or not checks
+                or not all(type(v) is bool for v in checks.values())
+                or type(metrics.get("mcp_total")) is not int or metrics["mcp_total"] != len(checks)
+                or type(metrics.get("mcp_passed")) is not int or metrics["mcp_passed"] != sum(checks.values())
+                or type(metrics.get("mcp_version")) is not int or metrics["mcp_version"] < 1
+                or metrics.get("verified_context") is not None or metrics.get("retained") is not None):
+            return False
+    return _matching_trial(row, config, accelerator, current) is not None
+
+
 def candidate(row: dict, config: Config, accelerator: str, current: dict) -> Config | None:
+    if row["objective"] == "mcp":
+        return None
+    return _matching_trial(row, config, accelerator, current)
+
+
+def _matching_trial(row: dict, config: Config, accelerator: str, current: dict) -> Config | None:
     optimize = row["objective"] == "optimize"
-    if (row["workload"] != (_OPTIMIZATION if optimize else _WORKLOAD)
+    if (not _eligible(row) or type(row["workload"]) is not int
+            or row["workload"] != (_OPTIMIZATION if optimize else _WORKLOAD)
             or not current or any(row[k] != value for k, value in current.items())):
         return None
     try:
         keys = (*_TUNABLE, "tuning") if optimize else _TUNABLE
         trial = config.updated({key: row["settings"][key] for key in keys})
-        if optimize:
-            from . import optimizer
-
+        if optimize or row["objective"] == "mcp":
             if row["id"] != _digest({k: v for k, v in row.items() if k not in ("id", "stale")}):
                 return None
             base = config.updated({"engine": current["engine"], "accelerator": accelerator})
+            if row["objective"] == "mcp" and (trial != base or not base.tools):
+                return None
+        if optimize:
+            from . import optimizer, runtime_options
+
             limit = optimizer.target(base, row["target_context"], find_fit=row["find_fit"])
             metrics = row["metrics"]
+            observed = {k: metrics.get("observed_" + k) for k in ("kv_k", "kv_v", "flash_attention")}
             evidence = dict(metrics, prompt_tokens=metrics.get("context_prompt_tokens"))
             if (row["model_index"] != 1 or type(row["model_index"]) is not int
                     or row["extended"] is not True or type(row["context"]) is not int
-                    or not optimizer.valid_change(base, trial) or trial.context > limit.context
+                    or type(row["baseline"]) is not bool or type(row["validated"]) is not bool
+                    or "quick_context" in metrics and not base.max_tokens <= metrics["quick_context"] < row["target_context"]
+                    or not optimizer.valid_change(base, trial, tune_kv=metrics.get("tune_kv", False))
+                    or not runtime_options.kv_confirmed(base, trial, observed) or trial.context > limit.context
                     or not row["find_fit"] and trial.context != limit.context
                     or row["validated"] and not calibrated(trial, evidence)):
                 return None

@@ -5,6 +5,7 @@ const STALE_MS = 20000;
 const known = (n) => Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER;
 const percent = (n) => known(n) && n <= 100 ? n : null;
 const pct = (n) => `${fmtInt(n)}%`;
+const gib = (n) => `${fmtInt(+n.toFixed(2))} GiB`;
 const speed = (n) => n > 0 && n < 0.01 ? "<0.01 tok/s" : `${fmtInt(+n.toFixed(2))} tok/s`;
 
 function reading({ telemetry: live, hardware }) {
@@ -13,6 +14,7 @@ function reading({ telemetry: live, hardware }) {
   const used = live?.ram_used_gb ?? (known(total) && total > 0 && known(free) ? total - free : null);
   return {
     cpu: percent(live?.cpu_percent), gpu: percent(live?.gpu_percent),
+    shared: hardware?.unified && known(live?.gpu_shared_used_gb) ? live.gpu_shared_used_gb : null,
     // Capacity is rounded to tenths of a GiB, live measurements to hundredths.
     ram: known(used) && (!known(total) || used <= total + 0.05) ? used : null,
   };
@@ -100,7 +102,8 @@ export function deviceGraphs() {
       const scale = known(total) && total > 0 ? total : null;
       const caption = el("div", { class: "device-caption", text: `Host readings · ${fmtTime(received)}`, title: "Time received on this dashboard" });
       fill(host, caption, metric(history, "cpu", "CPU", pct, 100), metric(history, "gpu", "GPU", pct, 100),
-        metric(history, "ram", "RAM used", (n) => `${fmtInt(+n.toFixed(2))} GiB`, scale));
+        metric(history, "ram", "RAM used", gib, scale),
+        snapshot.hardware?.unified && metric(history, "shared", "GPU shared", gib, scale, "System-wide GPU memory shared with RAM, not additional VRAM"));
     }
 
     // Each response already contains the request window. Two requests may finish in the same second.

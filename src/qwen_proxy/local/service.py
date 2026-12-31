@@ -18,6 +18,7 @@ from ..providers.errors import ProviderError
 from ..settings import config_dir, get_settings, read_layers
 from . import compatibility, hardware, profiles, results
 from .config import Config, presets
+from .process import StopError
 
 if TYPE_CHECKING:
     from .managed import Managed
@@ -88,21 +89,28 @@ def valid_config_stamp(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
 
 
+OPTIMIZE_OPTIONS = ("target_context", "find_fit", "model_ids", "quick_context", "resume", "tune_kv")
+
+
 def valid_benchmark_target(body: dict) -> bool:
     if body.get("objective") != "optimize":
-        return not {"target_context", "find_fit", "model_ids"}.intersection(body)
+        return (not any(key in body for key in OPTIMIZE_OPTIONS)
+                and (body.get("objective") != "mcp" or body.get("extended") is False))
     target = body.get("target_context")
+    quick = body.get("quick_context")
     ids = body.get("model_ids", [])
     return (body.get("extended") is True and type(target) is int and 512 <= target <= 1048576
-            and type(body.get("find_fit", False)) is bool and isinstance(ids, list) and len(ids) <= 3
+            and ("quick_context" not in body or type(quick) is int and quick in (32768, 65536) and quick < target)
+            and all(type(body.get(key, False)) is bool for key in ("find_fit", "resume", "tune_kv"))
+            and isinstance(ids, list) and len(ids) <= 3
             and all(isinstance(item, str) and re.fullmatch("[a-f0-9]{32}", item) for item in ids)
             and len(set(ids)) == len(ids))
 
 
-def _check_optimization(active: Config, trial: Config, revision: str) -> None:
+def _check_optimization(active: Config, trial: Config, revision: str, *, tune_kv: bool = False) -> None:
     from . import optimizer, weights
 
-    if not optimizer.valid_change(active, trial):
+    if not optimizer.valid_change(active, trial, tune_kv=tune_kv):
         raise ProviderError("local_stale", "Only apply optimizations for the active model and engine.", 409)
     if not trial.weights_id:
         root = config_dir().absolute() / "local-inference" / trial.engine
@@ -283,6 +291,9 @@ class LocalService:
     async def close(self) -> None:
         self._closed = True
         self._removal = None
+        await self._finish(self._close())
+
+    async def _close(self) -> None:
         async with self._controls:
             try:
                 if self.benchmark:
@@ -555,8 +566,8 @@ class LocalService:
     async def _change(self, action: str, settings: dict[str, Any] | None, confirm: bool,
                       fallback: dict[str, str] | None, remote: bool, config_stamp: str | None) -> None:
         async with self._controls:
-            optimize = action == "benchmark" and settings is not None and settings.get("objective") == "optimize"
-            if (config_stamp is not None or optimize) and config_stamp != results._digest(asdict(self.config)):
+            stamped = action == "benchmark" and settings is not None and settings.get("objective") in ("optimize", "mcp")
+            if (config_stamp is not None or stamped) and config_stamp != results._digest(asdict(self.config)):
                 raise ProviderError("local_stale", "Local settings changed. Refresh and confirm again.", 409)
             self._removal = None
             if remote and action not in ("stop", "cancel") and any(_selection(self.config)):
@@ -734,8 +745,13 @@ class LocalService:
     async def _benchmark(self, settings: dict, remote: bool) -> None:
         if not valid_benchmark_target(settings):
             raise ProviderError("local_benchmark", "Invalid benchmark target or mode.", 400)
-        options = {key: settings[key] for key in ("target_context", "find_fit", "model_ids") if key in settings}
-        if "model_ids" in options:
+        if settings.get("objective") == "mcp" and self.config.tools is not True:
+            raise ProviderError("local_benchmark", "Allow tool calls before testing MCP readiness.", 409)
+        if settings.get("tune_kv") is True and (
+                self._engine != "llama" or self.config.tuning.get("flash_attention") == "off"):
+            raise ProviderError("local_benchmark", "KV tuning requires llama.cpp with flash attention available.", 400)
+        options = {key: settings[key] for key in OPTIMIZE_OPTIONS if key in settings}
+        if settings["objective"] == "optimize" and (remote or "model_ids" in options):
             options["remote"] = remote
         if options.get("model_ids"):
             from . import model_queue
@@ -747,8 +763,10 @@ class LocalService:
 
     async def _apply(self, result_id: str, config_stamp: str | None) -> None:
         # The selected result may come from a different run than the current dashboard objective.
-        optimize = any(row.get("id") == result_id and row.get("objective") == "optimize"
-                       for row in self._measurements()["results"])
+        row = next((r for r in self._measurements()["results"] if r.get("id") == result_id), {})
+        if row.get("objective") == "mcp":
+            raise ProviderError("local_stale", "MCP readiness is diagnostic only. No settings to apply.", 409)
+        optimize = row.get("objective") == "optimize"
         if optimize and config_stamp is None:
             raise ProviderError("local_stale", "Refresh local settings and confirm again.", 409)
         machine = await self._hardware(refresh=True)
@@ -759,7 +777,12 @@ class LocalService:
             raise ProviderError("local_stale", "Save the installed selection before applying settings.", 409)
         if optimize:
             active = self.config.updated({"engine": self._engine, "accelerator": self._accelerator})
-            await asyncio.to_thread(_check_optimization, active, config, self._worker.revision)
+            current = self._measurements()
+            # Saved metrics alone never authorize overriding pinned cache types.
+            tune_kv = (current.get("objective") == "optimize" and current.get("state") == "complete"
+                       and current.get("best_id") == result_id and current.get("run_id")
+                       and current["run_id"] == row.get("run_id") and current.get("tune_kv") is True)
+            await asyncio.to_thread(_check_optimization, active, config, self._worker.revision, tune_kv=tune_kv is True)
         if self.state != "ready" or self._closed:
             raise ProviderError("local_stale", "Restart the managed server and confirm again.", 409)
         # Keep the saved settings intact until the trial passes the same checks as a normal start.
@@ -788,6 +811,8 @@ class LocalService:
     async def _attempt(self, row: dict[str, Any], update: bool, *, offline: bool = False, apply: Config | None = None) -> None:
         from . import managed
 
+        if self._worker is not None:
+            raise StopError("exit")
         config = apply or self.config
         self._engine, self._accelerator = row["engine"], row["accelerator"]
         if config.resolve(self._engine) != row["repo"]:
@@ -826,6 +851,9 @@ class LocalService:
                 from . import optimizer, runtime_options
 
                 effective = getattr(worker, "effective", None)
+                active = self.config.updated({"engine": self._engine, "accelerator": self._accelerator})
+                if not runtime_options.kv_confirmed(active, runtime, effective):
+                    raise ProviderError("local_validation", "The runtime did not confirm the measured KV cache types.")
                 full = (runtime.accelerator == "vulkan" and runtime.gpu_layers != self.config.gpu_layers
                         and optimizer.valid_layer_total(runtime, runtime.gpu_layers))
                 if full and (not effective or any(type(effective.get(k)) is not int or effective[k] != runtime.gpu_layers
@@ -865,7 +893,8 @@ class LocalService:
             error = exc if isinstance(exc, ProviderError) else ProviderError("local_load", "Could not start the local server.")
             self._failures.append({"engine": self._engine, "accelerator": self._accelerator,
                                    "code": error.code, "message": error.message})
-            await self._release()
+            if not isinstance(error, StopError):
+                await self._release()
             raise error from None
 
     async def _stop(self, *, keep_failures: bool = False) -> None:
@@ -876,6 +905,10 @@ class LocalService:
                 self._starting.cancel()
             await asyncio.gather(self._starting, return_exceptions=True)
             self._starting = None
+            # Startup cancellation can itself spend the whole stop budget.
+            if self._state == "error" and self._error_code == "local_stop":
+                raise ProviderError("local_stop", self._message, 503)
+            self._state, self._message = "stopping", "Stopping the local server."
         await self._release()
         if not keep_failures:
             self._failures.clear()
@@ -887,8 +920,8 @@ class LocalService:
         if self._worker is not None:
             try:
                 await self._worker.stop()
-            except Exception:
-                self._state, self._message = "error", "Could not stop the managed server. Try Stop again."
-                self._error_code = "local_stop"
-                raise ProviderError("local_stop", self._message, 503) from None
+            except Exception as exc:
+                error = exc if isinstance(exc, StopError) else StopError("exit")
+                self._state, self._message, self._error_code = "error", error.message, error.code
+                raise error from None
             self._worker = None

@@ -420,6 +420,14 @@ class ProxyProcess:
             asked.proc.stdin.write(restarting.reply(word))
             asked.proc.stdin.flush()
 
+    def owned_child(self, snapshot: ProxyStatus) -> subprocess.Popen[bytes] | None:
+        """Nonblocking identity check. Only the worker may call status() and reap a child."""
+        proc = self._proc
+        if (self._closed or self._external is not None or snapshot.state != "running" or self._status is not snapshot
+                or self._command != _command() or not isinstance(proc, subprocess.Popen) or proc.poll() is not None):
+            return None
+        return proc if self._proc is proc and self._status is snapshot else None
+
     def take_desktop(self) -> tray_desktop.Question | None:
         """On the GUI thread. A command belongs only to the server that sent it."""
         if self._desktop:

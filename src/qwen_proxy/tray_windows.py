@@ -15,16 +15,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-__all__ = ["install", "uninstall", "login_enabled", "set_login"]
+__all__ = ["install", "uninstall", "login_enabled", "set_login", "set_app_id"]
 
 _PROGRAMS = "a77f5d77-2e2b-44c3-a6a2-aba601054a51"
 _STARTUP = "b97d20bb-f46a-4c97-ba10-5e3608430854"
 _LOCAL_APP_DATA = "f1b32785-6fba-4fcf-9d55-7b8e7f157091"
 _SYSTEM = "1ac14e77-02e7-4e5d-b744-2eb1ae5198b7"
+_APP_ID = "Get2Work.Neura"
 _NAME = "Neura.lnk"
 _DESCRIPTION = "Neura notification area (qwen_proxy.tray)"
 _ARGUMENTS = "-I -m qwen_proxy.tray"
 _ICON_NAME = re.compile(r"tray-[0-9a-f]{24}\.ico")
+
+
+def set_app_id() -> None:
+    # Group with the installed shortcut, not with other pythonw.exe windows.
+    try:
+        ctypes.oledll.shell32.SetCurrentProcessExplicitAppUserModelID(_APP_ID)
+    except (AttributeError, OSError):
+        pass  # A missing Shell must not prevent the tray from starting.
 
 
 def _folder(folder_id: str) -> Path:
@@ -73,6 +82,39 @@ def _method(index, name, *types):
     return ctypes.WINFUNCTYPE(ctypes.HRESULT, *types)(index, name)
 
 
+class _PropVariant(ctypes.Structure):
+    # VT_LPWSTR in a PROPVARIANT. The union holds up to two pointers.
+    _fields_ = [("vt", ctypes.c_ushort), ("reserved", ctypes.c_ushort * 3),
+                ("text", ctypes.c_wchar_p), ("padding", ctypes.c_void_p)]
+
+
+def _shortcut_id(link, app_id: str | None = None) -> str:
+    """Read or set PKEY_AppUserModel_ID on the Shell link before IPersistFile.Save."""
+    ptr = ctypes.c_void_p
+    store = ptr()
+    iid = UUID("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99").bytes_le  # IPropertyStore
+    key = UUID("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3").bytes_le + (5).to_bytes(4, "little")
+    _method(0, "QueryInterface", ptr, ptr)(link, iid, ctypes.byref(store))
+    try:
+        if app_id is not None:
+            value = _PropVariant(vt=31, text=app_id)
+            _method(6, "SetValue", ptr, ptr)(store, key, ctypes.byref(value))
+            _method(7, "Commit")(store)
+            return app_id
+        value = _PropVariant()
+        try:
+            _method(5, "GetValue", ptr, ptr)(store, key, ctypes.byref(value))
+            if not value.vt:
+                return ""  # Shortcut from before Neura set an explicit ID.
+            if value.vt != 31:
+                raise OSError("Unexpected shortcut AppUserModelID type")
+            return value.text or ""
+        finally:
+            ctypes.windll.ole32.PropVariantClear(ctypes.byref(value))
+    finally:
+        ctypes.WINFUNCTYPE(ctypes.c_ulong)(2, "Release")(store)
+
+
 @dataclass(frozen=True)
 class _Shortcut:
     target: Path
@@ -80,6 +122,7 @@ class _Shortcut:
     icon: Path
     description: str = _DESCRIPTION
     arguments: str = _ARGUMENTS
+    app_id: str = _APP_ID
 
     def save(self, path: Path) -> None:
         text, number = ctypes.c_wchar_p, ctypes.c_int
@@ -89,6 +132,8 @@ class _Shortcut:
             _method(9, "SetWorkingDirectory", text)(link, str(self.cwd))
             _method(11, "SetArguments", text)(link, self.arguments)
             _method(17, "SetIconLocation", text, number)(link, str(self.icon), 0)
+            if self.app_id:
+                _shortcut_id(link, self.app_id)
             _method(6, "Save", text, number)(file, str(path), 1)
 
 
@@ -108,7 +153,7 @@ def _read(path: Path) -> _Shortcut:
         _method(16, "GetIconLocation", text, number, ctypes.c_void_p)(link, buf, len(buf), ctypes.byref(number()))
         icon = Path(buf.value)
         return _Shortcut(target, Path(get(8, "GetWorkingDirectory")), icon,
-                         get(6, "GetDescription"), get(10, "GetArguments"))
+                         get(6, "GetDescription"), get(10, "GetArguments"), _shortcut_id(link))
 
 
 def _redirected(path: Path) -> bool:
@@ -127,7 +172,7 @@ def _owned(path: Path) -> _Shortcut | None:
     except OSError:
         return None
     if (shortcut.description == _DESCRIPTION and shortcut.arguments == _ARGUMENTS
-            and shortcut.target.name.lower() == "pythonw.exe"):
+            and shortcut.target.name.lower() == "pythonw.exe" and shortcut.app_id in ("", _APP_ID)):
         return shortcut
     return None
 

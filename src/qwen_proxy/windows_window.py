@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import sys
 import threading
+from contextlib import suppress
 
+from .tray_firewall import Firewall
 from .tray_icon import image
 
 _WG = "WireGuard "
-_BACKGROUND = "#f4f7f8"
-_INK = "#16292f"
-_MUTED = "#50646b"
-_LINE = "#dce4e7"
-_TEAL = "#006e79"
-_ERROR = "#ad2831"
+_WG_SETTINGS = "open:WireGuard settings"
+_BACKGROUND = "#09090f"
+_PANEL = "#12121c"
+_CONTROL = "#1b1b29"
+_INK = "#f4f4f8"
+_MUTED = "#b4b4c8"
+_LINE = "#29293c"
+_ACCENT = "#c2abff"
+_ERROR = "#ff7b72"
 _BODY = ("Segoe UI", 10)
 _HEADING = ("Segoe UI Semibold", 11)
 
@@ -31,6 +36,31 @@ def _dpi_aware():
         ctypes.windll.user32.SetProcessDPIAware()
 
 
+def _dark_caption(hwnd, background):
+    if sys.platform != "win32" or not hwnd:
+        return
+    import ctypes
+
+    build = sys.getwindowsversion().build
+    if build < 17763:
+        return
+    try:
+        set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+
+        def set_value(attribute, value):
+            data = ctypes.c_uint32(value)
+            return set_attribute(ctypes.c_void_p(hwnd), attribute, ctypes.byref(data), ctypes.sizeof(data))
+
+        # Windows 10 used 19 for immersive dark mode before build 18985.
+        set_value(20 if build >= 18985 else 19, 1)
+        if build >= 22000:
+            # Windows 11 also accepts explicit caption and text COLORREFs, even in light mode.
+            set_value(35, int.from_bytes(bytes.fromhex(background[1:]), "little"))
+            set_value(36, int.from_bytes(bytes.fromhex(_INK[1:]), "little"))
+    except (AttributeError, OSError):
+        pass  # Composition is optional.
+
+
 class WindowsWindow:
     def __init__(self, controller):
         _main_thread()
@@ -44,7 +74,8 @@ class WindowsWindow:
         self.link_buttons = {}
         self.links = None
         self.dialog = None
-        self.confirming = None
+        self.confirming = self.reviewing = None
+        self.firewall = Firewall()
         self.pumping = False
         self.destroyed = False
         self.root = tk.Tk()
@@ -54,9 +85,9 @@ class WindowsWindow:
             self.refresh()
             # Leave space for the links that arrive after startup.
             width, height = self.root.minsize()
-            height = max(height, self.px(430 if self.compact else 530))
+            height = max(height, self.px(510 if self.compact else 635))
             x = max(0, (self.root.winfo_screenwidth() - width) // 2)
-            y = max(0, (self.root.winfo_screenheight() - height) // 2)
+            y = max(0, (self.root.winfo_screenheight() - height - self.px(80)) // 2)
             self.root.geometry(f"+{x}+{y}")
         except Exception:
             self.destroy()
@@ -65,10 +96,42 @@ class WindowsWindow:
     def px(self, value):
         return round(value * self.scale)
 
-    def _logo(self):
+    def _logo(self, size):
         from PIL import ImageTk
 
-        return ImageTk.PhotoImage(image(None, size=self.px(36)), master=self.root)
+        return ImageTk.PhotoImage(image(None, size=size), master=self.root)
+
+    def _decorate(self, window):
+        # On Windows, iconphoto(default=True) only sets class icons. Asking Tk
+        # for per-window icons sends WM_SETICON for both sizes and owns the handles.
+        window.iconphoto(False, *self.icons)
+        _dark_caption(int(window.wm_frame(), 0), window["background"])
+
+    def _theme(self):
+        px = self.px
+        style = self.ttk.Style(self.root)
+        # The native Windows theme ignores custom button colors.
+        style.theme_use("clam")
+        style.configure(".", font=_BODY, background=_PANEL, foreground=_INK)
+        style.configure("Q.TButton", font=_BODY, padding=(px(7), px(1 if self.compact else 3)),
+                        background=_CONTROL, foreground=_INK, bordercolor="#45455b",
+                        darkcolor=_CONTROL, lightcolor=_CONTROL, relief="flat", anchor="center")
+        fills = [("disabled", _PANEL), ("pressed", "#393152"), ("active", "#29293c")]
+        borders = [("disabled", _LINE), ("focus", _ACCENT), ("pressed", "#8b5cf6"), ("active", "#767690")]
+        style.map("Q.TButton", background=fills, darkcolor=fills, lightcolor=fills,
+                  bordercolor=borders, foreground=[("disabled", "#9090aa")])
+        style.configure("Q.Vertical.TScrollbar", background=_LINE, troughcolor=_CONTROL,
+                        bordercolor=_CONTROL, arrowcolor=_MUTED, lightcolor=_LINE, darkcolor=_LINE)
+        style.configure("Setup.Q.TButton", background="#372958", darkcolor="#372958",
+                        lightcolor="#372958", bordercolor="#8b5cf6")
+        # Keep radio semantics and keyboard bindings with a compact segmented switch.
+        style.layout("Q.TRadiobutton", style.layout("Q.TButton"))
+        style.configure("Q.TRadiobutton", **style.configure("Q.TButton"))
+        choices = [("disabled", "selected", "#262338"), ("selected", "active", "#493878"),
+                   ("selected", "#372958"), *fills]
+        style.map("Q.TRadiobutton", background=choices, darkcolor=choices, lightcolor=choices,
+                  bordercolor=[*borders, ("selected", "#8b5cf6")],
+                  foreground=[("disabled", "#9090aa"), ("selected", _INK), ("!selected", _MUTED)])
 
     def _build(self):
         root, px = self.root, self.px
@@ -77,18 +140,17 @@ class WindowsWindow:
         root.configure(background=_BACKGROUND, padx=px(16), pady=px(12))
         root.protocol("WM_DELETE_WINDOW", root.withdraw)
         root.bind("<Escape>", lambda _: root.withdraw())
-        self.compact = root.winfo_screenheight() < px(700)
+        self.compact = root.winfo_screenheight() < px(760)
         root.resizable(True, False)
         root.columnconfigure(0, weight=1)
-        style = self.ttk.Style(root)
-        style.configure("Q.TButton", font=_BODY, padding=(px(7), px(1 if self.compact else 3)))
-        style.configure("Q.TRadiobutton", font=_BODY, background="white")
+        self._theme()
+        self.icons = tuple(self._logo(size) for size in (16, 32, 48, 64, 128))
+        self._decorate(root)
 
         header = self.tk.Frame(root, bg=_BACKGROUND)
         header.grid(sticky="ew", pady=(0, px(12)))
         header.columnconfigure(1, weight=1)
-        self.logo = self._logo()
-        root.iconphoto(True, self.logo)
+        self.logo = self._logo(px(36))
         self.tk.Label(header, image=self.logo, bg=_BACKGROUND, bd=0).grid(row=0, column=0)
         self._text(header, "Neura", font=("Segoe UI Semibold", 16)).grid(
             row=0, column=1, sticky="w", padx=px(10))
@@ -106,23 +168,44 @@ class WindowsWindow:
             self.buttons[action].grid(row=0, column=i + 2, padx=(px(6), 0))
         self.message = self._text(server, color=_MUTED)
         self.message.grid(row=1, column=1, columnspan=4, sticky="w", pady=(px(4), 0))
-        self.crash = self._text(server, color=_MUTED)
+        self.crash = self._text(server, color=_ERROR)
         self.crash.grid(row=2, column=1, columnspan=4, sticky="w", pady=(px(4), 0))
 
         connections = self._panel()
         connections.columnconfigure(1, weight=1)
         self._text(connections, "Connections", font=_HEADING).grid(row=0, column=0, sticky="w")
-        self.feedback = self._text(connections, color=_TEAL)
+        self.feedback = self._text(connections, color=_ACCENT)
         self.feedback.grid(row=0, column=1, padx=px(8))
-        self.network = self.tk.Frame(connections, bg="white")
+        self.network = self.tk.Frame(connections, bg=_PANEL)
         self.network.grid(row=0, column=2)
         self.remote = self.tk.BooleanVar(root, False)
         for value, title in ((False, "Local"), (True, "WireGuard")):
             radio = self.ttk.Radiobutton(self.network, text=title, style="Q.TRadiobutton",
                                          variable=self.remote, value=value, command=self.refresh)
-            radio.pack(side="left", padx=(px(12), 0))
-        self.addresses = self.tk.Frame(connections, bg="white")
-        self.addresses.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(px(8), 0))
+            radio.pack(side="left", padx=(px(2), 0))
+        self.wireguard = self.tk.Frame(connections, bg=_PANEL)
+        self.wireguard.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(px(8), 0))
+        self.wireguard.columnconfigure(0, weight=1)
+        self.wg_state = self._text(self.wireguard, font=_HEADING)
+        self.wg_state.grid(row=0, column=0, sticky="w")
+        self.wg_help = self._text(self.wireguard, color=_MUTED)
+        self.wg_help.grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(3), 0))
+        setup = self._button(self.wireguard, "Set up WireGuard", lambda: self.controller.submit(_WG_SETTINGS))
+        setup.configure(style="Setup.Q.TButton")
+        setup.grid(row=0, column=1, sticky="e")
+        self.buttons[_WG_SETTINGS] = setup
+        self.firewall_row = self.tk.Frame(connections, bg=_PANEL)
+        self.firewall_row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(px(6), 0))
+        self.firewall_row.columnconfigure(0, weight=1)
+        self.firewall_status = self._text(self.firewall_row)
+        self.firewall_status.configure(wraplength=px(338))
+        self.firewall_status.grid(row=0, column=0, sticky="w")
+        self.review = self._button(self.firewall_row, "Review…", self._review)
+        self.review.grid(row=0, column=1, padx=(0, px(6)))
+        self.recheck = self._button(self.firewall_row, "Check again", self._recheck)
+        self.recheck.grid(row=0, column=2)
+        self.addresses = self.tk.Frame(connections, bg=_PANEL)
+        self.addresses.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(px(8), 0))
         self.addresses.columnconfigure(1, weight=1)
 
         updates = self._panel()
@@ -144,7 +227,7 @@ class WindowsWindow:
     def _panel(self):
         px = self.px
         gap = px(5 if self.compact else 10)
-        frame = self.tk.Frame(self.root, background="white", highlightbackground=_LINE,
+        frame = self.tk.Frame(self.root, background=_PANEL, highlightbackground=_LINE,
                               highlightthickness=1, padx=px(12), pady=gap)
         frame.grid(sticky="ew", pady=(0, gap))
         return frame
@@ -175,9 +258,10 @@ class WindowsWindow:
             return
         for row, (key, url) in enumerate(links):
             self._text(table, key.removeprefix(_WG)).grid(row=row, column=0, sticky="w", padx=(0, px(12)))
-            address = self.tk.Entry(table, font=("Consolas", 10), fg=_MUTED, readonlybackground="white",
-                                    width=1, bd=0, highlightthickness=1, highlightbackground="white",
-                                    highlightcolor=_TEAL, exportselection=False)
+            address = self.tk.Entry(table, font=("Consolas", 10), fg=_MUTED, bg=_PANEL,
+                                    readonlybackground=_PANEL, selectforeground=_INK, selectbackground="#5635ae",
+                                    width=1, bd=0, highlightthickness=1, highlightbackground=_PANEL,
+                                    highlightcolor=_ACCENT, exportselection=False)
             address.insert(0, url)
             address.configure(state="readonly")
             address.grid(row=row, column=1, sticky="ew")
@@ -207,7 +291,145 @@ class WindowsWindow:
         except self.tk.TclError:
             self.feedback.configure(text="Copy failed", fg=_ERROR)
         else:
-            self.feedback.configure(text="Copied " + key, fg=_TEAL)
+            self.feedback.configure(text="Copied " + key, fg=_ACCENT)
+
+    def _wireguard(self, view):
+        configured = view.state == "running" and bool(view.snapshot.wireguard)
+        self.buttons[_WG_SETTINGS].configure(text="Manage WireGuard" if configured else "Set up WireGuard")
+        if view.state == "external":
+            title = "WireGuard settings unavailable"
+            hint = "This server runs outside Neura. Use the external server’s dashboard."
+        elif view.state != "running":
+            title = "WireGuard settings unavailable"
+            hint = "Start the server with the local dashboard enabled to set up WireGuard."
+        else:
+            if configured:
+                title = "Address configured · Reachability not checked"
+                hint = "Check Settings for a waiting tunnel or saved changes that need a restart."
+            else:
+                title = "WireGuard is off for this server"
+                hint = ("Localhost works only on this computer. Pairing does not create a tunnel. "
+                        "Connect both devices in WireGuard, then enter this PC’s tunnel address and prefix "
+                        "in Settings. Check for saved changes that need a restart.")
+            if not view.browser_url(_WG_SETTINGS):
+                hint = "The local dashboard is unavailable. Enable it to manage WireGuard settings."
+        self.wg_state.configure(text=title)
+        self.wg_help.configure(text=hint)
+
+    def _firewall(self, remote):
+        check = self.firewall
+        report = check.report
+        state = report.state if report else "unknown"
+        warning = check.next_check and not check.pending and state in ("missing", "blocked", "unknown")
+        if not check.target or not (remote or check.show_result or warning):
+            self.firewall_row.grid_remove()
+            return
+        self.firewall_row.grid()
+        color = _MUTED
+        if check.pending or not check.next_check:
+            text = "Updating firewall access…" if check.approved else "Checking Windows Firewall…"
+        elif check.actionable:
+            text, color = "WireGuard · Firewall rule missing", "#f0b54a"
+        elif state == "blocked":
+            text, color = "WireGuard · Firewall restriction", _ERROR
+        elif state == "ok":
+            text, color = "WireGuard · Firewall check passed", "#5ccf8c"
+        elif state == "waiting":
+            text = "Firewall check waiting for WireGuard"
+        elif state == "off":
+            text = "Firewall check not applicable"
+        else:
+            text = "WireGuard · Firewall status unknown"
+        if check.approved and not check.pending:
+            text = report.message if report else "Could not confirm the firewall change. Check again."
+        self.firewall_status.configure(text=text, fg=color)
+        self.review.configure(text="Review…" if check.actionable else "Details…",
+                              style="Setup.Q.TButton" if check.actionable else "Q.TButton")
+        if report:
+            self.review.grid()
+        else:
+            self.review.grid_remove()
+        for button in (self.review, self.recheck):
+            button.state(["disabled" if self.controller.busy or check.pending else "!disabled"])
+
+    def _recheck(self):
+        if not self.dialog and not self.destroyed:
+            self.firewall.start(self.controller, manual=True)
+            self.refresh()
+
+    def _visible(self):
+        return not self.destroyed and self.root.winfo_viewable() and self.root.state() in ("normal", "zoomed")
+
+    def _review(self):
+        app, check = self.controller, self.firewall
+        if self.dialog or self.destroyed or app.busy or check.sync(app) or not check.report:
+            return
+        report = self.reviewing = check.report
+        change = check.actionable
+        px = self.px
+        dialog = self.dialog = self._dialog(transient=True)
+        dialog.title("Neura · Windows Firewall")
+        heading = f"Allow WireGuard access on TCP port {check.target.port}?" if change else "WireGuard and Windows Firewall"
+        width = min(px(525), self.root.winfo_screenwidth() - px(80))
+        title = self._text(dialog, heading, font=("Segoe UI Semibold", 14))
+        title.configure(wraplength=width)
+        title.pack(anchor="w")
+        hint = self._text(dialog, report.message, color=_MUTED)
+        hint.configure(wraplength=width)
+        hint.pack(anchor="w", pady=(px(6), 0))
+        if change:
+            self._proposal(dialog, report.proposal, width)
+            note = self._text(dialog, "Only Windows Firewall will change. Neura will keep the same port.",
+                              color=_MUTED)
+            note.configure(wraplength=width)
+            note.pack(anchor="w", pady=(px(10), 0))
+
+        def finish(approved=False):
+            if self.dialog is not dialog:
+                return
+            self.dialog = self.reviewing = None
+            dialog.destroy()
+            if approved and change and self._visible():
+                check.start(app, confirmed=report)
+                self.refresh()
+
+        dialog.protocol("WM_DELETE_WINDOW", finish)
+        dialog.bind("<Escape>", lambda _: finish())
+        cancel = self._button(dialog, "No" if change else "Close", finish)
+        cancel.configure(default="active")
+        cancel.pack(side="right", pady=(px(14), 0))
+        if change:
+            approve = self._button(dialog, "Yes, update port access", lambda: finish(True))
+            approve.configure(style="Setup.Q.TButton")
+            approve.pack(side="right", padx=px(8), pady=(px(14), 0))
+        dialog.update_idletasks()
+        w, h = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 2
+        x = max(0, min(x, self.root.winfo_screenwidth() - w - px(12)))
+        y = max(0, min(y, self.root.winfo_screenheight() - h - px(90)))
+        dialog.geometry(f"+{x}+{y}")
+        dialog.deiconify()
+        dialog.grab_set()
+        cancel.focus_set()
+        check.reviewed = check.issue
+
+    def _proposal(self, dialog, proposal, width):
+        px = self.px
+        body = self.tk.Frame(dialog, bg=_CONTROL, width=width,
+                             height=min(px(300), max(px(96), self.root.winfo_screenheight() - px(365))))
+        body.pack(fill="x", pady=(px(12), 0))
+        body.pack_propagate(False)
+        text = self.tk.Text(body, wrap="word", font=_BODY, fg=_INK, background=_CONTROL,
+                            selectbackground="#5635ae", selectforeground=_INK, padx=px(10), pady=px(8),
+                            bd=0, takefocus=True, highlightbackground=_LINE, highlightcolor=_ACCENT)
+        text.insert("1.0", proposal)
+        bar = self.ttk.Scrollbar(body, command=text.yview, style="Q.Vertical.TScrollbar")
+        bar.pack(side="right", fill="y")
+        text.configure(state="disabled", yscrollcommand=bar.set)
+        text.pack(fill="both", expand=True)
+        for key, neighbor in (("<Tab>", text.tk_focusNext), ("<Shift-Tab>", text.tk_focusPrev)):
+            text.bind(key, lambda _, move=neighbor: move().focus_set() or "break")
 
     def refresh(self):
         _main_thread()
@@ -215,11 +437,17 @@ class WindowsWindow:
             return
         app = self.controller
         view = app.view
-        if self.dialog and (self.confirming is not view or not app.enabled("install")):
-            self.dialog.destroy()
-            self.dialog = self.confirming = None
-        color = {"running": "#087845", "external": "#195da9", "error": _ERROR, "stop_failed": _ERROR}
-        self.dot.configure(fg="#a65b00" if app.busy else color.get(view.state, _MUTED))
+        self.firewall.sync(app)
+        if self.dialog:
+            if self.reviewing:
+                stale = self.reviewing is not self.firewall.report or app.busy
+            else:
+                stale = self.confirming is not view or not app.enabled("install")
+            if stale:
+                self.dialog.destroy()
+                self.dialog = self.confirming = self.reviewing = None
+        color = {"running": "#5ccf8c", "external": "#22d3ee", "error": _ERROR, "stop_failed": _ERROR}
+        self.dot.configure(fg="#f0b54a" if app.busy else color.get(view.state, _MUTED))
         self.state.configure(text=view.description(app.busy))
         self.version.configure(text="Version " + view.version)
         message = app.message()
@@ -236,19 +464,24 @@ class WindowsWindow:
         else:
             self.crash.grid_remove()
         self.feedback.configure(text="")
-        if any(key.startswith(_WG) for key, _ in view.links):
-            self.network.grid()
-            for radio in self.network.winfo_children():
-                radio.state(["disabled" if app.busy else "!disabled"])
-        else:
-            self.network.grid_remove()
-            self.remote.set(False)
+        for radio in self.network.winfo_children():
+            radio.state(["disabled" if app.busy else "!disabled"])
         remote = self.remote.get()
+        self._firewall(remote)
+        if remote:
+            self._wireguard(view)
+            self.wireguard.grid()
+        else:
+            self.wireguard.grid_remove()
         links = tuple(pair for pair in view.links if pair[0].startswith(_WG) == remote)
         if links != self.links:
             self._connections(links)
-        if not links:
-            self.empty.configure(text="Looking up links…" if app.busy else "No connections available.")
+        if remote and not links:
+            self.addresses.grid_remove()
+        else:
+            self.addresses.grid()
+            if not links:
+                self.empty.configure(text="Looking up links…" if app.busy else "No connections available.")
         for key, button in self.buttons.items():
             button.state(["!disabled" if app.enabled(key) else "disabled"])
         for key, button in self.link_buttons.items():
@@ -264,19 +497,26 @@ class WindowsWindow:
         self.root.update_idletasks()
         self.root.minsize(self.px(620), self.root.winfo_reqheight())
 
+    def _dialog(self, *, transient):
+        px = self.px
+        dialog = self.tk.Toplevel(self.root, bg=_PANEL, padx=px(20), pady=px(18))
+        dialog.withdraw()
+        dialog.title("Neura")
+        if transient:
+            dialog.transient(self.root)
+        dialog.resizable(False, False)
+        self._decorate(dialog)
+        return dialog
+
     def _confirm(self):
         app = self.controller
         if self.dialog or not app.enabled("install"):
             return
         view = self.confirming = app.view
         px = self.px
-        dialog = self.dialog = self.tk.Toplevel(self.root, bg="white", padx=px(20), pady=px(18))
-        dialog.withdraw()
-        dialog.title("Neura")
-        dialog.transient(self.root)
-        dialog.resizable(False, False)
+        dialog = self.dialog = self._dialog(transient=True)
         self._text(dialog, "Install this update?", font=("Segoe UI Semibold", 14)).pack(anchor="w")
-        self._text(dialog, f"Revision: {view.target}", font=("Consolas", 10), color=_TEAL).pack(
+        self._text(dialog, f"Revision: {view.target}", font=("Consolas", 10), color=_ACCENT).pack(
             anchor="w", pady=px(10))
         details = self._text(dialog, "Installing stops the proxy and interrupts active requests. "
                              "Neura will relaunch and start the proxy, even if it is stopped now.")
@@ -324,6 +564,11 @@ class WindowsWindow:
             return
         self.pumping = True
         try:
+            with suppress(Exception):  # The optional check must never take down the notification area.
+                if self.firewall.tick(self.controller, reviewing=self.reviewing is not None):
+                    self.refresh()
+                if self.firewall.prompt and not self.dialog and self._visible():
+                    self._review()
             self.root.update()
         finally:
             self.pumping = False
@@ -332,12 +577,29 @@ class WindowsWindow:
         _main_thread()
         if not self.destroyed:
             self.destroyed = True
+            self.firewall.clear()
             self.root.destroy()
 
     def relaunch_failed(self):
         import ctypes
 
         _main_thread()
-        # The Tk root and the notification icon may both be gone by now.
-        ctypes.windll.user32.MessageBoxW(None, "Update installed, but Neura could not relaunch.\n\n"
-                                        "Open Neura again to start the server.", "Neura", 0x10 | 0x10000)
+        title = "Update installed, but Neura could not relaunch."
+        text = "Open Neura again to start the server."
+        if not self.destroyed:
+            try:
+                # The tray loop has ended. Keep only the error visible until dismissed.
+                self.root.withdraw()
+                dialog = self._dialog(transient=False)
+                self._text(dialog, title, font=_HEADING).pack(anchor="w")
+                self._text(dialog, text, color=_MUTED).pack(anchor="w", pady=self.px(10))
+                close = self._button(dialog, "OK", dialog.destroy)
+                close.pack(anchor="e")
+                dialog.bind("<Escape>", lambda _: dialog.destroy())
+                dialog.deiconify()
+                close.focus_force()
+                dialog.wait_window()
+                return
+            except self.tk.TclError:
+                pass
+        ctypes.windll.user32.MessageBoxW(None, title + "\n\n" + text, "Neura", 0x10 | 0x10000)

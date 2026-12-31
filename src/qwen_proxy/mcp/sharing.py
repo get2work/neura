@@ -20,6 +20,13 @@ from ..server import eventlog
 from ..tools import _DIRECT_DECODER
 from . import config, manager
 
+PREVIEW_ERRORS = {
+    "mcp_preview_connect": "Cannot list tools. Check that the downstream server starts and responds.",
+    "mcp_preview_empty": "No approved tools. Check Allow and Always allow on this server.",
+    "mcp_preview_unsafe": "No shareable tools. Check descriptions and input schemas for private or unsupported content.",
+    "mcp_preview_limit": "Tool catalog too large. Reduce the number or size of tools on the server.",
+    "mcp_preview_invalid": "Cannot verify this server or its tool catalog. Check configuration and tool definitions.",
+}
 _MAX_DATA = 64 * 1024
 _MAX_DEFINITIONS = 256 * 1024
 _PREVIEW_KEY = secrets.token_bytes(32)
@@ -31,6 +38,11 @@ _PRIVATE = re.compile(
     r"|(?:password|secret|credential|api[_-]?key|token|authorization|cookie|sig(?:nature)?)[\"']?\s*[:=]"
     r"|-----BEGIN .*PRIVATE KEY|\$\{|\"(?:mcpServers|autoApprove|allowedTools|env|headers|cwd)\"\s*:"
 )
+
+
+class _PreviewFailure(ValueError):
+    def __init__(self, code: str):
+        self.code = code
 
 
 def _json(value) -> bytes:
@@ -137,10 +149,12 @@ def _server(server: str, raw: dict) -> tuple[config.ServerEntry, str, set[str]]:
     entry = config.entry_from_json(server, raw)
     expanded = config.expand_vars(entry)
     config.validate(expanded)
-    if (entry.disabled or not entry.auto_approve or config.self_reason(entry) or config.self_reason(expanded)
+    if (entry.disabled or config.self_reason(entry) or config.self_reason(expanded)
             or any(config._program(word) in {"neura", "neura-mcp", "qwen-proxy", "qwen-proxy-mcp"}
                    for word in [expanded.command or "", *expanded.args])):
         raise ValueError
+    if not entry.auto_approve:
+        raise _PreviewFailure("mcp_preview_empty")
     private = _private(entry) | _private(expanded, entry)
     if not _safe_text(server, private):
         raise ValueError
@@ -170,42 +184,59 @@ def _pair(data: dict, device: str) -> dict:
     raise devices.stale()
 
 
-def _public(tools: list[dict]) -> list[dict]:
-    return [{"server": item["server"], "tool": item["tool"]} for item in tools]
+def _grant_servers(names: set[str]) -> dict:
+    try:
+        raw = _config() if names else {}
+    except Exception:
+        return {}
+    servers = {}
+    for name in names:
+        try:
+            servers[name] = _server(name, raw[name])
+        except Exception:
+            continue
+    return servers
 
 
-def grants() -> dict[str, dict]:
+def _active(item: dict, servers: dict) -> bool:
+    server, tool = item["server"], item["tool"]
+    if server not in servers:
+        return False
+    entry, fingerprint, private = servers[server]
+    return item["stamp"].startswith(fingerprint) and _approved(entry, tool) and _safe_text(tool, private)
+
+
+def _public(tools: list[dict], servers: dict | None = None) -> list[dict]:
+    result = []
+    for item in tools:
+        public = {"server": item["server"], "tool": item["tool"]}
+        if servers is not None and not _active(item, servers):
+            public["inactive"] = True
+        result.append(public)
+    return result
+
+
+def grants(*, status: bool = False) -> dict[str, dict]:
     data = pair_store.read()
+    servers = None
+    if status:
+        servers = _grant_servers({item["server"] for row in data["inbound"] + data["outbound"]
+                                  for item in row.get("mcp", {}).get("tools", [])})
     result = {}
     for side in ("inbound", "outbound"):
         for row in data[side]:
             share = row.get("mcp", {})
             result[row["id"]] = {"id": row["id"], "name": row["name"], "direction": side,
-                                 "revision": share.get("revision"), "tools": _public(share.get("tools", []))}
+                                 "revision": share.get("revision"), "tools": _public(share.get("tools", []), servers)}
     return result
 
 
 def catalog(device: str) -> dict:
     """Public names only. Discovery never opens a transport, even for an active grant."""
     share = _pair(pair_store.read(), device).get("mcp", {})
-    active = []
     tools = share.get("tools", [])
-    try:
-        raw = _config() if tools else {}
-    except Exception:
-        raw = {}
-    servers = {}
-    for item in tools:
-        server, tool = item["server"], item["tool"]
-        if server not in servers:
-            try:
-                servers[server] = _server(server, raw[server])
-            except Exception:
-                servers[server] = None
-        if servers[server]:
-            entry, fingerprint, private = servers[server]
-            if item["stamp"].startswith(fingerprint) and _approved(entry, tool) and _safe_text(tool, private):
-                active.append(item)
+    servers = _grant_servers({item["server"] for item in tools})
+    active = [item for item in tools if _active(item, servers)]
     return {"revision": share.get("revision"), "tools": _public(active)}
 
 
@@ -220,17 +251,32 @@ class _CheckedSession:
         self.names = set()
         self.size = 0
         self.pages = 0
+        self.problem = None
 
     async def list_tools(self, **kwargs):
         page = await self.session.list_tools(**kwargs)
+        try:
+            self._check_page(page)
+        except Exception as exc:
+            # The manager consumes startup errors. Keep only the local validation reason.
+            self.problem = exc.code if isinstance(exc, _PreviewFailure) else "mcp_preview_invalid"
+            raise ValueError from None
+        return page
+
+    def _check_page(self, page):
         self.pages += 1
-        if self.pages >= 51 and manager._field(page, "next_cursor", "nextCursor"):
-            raise ValueError  # Never approve a partial listing.
-        for raw in manager._field(page, "tools"):
+        tools = manager._field(page, "tools")
+        cursor = manager._field(page, "next_cursor", "nextCursor")
+        if (not isinstance(tools, list) or cursor is not None and not isinstance(cursor, str)
+                or isinstance(page, dict) and {"next_cursor", "nextCursor"} <= page.keys()):
+            raise ValueError
+        if self.pages >= 51 and cursor:
+            raise _PreviewFailure("mcp_preview_limit")  # Never approve a partial listing.
+        for raw in tools:
             tool = manager._field(raw, "name")
             description = manager._field(raw, "description")
             schema = manager._field(raw, "input_schema", "inputSchema")
-            if (not isinstance(tool, str) or not tool or _recursive(tool)
+            if (not isinstance(tool, str) or not tool or _recursive(tool) or not isinstance(schema, dict)
                     or description is not None and not isinstance(description, str)
                     or isinstance(raw, dict) and {"inputSchema", "input_schema"} <= raw.keys()):
                 raise ValueError
@@ -242,9 +288,8 @@ class _CheckedSession:
             encoded = _json(decode_arguments(definition))
             self.size += len(encoded) + 1
             if self.size >= _MAX_DEFINITIONS:
-                raise ValueError
+                raise _PreviewFailure("mcp_preview_limit")
             self.definitions[tool] = hashlib.sha256(encoded).hexdigest()[:32]
-        return page
 
     async def _check(self, name):
         live = _CheckedSession(self.session, self.server, self.authorize)
@@ -264,6 +309,7 @@ class _CheckedSession:
 
 def _definitions(client, entry, private):
     result = {}
+    skipped = 0
     for info in client.tools(include_blocked=True):
         if not (info.allowed and info.auto_approve and _approved(entry, info.tool)):
             continue
@@ -271,12 +317,21 @@ def _definitions(client, entry, private):
                 or info.tool in result or not info.schema or info.schema.get("type") != "object"):
             raise ValueError
         definition = {"tool": info.tool, "description": info.description, "schema": info.schema}
-        validate_tools([info.to_openai()])
-        # Keep the caller's validation contract intact: never rewrite a sensitive schema.
+        # Omit whole definitions, never redact or relax a schema to make a tool shareable.
+        try:
+            validate_tools([info.to_openai()])
+        except ProviderError as exc:
+            if exc.code != "invalid_tool_schema":
+                raise
+            skipped += 1
+            continue
         if not _safe_text(_json(definition).decode(), private):
-            raise ValueError
+            skipped += 1
+            continue
         result[info.tool] = definition
-    return result
+    if not result and skipped:
+        raise _PreviewFailure("mcp_preview_unsafe")
+    return result, skipped
 
 
 @asynccontextmanager
@@ -285,22 +340,29 @@ async def _open(server, fingerprint, authorize):
     if fingerprint != current:
         raise ValueError
 
+    checked = None
+
     @asynccontextmanager
     async def connect(expanded, errlog):
+        nonlocal checked
         if expanded != config.expand_vars(entry):
             raise ValueError
         authorize()
         async with manager.sdk_connect(expanded, errlog) as session:
-            yield _CheckedSession(session, server, authorize)
+            checked = _CheckedSession(session, server, authorize)
+            yield checked
 
     client = manager.McpManager([entry], connect=connect)
     try:
         await client.start()
+        if checked and checked.problem:
+            raise _PreviewFailure(checked.problem)
         if not client.report()[server].startswith("ready"):
-            raise ValueError
-        definitions = _definitions(client, entry, private)
+            authorize()
+            raise _PreviewFailure("mcp_preview_connect")
+        definitions, skipped = _definitions(client, entry, private)
         authorize()
-        yield client, definitions, private
+        yield client, definitions, private, skipped
     finally:
         closing = asyncio.create_task(client.close())
         try:
@@ -311,25 +373,31 @@ async def _open(server, fingerprint, authorize):
     authorize()
 
 
-async def _inspect(server: str, fingerprint: str) -> dict[str, tuple[dict, str]]:
+async def _inspect(server: str, fingerprint: str) -> tuple[dict[str, tuple[dict, str]], int]:
     def current():
         if _load(server)[1] != fingerprint:
             raise ValueError
 
-    async with _open(server, fingerprint, current) as (_, definitions, _):
-        return {name: (definition, fingerprint + _digest(definition)) for name, definition in definitions.items()}
+    async with _open(server, fingerprint, current) as (_, definitions, _, skipped):
+        found = {name: (definition, fingerprint + _digest(definition)) for name, definition in definitions.items()}
+        return found, skipped
 
 
 async def preview(server: str) -> dict:
     try:
-        found = await _inspect(server, _load(server)[1])
+        found, skipped = await _inspect(server, _load(server)[1])
         result = {"server": server, "tools": [{"tool": name, "description": definition["description"],
                                               "stamp": _proof(name, stamp)} for name, (definition, stamp) in found.items()]}
+        if skipped:
+            result["skipped"] = skipped
         if len(_json(result)) <= _MAX_DEFINITIONS:
             return result
+        code = "mcp_preview_limit"
+    except _PreviewFailure as exc:
+        code = exc.code
     except Exception:
-        pass
-    raise ProviderError("mcp_preview", "Cannot verify eligible tools on this server.", 409) from None
+        code = "mcp_preview_invalid"
+    raise ProviderError(code, PREVIEW_ERRORS[code], 409) from None
 
 
 def _target(data, device, expected):
@@ -380,7 +448,7 @@ async def save(device: str, expected: str | None, tools: list[dict]) -> None:
                 replacement.append(previous[server, tool])
                 continue
             if server not in found:
-                found[server] = await _inspect(server, verified[server])
+                found[server], _ = await _inspect(server, verified[server])
             _, stamp = found[server][tool]
             if not hmac.compare_digest(_proof(tool, stamp), receipt):
                 raise ValueError
@@ -429,7 +497,7 @@ async def _execute(device: str, request: dict) -> dict:
         if _granted(device, revision, server, tool) != (fingerprint, selected):
             raise ValueError
 
-    async with _open(server, fingerprint, authorize) as (client, definitions, private):
+    async with _open(server, fingerprint, authorize) as (client, definitions, private, _):
         if any(fingerprint + _digest(definitions[name]) != stamp for name, stamp in selected.items()):
             raise ValueError
         if op == "describe":

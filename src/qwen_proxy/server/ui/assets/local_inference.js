@@ -5,7 +5,7 @@ import { field } from "./dialog.js";
 import { el, fill, fmtTime, poller, setBadge, setText, stateBox } from "./dom.js";
 import { icon } from "./icons.js";
 import { createLocalDevices, stopOnly } from "./local_devices.js";
-import { ASSISTANCE, createLocalLab } from "./local_lab.js";
+import { ASSISTANCE, CONTROL_TIMEOUT, createLocalLab } from "./local_lab.js";
 import { addGuide, contextDetails, createLocalOptions, createRuntimeDetails, same, suggestions } from "./local_options.js";
 import { createLocalPerformance } from "./local_performance.js";
 import { choiceList, outcome } from "./setup_parts.js";
@@ -994,7 +994,7 @@ export function createLocalInference(panel) {
           : action === "fallback" ? { confirm: true, ...proposed } : { confirm: true };
       if (configStamp !== undefined && ["save", "start", "update"].includes(action)) body.config_stamp = configStamp;
       const snapshot = await post(action === "save" ? "/local" : `/local/${action}`, body,
-        { timeout: 60000, shouldSend: () => revision === sending });
+        { timeout: action === "check" ? 60000 : CONTROL_TIMEOUT, shouldSend: () => revision === sending });
       if (revision !== sending) return;
       render(snapshot, action === "save");
       told.say("");

@@ -13,10 +13,19 @@ from unittest.mock import Mock
 
 import pytest
 
-from qwen_proxy import settings, tray, tray_links, tray_process, tray_update, updates
+from qwen_proxy import settings, tray, tray_links, tray_process, tray_update, tray_windows, updates
 from test_tray_menu import Icon, desktop, pump
 
 SHA = "abc12345" * 5
+
+
+def test_process_identity(monkeypatch):
+    shell = Mock()
+    monkeypatch.setattr(tray_windows, "ctypes", SimpleNamespace(oledll=SimpleNamespace(shell32=shell)))
+    tray_windows.set_app_id()
+    shell.SetCurrentProcessExplicitAppUserModelID.assert_called_once_with("Get2Work.Neura")
+    shell.SetCurrentProcessExplicitAppUserModelID.side_effect = OSError("Shell unavailable")
+    tray_windows.set_app_id()
 
 
 @pytest.fixture
@@ -34,6 +43,9 @@ def win(monkeypatch, desktop, tmp_path):
     child = Mock(CREATE_NO_WINDOW=0x08000000, DEVNULL=-3)
     monkeypatch.setattr(tray, "subprocess", child)
     events = []
+
+    monkeypatch.setattr(tray_windows, "_folder", lambda name: tmp_path / name)
+    monkeypatch.setattr(tray_windows, "set_app_id", lambda: events.append("identity"))
 
     @contextmanager
     def lock():
@@ -142,8 +154,66 @@ def test_menu_window_and_timer(win, desktop):
 
     win.loop = loop
     assert tray.main() == 0
+    assert win.events[:2] == ["identity", "create"]
     assert desktop.calls == ["start", "links", "restart", "links", "close"]
     win.child.Popen.assert_not_called()
+
+
+def test_wireguard_settings_uses_local_dashboard_worker(win, desktop, monkeypatch, no_real_tabs):
+    def links(snapshot):
+        return (("Dashboard", snapshot.url), ("WireGuard Dashboard", "http://10.77.0.5:8134/ui"))
+
+    monkeypatch.setattr(tray_links, "links_for", links)
+
+    def loop(icon, tick):
+        app = win.window.controller
+        pump(tick, lambda: not app.busy)
+        app.submit("open:WireGuard settings")
+        pump(tick, lambda: not app.busy)
+        assert no_real_tabs == ["http://127.0.0.1:8134/ui#settings/phone"]
+        assert "Could not open" in app.view.notice
+        icon.click("Quit Neura")
+        pump(tick, lambda: icon.stopped)
+
+    win.loop = loop
+    assert tray.main() == 0
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8090", "http://[::1]:52879"])
+def test_wireguard_settings_rechecks_snapshot(origin, no_real_tabs):
+    url = origin + "/ui"
+    view = tray._View(tray_process.ProxyStatus("running", "", url, origin), links=(("Dashboard", url),))
+    action = "open:WireGuard settings"
+    assert view.browser_url(action) == url + "#settings/phone"
+    process = Mock()
+    process.status.return_value = tray_process.ProxyStatus("running", "", url, origin, "10.77.0.5/24")
+    assert "changed" in tray._perform(process, action, view)
+    assert not no_real_tabs
+
+
+@pytest.mark.parametrize("state, origin, path", [
+    ("external", "http://127.0.0.1:8090", "/ui"),
+    ("running", "http://10.77.0.5:8090", "/ui"),
+    ("running", "http://127.0.0.1:8090", "/ui#other"),
+    ("running", "http://127.0.0.1:0", "/ui"),
+    ("running", "http://127.0.0.1:70000", "/ui"),
+    ("running", "http://name@127.0.0.1:8090", "/ui"),
+])
+def test_wireguard_settings_refuses_unverified_dashboard(state, origin, path):
+    url = origin + path
+    snapshot = tray_process.ProxyStatus(state, "", url, origin)
+    view = tray._View(snapshot, links=(("Dashboard", url),))
+    assert not view.allows("open:WireGuard settings")
+
+
+def test_wireguard_settings_requires_dashboard_on_current_port():
+    origin = "http://127.0.0.1:8090"
+    url = origin + "/ui"
+    snapshot = tray_process.ProxyStatus("running", "", url, origin)
+    for links in ((), (("Dashboard", "http://127.0.0.1:8080/ui"),), (("WireGuard Dashboard", url),)):
+        assert not tray._View(snapshot, links=links).allows("open:WireGuard settings")
+    stale = tray_process.ProxyStatus("running", "", url, "http://127.0.0.1:8080")
+    assert not tray._View(stale, links=(("Dashboard", url),)).allows("open:WireGuard settings")
 
 
 def test_failed_tk_pump_stops_once_and_cleans_up(win, desktop):

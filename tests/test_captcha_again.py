@@ -69,11 +69,15 @@ async def left(three, monkeypatch):  # noqa: F811
     notify.set_sound(True)
     use(rotate=True, rotate_captcha="now")
     minutes(monkeypatch, 0.6)
+    three.state = RUNTIMES.web(browser_account(ID_A, "work", three.a.port)).captcha
+    now = 0.0  # the keeper must get its first poll before the time is over
+    monkeypatch.setattr(three.state, "_clock", lambda: now)
     stays(three.a)
     reply = await ask(three.http, headers=WORK)
     assert reply.status_code == 200 and reply.headers["X-Qwen-Account"] == ID_B, reply.text
-    three.state = RUNTIMES._web[ID_A].captcha
-    await until(lambda: three.sounds and three.state.left_over)
+    await until(lambda: three.sounds and led(three) == ONCE)
+    now += 0.6
+    await until(lambda: three.state.left_over)
     minutes(monkeypatch, 60.0)
     await silent(three)
     assert led(three) == ONCE

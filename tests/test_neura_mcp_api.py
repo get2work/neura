@@ -15,7 +15,7 @@ import pytest
 
 from qwen_proxy.local import pair_store
 from qwen_proxy.local.config import Config
-from qwen_proxy.mcp import peer_tools, sharing, tool_bridge
+from qwen_proxy.mcp import config, manager, peer_tools, sharing, tool_bridge
 from qwen_proxy.providers.errors import ProviderError
 from qwen_proxy.server import app as server, eventlog
 from qwen_proxy.settings import Settings, get_settings, set_settings
@@ -55,12 +55,12 @@ def bridge(app, monkeypatch):
 async def test_public_metadata_only_and_no_start_on_get(app, bridge, ready):
     owner = threading.get_ident()
 
-    def grants():
-        assert threading.get_ident() != owner
+    def grants(*, status):
+        assert status and threading.get_ident() != owner
         return {ID: dict(ROW, tools=[OFFER], direction="inbound", private=TOKEN)}
 
     sharing.grants.side_effect = grants
-    bridge.sources.return_value = [dict(SOURCE, token=TOKEN, tools=[dict(TOOL, schema=TOKEN)])]
+    bridge.sources.return_value = [dict(SOURCE, token=TOKEN, tools=[dict(TOOL, schema=TOKEN, inactive=True)])]
     async with connection(app) as http:
         response = await http.get(PATH, headers={"Origin": "http://127.0.0.1:8090"})
         assert response.json() == {"peers": [dict(ROW, direction="inbound")], "sources": [SOURCE],
@@ -112,6 +112,112 @@ async def test_confirm_preview_replace_and_empty_revoke(app, bridge):
         sharing.save.side_effect = ProviderError("private", TOKEN, 409)
         failed = await http.post(PATH + "/share", json=SHARE, headers=safe)
         assert failed.status_code == 409 and TOKEN not in failed.text and bridge.changed.call_count == 3
+
+
+async def test_dashboard_previews_generated_schema_and_filters_incompatible_tools(app, monkeypatch):
+    from pydantic import create_model
+
+    query = create_model("Query", text=(str, ...))
+    search = create_model("Search", query=(query, ...))
+    schema = search.model_json_schema() if hasattr(search, "model_json_schema") else search.schema()
+    assert "$defs" in schema or "definitions" in schema
+    config.save_server(config.config_path(), config.ServerEntry(
+        "notes", "stdio", command="notes-app", auto_approve=["project_search", "read", "list"], env={"API_KEY": "sample-value"}))
+    tools = [dict(name="project_search", description="Search a project", inputSchema=schema),
+             dict(name="read", description="Contains sample-value", inputSchema=schema),
+             dict(name="list", description="List notes", inputSchema=dict(schema, examples=["/Users/example"]))]
+    session = Mock(list_tools=AsyncMock(return_value={"tools": tools}), call_tool=AsyncMock())
+
+    @asynccontextmanager
+    async def connect(entry, errlog):
+        yield session
+
+    monkeypatch.setattr(manager, "sdk_connect", connect)
+    async with connection(app) as http:
+        headers = await page(http)
+        body = dict(PREVIEW, server="notes")
+        response = await http.post(PATH + "/preview", headers=headers, json=body)
+        assert response.status_code == 200 and "sample-value" not in response.text
+        item, = response.json()["tools"]
+        assert response.json() == {"server": "notes", "tools": [item], "skipped": 2}
+        assert item == {"tool": "project_search", "description": "Search a project", "stamp": item["stamp"]}
+        tools.pop(0)
+        response = await http.post(PATH + "/preview", headers=headers, json=body)
+        assert response.status_code == 409 and response.json()["error"]["code"] == "mcp_preview_unsafe"
+        assert "sample-value" not in response.text and "/Users" not in response.text
+    session.call_tool.assert_not_awaited()
+
+
+async def test_preview_reports_only_fixed_local_reasons_and_a_count(app, bridge, caplog):
+    async with connection(app) as http:
+        safe = await page(http)
+
+        async def preview():
+            return await http.post(PATH + "/preview", headers=safe, json=PREVIEW)
+
+        for count in (1, 0, -1, True, TOKEN):
+            sharing.preview.return_value.update(skipped=count, extra=TOKEN)
+            reply = await preview()
+            assert reply.status_code == 200 and TOKEN not in reply.text
+            if type(count) is int and count > 0:
+                assert reply.json()["skipped"] == count
+            else:
+                assert "skipped" not in reply.json()
+        sharing.preview.return_value.update(server=TOKEN)
+        reply = await preview()
+        assert reply.status_code == 409 and TOKEN not in reply.text
+        for reason in ("connect", "empty", "unsafe", "limit", "invalid"):
+            code = "mcp_preview_" + reason
+            sharing.preview.side_effect = ProviderError(code, TOKEN, 409)
+            reply = await preview()
+            assert reply.status_code == 409 and reply.json()["error"]["code"] == code
+            assert TOKEN not in reply.text and reply.headers["cache-control"] == "no-store"
+        for code, status in (("mcp_preview_" + TOKEN, 409), ("mcp_preview_connect", 403),
+                             ("mcp_preview_empty", 200), ("mcp_preview_limit", 409.0)):
+            sharing.preview.side_effect = ProviderError(code, TOKEN, status)
+            reply = await preview()
+            assert reply.json()["error"]["code"] == "paired_mcp" and TOKEN not in reply.text
+            assert reply.status_code == (status if type(status) is int and status >= 400 else 503)
+        sharing.save.side_effect = ProviderError("mcp_preview_empty", TOKEN, 409)
+        reply = await http.post(PATH + "/share", json=SHARE, headers=safe)
+        assert reply.status_code == 409 and reply.json()["error"]["code"] == "paired_mcp"
+        assert TOKEN not in reply.text + caplog.text
+
+
+async def test_dashboard_marks_saved_grant_inactive_after_unrelated_approval(app, monkeypatch):
+    peer = dict(id=ID, name="Studio", digest="d" * 64, allow_inference=False, allow_management=False, allow_automatic=False)
+    pair_store.mutate(lambda data: data["inbound"].append(peer))
+    monkeypatch.setattr(app.state.tool_bridge, "sources", AsyncMock(return_value=[SOURCE]))
+    config.save_server(config.config_path(), config.ServerEntry("math", "stdio", command="fake", auto_approve=["sum"]))
+    tools = [dict(name=name, inputSchema={"type": "object"}) for name in ("sum", "read")]
+    session = Mock(list_tools=AsyncMock(return_value={"tools": tools}), call_tool=AsyncMock())
+
+    @asynccontextmanager
+    async def connect(entry, errlog):
+        yield session
+
+    monkeypatch.setattr(manager, "sdk_connect", connect)
+    async with connection(app) as http:
+        headers = await page(http)
+        preview = await http.post(PATH + "/preview", headers=headers, json=PREVIEW)
+        item, = preview.json()["tools"]
+        offer = dict(TOOL, stamp=item["stamp"])
+        assert (await http.post(PATH + "/share", headers=headers, json=dict(SHARE, tools=[offer]))).status_code == 200
+        saved = sharing.grants()[ID]
+        assert saved["tools"] == [TOOL] and (await http.get(PATH)).json()["peers"] == [saved]
+
+        listing, _, revision = await config.permission_tools("math", 2)
+        config.set_permissions("math", listing, revision, "auto_approve", {"read": True})
+        monkeypatch.setattr(manager, "sdk_connect", Mock(side_effect=AssertionError("started a tool")))
+        assert sharing.catalog(ID)["tools"] == []
+        status = (await http.get(PATH)).json()
+        assert status["peers"] == [dict(saved, tools=[dict(TOOL, inactive=True)])]
+        assert status["sources"] == [SOURCE] and sharing.grants()[ID] == saved
+        revoke = dict(SHARE, expected=saved["revision"], tools=[])
+        assert (await http.post(PATH + "/share", headers=headers, json=revoke)).json() == {"ok": True}
+        assert (await http.get(PATH)).json()["peers"][0]["tools"] == []
+        manager.sdk_connect.assert_not_called()
+        session.call_tool.assert_not_awaited()
 
 
 async def test_unstamped_selection_can_only_retain_an_existing_grant(app, monkeypatch):
@@ -309,9 +415,13 @@ async def test_only_authenticated_dedicated_peer_receives_whole_body(app, bridge
         failed = await peer.post(PEER, headers=AUTH, json=mixed)
         bridge.peer.assert_awaited_with(TOKEN, mixed)
         assert failed.status_code == 502 and TOKEN not in failed.text + caplog.text
+        bridge.peer.side_effect = ProviderError("mcp_preview_connect", TOKEN, 409)
+        failed = await peer.post(PEER, headers=AUTH, json=body)
+        assert failed.status_code == 409 and failed.json()["error"]["code"] == "local_peer"
+        assert TOKEN not in failed.text + caplog.text
         api.authorize.side_effect = [set(), None]
         revoked = await peer.post(PEER, headers=AUTH, json=body)
-        assert revoked.status_code == 403 and bridge.peer.await_count == 2
+        assert revoked.status_code == 403 and bridge.peer.await_count == 3
 
 
 async def test_peer_disconnect_cancels_call(app, bridge, authorized):

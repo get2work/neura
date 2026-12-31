@@ -21,8 +21,8 @@ _BUFFERS = re.compile(r"load_tensors:\s+(CPU|MTL|Metal|CUDA|Vulkan|ROCm)\d*(?:_M
 _OFFLOAD = re.compile(r"load_tensors: offloaded (\d{1,6})/(\d{1,6}) layers to GPU")
 _BATCH = re.compile(r"llama_context: n_(u?batch)\s+= ([1-9]\d{0,7})")
 _FLASH = re.compile(r"llama_context: flash_attn\s+= (enabled|disabled)")
-_CACHE = re.compile(r"llama_kv_cache: size =\s+[\d.]+ MiB \([^)]*\), K \((f16|q8_0|q4_0)\):\s+[\d.]+ MiB, "
-                    r"V \((f16|q8_0|q4_0)\):\s+[\d.]+ MiB")
+_CACHE = re.compile(r"llama_kv_cache: size =\s+\d+\.\d+ MiB \(\s*\d+ cells,\s+\d+ layers,\s+\d+/\d+ seqs\), "
+                    r"K \((f16|q8_0|q4_0)\):\s+(\d+\.\d+) MiB, V \((f16|q8_0|q4_0)\):\s+(\d+\.\d+) MiB")
 _VLLM_MEMORY = re.compile(r"(?:\[|/)(?:gpu_)?model_runner\.py:\d+\] Model loading took (\d+(?:\.\d+)?) GiB memory")
 
 
@@ -86,13 +86,22 @@ class Evidence:
                     self._cpu = True
                 else:
                     self._gpu = "metal" if match[1] == "MTL" else match[1].lower()
+            if line == "llama_context: constructing llama_context":
+                self._reported.clear()
             if match := _BATCH.fullmatch(line):
                 self._report(match[1], int(match[2]))
             if match := _FLASH.fullmatch(line):
                 self._report("flash_attention", "on" if match[1] == "enabled" else "off")
+            elif line.startswith("llama_context: flash_attn "):
+                self._reported["flash_attention"] = None
             if match := _CACHE.fullmatch(line):
-                self._report("kv_k", match[1])
-                self._report("kv_v", match[2])
+                # b13368 llama-memory-hybrid-idx.cpp also logs a key-only index with the requested V type.
+                if float(match[2]) > 0:
+                    self._report("kv_k", match[1])
+                if float(match[4]) > 0:
+                    self._report("kv_v", match[3])
+            elif line.startswith("llama_kv_cache: size ="):
+                self._reported["kv_k"] = self._reported["kv_v"] = None
         elif self.engine == "vllm":
             if "Initializing a V1 LLM engine" in line or "Loading model from scratch" in line:
                 self.loading = True

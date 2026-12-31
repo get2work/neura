@@ -17,12 +17,13 @@ const who = (row) => `${row.name} (${peerID(row.id)})`;
 const key = (value) => typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value);
 const text = (value) => typeof value === "string" && !!value.trim();
 const unique = (list, check, id) => Array.isArray(list) && list.every(check) && new Set(list.map(id)).size === list.length;
-const device = (row) => text(row?.id) && /^d-[0-9a-f]{32}$/.test(row.id) && text(row.name) &&
+const device = (row, saved = false) => text(row?.id) && /^d-[0-9a-f]{32}$/.test(row.id) && text(row.name) &&
   (row.revision === null || text(row.revision) && /^[0-9a-f]{32}$/.test(row.revision)) &&
-  unique(row.tools, (item) => key(item?.server) && key(item.tool), (item) => `${item.server}:${item.tool}`);
+  unique(row.tools, (item) => key(item?.server) && key(item.tool) &&
+    (item.inactive === undefined || saved && item.inactive === true), (item) => `${item.server}:${item.tool}`);
 
 function valid(data) {
-  return unique(data?.peers, (row) => device(row) && ["inbound", "outbound"].includes(row.direction), (row) => row.id) &&
+  return unique(data?.peers, (row) => device(row, true) && ["inbound", "outbound"].includes(row.direction), (row) => row.id) &&
     unique(data.sources, (row) => device(row) && typeof row.online === "boolean", (row) => row.id) &&
     Array.isArray(data.activity) && (data.model === null || text(data.model));
 }
@@ -31,21 +32,36 @@ function failure(error, advice) {
   if (error.code === "bad_ui_token") return "Neura restarted. Refresh the page and review again. No retry sent.";
   if (error.status === 403) return `Access denied. ${LOCAL}`;
   if (error.status === 404) return "Check access and update Neura on both computers.";
-  if (error.code === "mcp_preview") return "Cannot verify eligible tools. Check Allowed and Always allow under Show tools below.";
+  switch (error.code) {
+    case "mcp_preview_connect": return "Could not connect to the server. Use Show tools to check that it starts.";
+    case "mcp_preview_empty": return "No eligible tools. Set both Allow and Always allow for the tools you trust.";
+    case "mcp_preview_unsafe": return "This server or its tools cannot be shared safely. Check the server configuration and tool descriptions.";
+    case "mcp_preview_limit": return "The tool list is too large to share. Configure this server to offer fewer tools.";
+    case "mcp_preview_invalid": return "Cannot verify the server configuration or tool definitions. Check the server and refresh.";
+    case "mcp_preview": return "Cannot verify eligible tools. Check this server’s permissions.";
+  }
   if (error.status === 409) return "The device, tools or model changed. Refresh and review again. No retry sent.";
   return advice;
 }
 
 function groups(tools) {
   const byServer = new Map();
-  for (const { server, tool } of tools) {
-    if (!byServer.has(server)) byServer.set(server, []);
-    byServer.get(server).push(tool);
+  for (const item of tools) {
+    if (!byServer.has(item.server)) byServer.set(item.server, []);
+    byServer.get(item.server).push(item);
   }
   return [...byServer];
 }
 
-const describe = (tools) => groups(tools).map(([name, names]) => `${name}: ${names.join(", ")}`).join("; ");
+const names = (tools) => tools.map((item) => item.tool).join(", ");
+const describe = (tools) => groups(tools).map(([name, items]) => `${name}: ${names(items)}`).join("; ");
+const shared = (item) => !item.inactive;
+const paused = (item) => item.inactive;
+
+function counts(tools) {
+  const n = tools.filter(paused).length;
+  return [n < tools.length ? `${plural(tools.length - n, "tool")} shared` : "", n ? `${plural(n, "tool")} paused` : ""];
+}
 
 // Do not replace a focused select or silently switch devices when refreshing the roster.
 function picker(label, placeholder, change) {
@@ -54,7 +70,7 @@ function picker(label, placeholder, change) {
   function options(rows, single = false) {
     const shape = JSON.stringify(rows);
     if (drawn === shape) return;
-    const value = !drawn && single && rows.length === 1 ? rows[0][0] : node.value;
+    const value = single && rows.length === 1 && !node.value ? rows[0][0] : node.value;
     drawn = shape;
     fill(node, el("option", { value: "", text: placeholder }), rows.map(([id, title]) => el("option", { value: id, text: title })));
     node.value = rows.some(([id]) => value === id) ? value : "";
@@ -62,20 +78,27 @@ function picker(label, placeholder, change) {
   return { node, options };
 }
 
-function sharing(active, refresh) {
+function sharing(active, refresh, onManage) {
   const target = picker("Share with device", "Choose recipient", choose);
   const server = picker("Downstream server", "Choose server", choose);
-  const summary = el("span");
-  const preview = button("Preview tools", start);
+  const summary = el("span", { class: "toolbar" });
+  const all = button("Share all eligible", () => start(true), "btn-primary");
+  const customize = button("Choose tools", () => start(false));
+  const manage = button("Set permissions", () => {
+    if (active() && !busy && selected() && !manage.hidden) onManage(selected().name);
+  });
+  const actions = el("div", { class: "toolbar" }, all, customize, manage);
   const grants = el("div", { class: "paired-mcp-options" });
   const list = el("div");
   const help = note();
   const message = status();
-  const editor = el("div", { class: "paired-mcp-stack" }, target.node, grants,
-    el("div", { class: "toolbar" }, server.node, preview), help, list);
+  help.id = "paired-preview-note";
+  for (const action of [all, customize, manage]) action.setAttribute("aria-describedby", help.id);
+  const editor = el("div", { class: "paired-mcp-stack" }, field("Server", server.node).node,
+    field("Share with", target.node).node, help, actions, list);
   const node = el("section", { class: "paired-mcp-stack", "aria-labelledby": "paired-share" },
     el("div", { class: "toolbar" }, el("h3", { id: "paired-share", text: "Share MCP tools" }), summary),
-    note("Off by default. Grant access to specific tools on this computer, separately from Qwen and local models."), editor, message);
+    editor, message, grants);
   let peers = [];
   let servers = [];
   let drawn;
@@ -89,68 +112,115 @@ function sharing(active, refresh) {
     draw();
   }
 
-  function draw() {
-    const peer = recipient();
-    const shape = JSON.stringify([peer, selected()]);
-    if (shape !== drawn) {
-      drawn = shape;
-      generation++;
-      fill(list);
-      fill(grants);
-      grants.hidden = !peer;
-      if (peer) {
-        const grouped = groups(peer.tools);
-        grants.append(el("div", { class: "toolbar" }, peer.tools.length ? badge(`${plural(peer.tools.length, "tool")} shared`, "accent") : badge("Off", "outline"),
-          grouped.length > 1 && button("Revoke all", (event) => {
-            if (grants.contains(event.target)) save([], null);
-          }, "btn-danger")));
-        for (const [name, tools] of grouped) {
-          const revoke = button("Revoke", () => {
-            if (grants.contains(revoke)) save([], name);
-          }, "btn-danger");
-          revoke.setAttribute("aria-label", `Revoke ${name} · ${who(peer)}`);
-          grants.append(el("div", { class: "toolbar paired-mcp-row" }, toolNames(name, tools), revoke));
-        }
-      }
-    }
-    target.node.disabled = !peers.length;
-    server.node.disabled = !peer || !servers.length;
-    const blocked = selected()?.auto_approve?.length === 0;
-    preview.disabled = !peer || !selected() || blocked;
-    setText(help, blocked ? "Under Show tools below, mark trusted tools Allowed and Always allow before previewing."
-      : servers.length ? "Preview starts the selected server. Only tools marked Allowed and Always allow can be shared."
-        : "Add or enable a downstream server below to preview tools. Saved access can still be revoked here.");
+  function reset() {
+    generation++;
+    fill(list);
+    actions.hidden = help.hidden = false;
   }
 
-  function showTools(name, tools) {
+  function reviewAction(name, peer) {
+    if (!servers.some((item) => item.name === name)) return note("Add or enable this server to share again.");
+    const review = button("Review tools", () => {
+      if (!active() || busy || !grants.contains(review)) return;
+      if (actions.hidden) return setText(message, "Save or cancel your selection before reviewing tools.");
+      server.node.value = name;
+      choose();
+      if (!all.disabled) start(false);
+      else (manage.hidden ? server.node : manage).focus();
+    });
+    review.setAttribute("aria-label", `Review tools from ${name} for ${who(peer)}`);
+    review.setAttribute("aria-describedby", "paired-review-note");
+    return review;
+  }
+
+  function showGrants(peer) {
+    const grouped = groups(peer.tools);
+    const [live, held] = counts(peer.tools);
+    grants.append(el("div", { class: "toolbar" }, live && badge(live, "accent"), held && badge(held, "warn"),
+      grouped.length > 1 && button("Revoke all", (event) => {
+        if (grants.contains(event.target)) save([], null);
+      }, "btn-danger")));
+    if (held) {
+      const reason = note("Settings changed or a server is unavailable. Reviewing tools starts the server. Confirm to share again.");
+      reason.id = "paired-review-note";
+      grants.append(reason);
+    }
+    for (const [name, tools] of grouped) {
+      const revoke = button("Revoke", () => {
+        if (grants.contains(revoke)) save([], name);
+      }, "btn-danger");
+      revoke.setAttribute("aria-label", `Revoke ${name} · ${who(peer)}`);
+      grants.append(el("div", { class: "toolbar paired-mcp-row" }, toolNames(name, tools),
+        tools.every(paused) && badge("Paused", "warn"), tools.some(paused) && reviewAction(name, peer), revoke));
+    }
+  }
+
+  function draw() {
+    const peer = recipient();
+    const config = selected();
+    const shape = JSON.stringify([peer, config, !peers.length, servers.map((item) => item.name)]);
+    if (shape !== drawn) {
+      drawn = shape;
+      reset();
+      fill(grants);
+      if (peer?.tools.length) showGrants(peer);
+      target.node.disabled = !peers.length;
+      server.node.disabled = !servers.length;
+      const blocked = config && (!config.auto_approve?.length || config.allowed_tools?.length === 0);
+      all.hidden = customize.hidden = !!blocked || !servers.length;
+      all.disabled = customize.disabled = !peer || !config || !!blocked;
+      manage.hidden = !blocked || !onManage;
+      if (blocked) setText(help, `No eligible tools. ${onManage ? "Set permissions" : "Show tools"} starts ${config.name}. Turn on Allow and Always allow for tools you trust.`);
+      else setText(help, !servers.length ? "Add or enable a server below. You can still revoke saved access."
+        : `Preview starts ${config?.name || "the server"}. Only tools marked Allow and Always allow qualify. Nothing is shared until you confirm.`);
+    }
+  }
+
+  function showTools(name, tools, peer, excluded) {
+    const saved = new Set(peer.tools.filter((item) => item.server === name).map((item) => item.tool));
+    const selectAll = el("input", { type: "checkbox", autocomplete: "off", onchange() {
+      for (const row of checks) row.input.checked = selectAll.checked;
+      sync();
+    } });
+    const count = el("span", { class: "muted" });
     const checks = tools.map(({ tool, description, stamp }) => {
-      const input = el("input", { type: "checkbox", autocomplete: "off", "aria-label": `Share ${name}: ${tool}`, onchange: sync });
+      const input = el("input", { type: "checkbox", autocomplete: "off", "aria-label": `Share ${name}: ${tool}`, checked: saved.has(tool), onchange: sync });
       return { input, item: { server: name, tool, stamp }, node: el("label", { class: "check paired-mcp-row" }, input,
         el("span", {}, el("strong", { class: "mono", text: tool }), el("span", { class: "inline-note", text: description }))) };
     });
     const choices = () => checks.filter((row) => row.input.checked).map((row) => row.item);
     const apply = button("Save sharing", () => {
-      if (list.contains(apply)) save(choices(), name, choices);
+      if (list.contains(apply)) save(choices(), name, choices, excluded);
     }, "btn-primary");
     function sync() {
-      apply.disabled = !choices().length;
+      const n = choices().length;
+      selectAll.checked = n === checks.length;
+      selectAll.indeterminate = n > 0 && !selectAll.checked;
+      setText(count, `${n} of ${checks.length} selected`);
+      apply.disabled = !n;
     }
     sync();
-    fill(list, tools.length ? [note(`Select every tool to share from ${name}. This replaces that server’s selection.`),
-      el("div", { class: "paired-mcp-options" }, checks.map((row) => row.node)), apply]
-      : note("No eligible tools. Check Allowed and Always allow under Show tools below."));
+    actions.hidden = help.hidden = true;
+    fill(list, note(`Saving replaces the selection from ${name} for ${who(peer)}.`), excluded && note(excluded),
+      el("div", { class: "toolbar" }, el("label", { class: "check" }, selectAll, "Select all"), count),
+      el("div", { class: "paired-mcp-options" }, checks.map((row) => row.node)),
+      el("div", { class: "toolbar" }, apply, button("Cancel", () => {
+        reset();
+        setText(message, "");
+        customize.focus();
+      })));
+    selectAll.focus();
   }
 
-  async function start() {
+  async function start(shareAll) {
     const name = selected()?.name;
     const peer = recipient();
     const before = active();
-    if (!before || busy || !name || !peer || preview.disabled) return;
+    if (!before || busy || !name || !peer || all.disabled || actions.hidden) return;
     const version = generation;
     const current = () => active() === before && generation === version && recipient()?.id === peer.id && selected()?.name === name;
-    if (!await ask("Start server?", `Start ${name} on this computer to preview its eligible tools? This does not share them.`, "Start and preview")) return;
-    if (busy || !current()) return setText(message, CHANGED);
-    busy = editor.inert = true;
+    let tools, excluded;
+    busy = editor.inert = grants.inert = true;
     fill(list);
     setText(message, `Starting ${name}…`);
     try {
@@ -158,75 +228,112 @@ function sharing(active, refresh) {
       if (!current()) return setText(message, "Preview expired. Review again.");
       if (reply?.server !== name || !unique(reply.tools, (item) => key(item?.tool) && typeof item.description === "string" &&
         text(item.stamp) && /^[0-9a-f]{64}$/.test(item.stamp), (item) => item.tool)) throw new Error();
-      showTools(name, reply.tools);
-      setText(message, "");
+      const { skipped = 0 } = reply;
+      if (!Number.isSafeInteger(skipped) || skipped < 0) throw new Error();
+      tools = reply.tools;
+      excluded = skipped ? `${plural(skipped, "incompatible tool")} excluded from ${name}.` : "";
+      setText(message, shareAll ? excluded : "");
     } catch (error) {
-      setText(message, failure(error, `Could not preview ${name}. Check the downstream server. No retry sent.`));
+      if (current()) {
+        manage.hidden = !onManage;
+        setText(message, error.status === 409 && error.code === "paired_mcp"
+          ? "Cannot preview these tools. Check the server and its permissions, then refresh."
+          : failure(error, `Could not preview ${name}. Check the downstream server. No retry sent.`));
+      } else setText(message, "Preview expired. Review again.");
+      return;
     } finally {
-      busy = editor.inert = false;
+      busy = editor.inert = grants.inert = false;
     }
+    if (!tools.length) {
+      manage.hidden = !onManage;
+      setText(message, `No eligible tools. Check the permissions for ${name}.${excluded ? ` ${excluded}` : ""}`);
+      if (onManage) manage.focus();
+      return;
+    }
+    if (!shareAll) return showTools(name, tools, peer, excluded);
+    const additions = tools.map(({ tool, stamp }) => ({ server: name, tool, stamp }));
+    all.focus({ preventScroll: true });
+    await save(additions, name, null, excluded);
   }
 
-  async function save(additions, name, choices) {
+  async function save(additions, name, choices, excluded = "") {
     const before = active();
     const peer = recipient();
-    if (!before || busy || !peer || (choices && !additions.length)) return;
+    const granting = additions.length > 0;
+    if (!before || busy || !peer || (choices && !granting)) return;
     const version = generation;
     const current = () => active() === before && version === generation && recipient()?.id === peer.id &&
-      (!choices || selected()?.name === name && JSON.stringify(choices()) === JSON.stringify(additions));
+      (!granting || selected()?.name === name) && (!choices || JSON.stringify(choices()) === JSON.stringify(additions));
     // Replace one server only. Never send remote response fields back as a grant.
-    const kept = name ? peer.tools.filter((item) => item.server !== name).map(({ server, tool }) => ({ server, tool })) : [];
-    const tools = [...kept, ...additions];
+    const kept = name ? peer.tools.filter((item) => item.server !== name) : [];
+    const tools = [...kept.map(({ server, tool }) => ({ server, tool })), ...additions];
     if (tools.length > 256) return setText(message, "Choose fewer tools. Each device can use up to 256 across all servers.");
-    const title = choices ? "Save sharing" : "Revoke access";
-    const question = choices ? `Allow ${who(peer)} to run ${describe(additions)} on this computer without asking each time? ` +
+    const title = granting ? "Save sharing" : "Revoke access";
+    const question = granting ? `Allow ${who(peer)} to run ${describe(additions)} on this computer without asking each time? ` +
       `Tools can read or change data and send results to that device. Saving starts ${name} again to verify tools and replaces its selection.`
-      : `Stop ${who(peer)} from using ${name || "all shared MCP tools"} on this computer? The devices stay paired.`;
-    if (!await ask(`${title}?`, question + (kept.length ? ` Still shared: ${describe(kept)}.` : ""), title)) return;
+      : `Remove saved access for ${who(peer)} to ${name || "all MCP tools"} on this computer? The devices stay paired.`;
+    const live = describe(kept.filter(shared));
+    const held = describe(kept.filter(paused));
+    const details = [question, excluded, live && `Still shared: ${live}.`, held && `Still paused: ${held}.`].filter(Boolean).join(" ");
+    if (!await ask(`${title}?`, details, title)) return;
     if (busy || !current()) return setText(message, CHANGED);
-    busy = editor.inert = true;
+    busy = editor.inert = grants.inert = true;
     setText(message, "Updating access…");
     try {
       const reply = await post(`${PATH}/share`, { device: peer.id, expected: peer.revision, tools, confirm: true },
         { retryToken: false, shouldSend: current, timeout: 45000 });
       if (reply?.ok !== true) throw new Error();
-      setText(message, `${choices ? "Sharing saved" : "Access revoked"} for ${who(peer)}.`);
+      setText(message, `${granting ? "Sharing saved" : "Access revoked"} for ${who(peer)}.${excluded ? ` ${excluded}` : ""}`);
     } catch (error) {
       setText(message, failure(error, "Could not confirm access. Refresh and check before trying again. No retry sent."));
     } finally {
-      generation++;
-      fill(list);
-      busy = editor.inert = false;
+      reset();
+      busy = editor.inert = grants.inert = false;
       refresh();
     }
   }
 
   return {
-    node,
+    node, reset,
+    share(name) {
+      if (busy || !servers.some((row) => row.name === name)) return;
+      server.node.value = name;
+      if (peers.length === 1) target.node.value = peers[0].id;
+      choose();
+      node.scrollIntoView({ block: "center" });
+      (recipient() ? server.node : target.node).focus({ preventScroll: true });
+    },
     update(rows) {
       peers = rows;
-      const count = peers.filter((peer) => peer.tools.length).length;
-      const label = count ? `Shared with ${plural(count, "device")}` : "Off";
-      if (summary.textContent !== label) fill(summary, badge(label, count ? "accent" : "outline"));
-      target.options(peers.map((row) => [row.id, `${who(row)} · ${row.tools.length ? plural(row.tools.length, "tool") : "Off"}`]));
+      const count = peers.filter((peer) => peer.tools.some(shared)).length;
+      const held = peers.filter((peer) => peer.tools.some(paused)).length;
+      const label = count ? `Shared with ${plural(count, "device")}` : "Not sharing";
+      const warning = held ? `Paused on ${plural(held, "device")}` : "";
+      if (summary.textContent !== label + warning) fill(summary, badge(label, count ? "accent" : "outline"), warning && badge(warning, "warn"));
+      target.options(peers.map((row) => [row.id, [who(row), ...counts(row.tools)].filter(Boolean).join(" · ")]), true);
       draw();
     },
     servers(rows) {
       servers = rows.filter((row) => key(row?.name) && !row.disabled && !row.is_self);
-      server.options(servers.map(({ name }) => [name, name]));
+      server.options(servers.map(({ name }) => [name, name]), true);
       draw();
     },
   };
 }
 
 function toolNames(server, tools) {
+  const mixed = tools.some(paused) && tools.some(shared);
   return el("span", { class: "paired-mcp-names" }, el("strong", { class: "mono", text: server }),
-    el("span", { class: "mono muted", text: tools.join(", ") }));
+    el("span", { class: "mono muted", text: mixed ? `Shared: ${names(tools.filter(shared))}` : names(tools) }),
+    mixed && el("span", { class: "mono", text: `Paused: ${names(tools.filter(paused))}` }));
 }
 
 function receiving(active, refresh) {
   const source = picker("Tool provider", "Choose a paired device", draw);
   const catalogue = el("div");
+  const keys = el("div", { class: "paired-mcp-options" });
+  const advanced = el("details", { class: "fold" }, el("summary", { text: "Server keys for qwen_agent" }),
+    note("Copy a key for the servers list. Keys change when access changes."), keys);
   const info = note();
   const task = el("textarea", { class: "textarea", autocomplete: "off", rows: 2, placeholder: "What should the model do?", oninput: sync });
   const request = field("Task", task);
@@ -236,8 +343,8 @@ function receiving(active, refresh) {
   const answer = el("div", { class: "paired-mcp-result" });
   const editor = el("div", { class: "paired-mcp-stack" }, source.node, catalogue, info, request.node);
   const node = el("section", { class: "paired-mcp-stack", "aria-labelledby": "paired-receive" },
-    el("h3", { id: "paired-receive", text: "Tools from paired devices" }), editor,
-    el("div", { class: "toolbar" }, run, cancel, message), answer);
+    el("h3", { id: "paired-receive", text: "Use shared tools" }), editor,
+    el("div", { class: "toolbar" }, run, cancel, message), answer, advanced);
   let sources = [];
   let model;
   let drawn;
@@ -252,6 +359,7 @@ function receiving(active, refresh) {
     request.set(tooLong ? "Shorten the task to 16 KiB or less." : "");
     request.node.hidden = !checks.length || !model;
     run.hidden = editor.hidden || request.node.hidden;
+    advanced.hidden = editor.hidden || !checks.length;
     run.disabled = !!running || run.hidden || !selection().length || !task.value.trim() || tooLong;
     editor.inert = !!running;
     cancel.hidden = !running;
@@ -265,21 +373,24 @@ function receiving(active, refresh) {
       generation++;
       checks = [];
       fill(catalogue);
-      if (row && !row.online) {
-        fill(catalogue, badge("Offline", "warn"), note("Wake this device and open Neura there, then refresh."));
-      } else if (row && (!row.revision || !row.tools.length)) {
-        fill(catalogue, badge("Online", "ok"), note("No shared tools. Open MCP on that device and choose Share MCP tools."));
+      fill(keys);
+      advanced.open = false;
+      if (row && !row.online && !row.waiting) {
+        fill(catalogue, note("This device may be unreachable or running an older version. Open Neura there, check for updates and refresh."));
+      } else if (row && (row.waiting || !row.revision || !row.tools.length)) {
+        fill(catalogue, note(`No shared tools. On ${row.name}, open MCP, click Share on a server, select this computer, then click Share all eligible and confirm.`));
       } else if (row) {
-        const servers = groups(row.tools).map(([server, names]) => {
-          const input = el("input", { type: "checkbox", autocomplete: "off", "aria-label": `Use ${server} from ${who(row)}`, onchange: sync });
+        const grouped = groups(row.tools);
+        const servers = grouped.map(([server, names]) => {
+          const input = el("input", { type: "checkbox", autocomplete: "off", checked: grouped.length === 1,
+            "aria-label": `Use ${server} from ${who(row)}`, onchange: sync });
           checks.push({ server, input });
           const value = `paired:${row.id}:${row.revision}:${server}`;
-          return el("div", { class: "toolbar paired-mcp-row" }, el("label", { class: "check" }, input, toolNames(server, names)),
-            copyButton(value, `Copy server key for ${server}`));
+          keys.append(el("div", { class: "toolbar paired-mcp-row" }, el("span", { class: "mono", text: server }),
+            copyButton(value, `Copy server key for ${server}`)));
+          return el("label", { class: "check paired-mcp-row" }, input, toolNames(server, names));
         });
-        fill(catalogue, el("div", { class: "toolbar" }, badge("Online", "ok"), "Select servers for this run."),
-          el("div", { class: "paired-mcp-options" }, servers),
-          el("p", { class: "inline-note" }, "Copy a server key for ", el("code", { text: "qwen_agent" }), " → servers. Keys change when access changes."));
+        fill(catalogue, servers.length > 1 && note("Select servers for this run."), el("div", { class: "paired-mcp-options" }, servers));
       } else if (!sources.length) {
         fill(catalogue, note("No paired providers yet. Share tools from MCP on the other computer."));
       }
@@ -357,9 +468,13 @@ function receiving(active, refresh) {
     update(data) {
       if (model !== data.model) generation++;
       model = data.model;
-      sources = data.sources;
-      source.options(sources.map((row) => [row.id,
-        `${who(row)} · ${row.online ? `Online · ${plural(row.tools.length, "tool")}` : "Offline"}`]), true);
+      // An inbound peer without a current offer is not necessarily offline.
+      const inbound = new Set(data.peers.filter((peer) => peer.direction === "inbound").map((peer) => peer.id));
+      sources = data.sources.map((row) => ({ ...row, waiting: !row.online && inbound.has(row.id) }));
+      source.options(sources.map((row) => {
+        const state = row.online ? `Online · ${plural(row.tools.length, "tool")}` : row.waiting ? "Waiting for sharing" : "Unavailable";
+        return [row.id, `${who(row)} · ${state}`];
+      }), true);
       draw();
     },
   };
@@ -374,11 +489,11 @@ function activity(rows) {
     el("span", { class: "spacer" }), fmtDuration(row.duration_ms), row.status === "ok" ? badge("OK", "ok") : badge("Error", "bad")));
 }
 
-export function createPairedMcp() {
+export function createPairedMcp({ onManage } = {}) {
   const node = el("section", { class: "card paired-mcp", "aria-label": "Paired MCP tools" });
   if (!globalThis.location || !onThisComputer()) {
     node.append(el("h3", { text: "Share MCP tools" }), note(LOCAL));
-    return { node, show() {}, hide() {}, servers() {}, unsaved: () => false };
+    return { node, show() {}, hide() {}, servers() {}, changed() {}, share() {}, unsaved: () => false };
   }
   let revision = 1;
   let ready = false;
@@ -386,12 +501,15 @@ export function createPairedMcp() {
   const active = () => ready && watch.active && !document.hidden && onThisComputer() ? revision : null;
   const reload = button("Refresh tools", () => watch.now());
   const state = status();
-  const owner = sharing(active, () => {
+  state.tabIndex = -1;
+  let pendingServer;
+  function refreshSharing() {
     revision++;
     ready = false;
     owner.node.inert = true;
     watch.now();
-  });
+  }
+  const owner = sharing(active, refreshSharing, onManage);
   const client = receiving(active, () => watch.now());
   const panes = el("div", { class: "paired-mcp-panes", hidden: true }, owner.node, client.node);
   const empty = el("p", { class: "panel-sub", hidden: true }, "Sharing is off. Pair computers in ", local(), " → Devices, then return here to share MCP tools.");
@@ -400,6 +518,7 @@ export function createPairedMcp() {
   node.append(el("div", { class: "toolbar" }, el("strong", { text: "Paired devices" }), state, el("span", { class: "spacer" }), reload), empty, panes, log);
 
   function showPanes(value) {
+    if (!value) owner.reset();
     owner.node.hidden = !value;
     const result = client.available(value);
     panes.hidden = !value && !result;
@@ -427,11 +546,17 @@ export function createPairedMcp() {
       log.hidden = panes.hidden && !data.activity.length;
       ready = true;
       owner.node.inert = false;
+      if (pendingServer && active() && document.activeElement === state) {
+        if (empty.hidden) owner.share(pendingServer);
+        else empty.querySelector("a").focus();
+      }
+      pendingServer = null;
       setText(state, "");
     } catch (error) {
       if (attempt !== revision) return;
       revision++;
       ready = false;
+      pendingServer = null;
       showPanes(false);
       empty.hidden = log.hidden = true;
       setText(state, failure(error, "Could not check sharing. Refresh tools to try again."));
@@ -442,8 +567,23 @@ export function createPairedMcp() {
 
   return {
     node, servers: owner.servers, show: watch.start, unsaved: client.unsaved,
+    changed() {
+      owner.reset();
+      owner.node.hidden = true;
+      refreshSharing();
+    },
+    share(name) {
+      if (!watch.active || document.hidden || !onThisComputer()) return;
+      if (active() && empty.hidden) return owner.share(name);
+      node.scrollIntoView({ block: "center" });
+      if (!ready && reload.disabled) {
+        pendingServer = name;
+        state.focus({ preventScroll: true });
+      } else (empty.hidden ? reload : empty.querySelector("a")).focus({ preventScroll: true });
+    },
     hide() {
       watch.stop();
+      pendingServer = null;
       revision++;
       ready = false;
       showPanes(false);

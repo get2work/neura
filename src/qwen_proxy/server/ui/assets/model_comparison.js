@@ -1,4 +1,4 @@
-import { badge, el, fill, fmtDuration, fmtFull, fmtInt, setText } from "./dom.js";
+import { badge, el, fill, fmtDuration, fmtFull, fmtInt, plural, setText } from "./dom.js";
 import { stopOnly } from "./local_devices.js";
 
 const SOURCES = { __proto__: null, managed: "Neura cache", huggingface: "Hugging Face cache", folder: "Local folder" };
@@ -119,6 +119,27 @@ export function promptTested(metrics) {
   return [metrics?.context_prompt_tokens, metrics?.verified_context].some((count) => Number.isInteger(count) && count > 0);
 }
 
+const sampleNote = "Whole-host samples during context inference, including prefill. Not peaks or model-only usage.";
+const devices = ["cpu", "gpu"];
+const meanLabel = (device) => `Host ${device.toUpperCase()} mean`;
+
+function hasSamples(metrics) {
+  return devices.some((device) => metrics?.[`context_${device}_samples`] != null || metrics?.[`context_${device}_avg_percent`] != null);
+}
+
+function hostMean(metrics, device) {
+  const mean = metrics[`context_${device}_avg_percent`];
+  const count = metrics[`context_${device}_samples`];
+  if (count === 0) return "Unavailable (0 samples)";
+  if (!Number.isSafeInteger(count) || count < 0 || !known(mean) || mean > 100) return "Unavailable";
+  return `${measure(mean, "%")} (${plural(count, "sample")})`;
+}
+
+export function contextUsage(metrics) {
+  if (!hasSamples(metrics)) return "";
+  return join(...devices.map((device) => `${meanLabel(device)}: ${hostMean(metrics, device)}`), sampleNote);
+}
+
 export const TRIAL_METRICS = {
   context_input_tps: ["Long input", " tok/s"], context_ttft_ms: ["First token (long)", " ms"],
   context_prompt_tps: ["Long prompt (engine)", " tok/s"], observed_gpu_layers: ["Actual GPU layers"],
@@ -130,6 +151,15 @@ export function trialMetric(metrics, key) {
   return known(value) && value > 0 ? value : null;
 }
 
+export function trialNotes(metrics) {
+  if (!metrics) return "";
+  const { screening, quick_context, tune_kv, reused_at, observed_kv_k, observed_kv_v, observed_flash_attention } = metrics;
+  return join(screening && "Preliminary screen · Compare only", quick_context > 0 && `Quick screen: ${measure(quick_context, " tokens")}`,
+    tune_kv && "KV tuning", (observed_kv_k || observed_kv_v) && `Actual KV (K/V): ${observed_kv_k || "?"}/${observed_kv_v || "?"}`,
+    observed_flash_attention && `Actual flash attention: ${observed_flash_attention}`,
+    known(reused_at) && reused_at > 0 && `Reused from ${fmtFull(reused_at)}`);
+}
+
 function checks({ metrics }) {
   const { quality_passed: passed, quality_total: total } = metrics;
   return Number.isInteger(passed) && Number.isInteger(total) && total > 0 && passed >= 0 && passed <= total
@@ -139,7 +169,7 @@ function checks({ metrics }) {
 function ranked({ metrics, validated, context, reason }) {
   const { quality_checks, quality_version, quality_total, quality_passed, retained, verified_context, generation_tps } = metrics;
   const values = Object.values(quality_checks ?? {});
-  return validated === true && !reason && retained === true && Number.isInteger(verified_context) && verified_context > 0 && verified_context <= context
+  return !metrics.screening && validated === true && !reason && retained === true && Number.isInteger(verified_context) && verified_context > 0 && verified_context <= context
     && quality_version === 1 && quality_total === 4 && quality_passed > 0 && values.length === 4
     && values.every((value) => typeof value === "boolean") && values.filter(Boolean).length === quality_passed
     && known(generation_tps) && generation_tps > 0;
@@ -179,6 +209,7 @@ function bestPerModel(rows) {
 
 function mismatch(rows) {
   const differs = (read) => new Set(rows.map(read)).size > 1;
+  if (rows.some((row) => row.metrics.screening)) return "preliminary screens are for comparison only";
   if (rows.some((row) => !promptTested(row.metrics))) return "some prompts were not tested";
   if (differs((row) => row.context)) return "models were tested at different context windows";
   if (differs((row) => row.settings?.concurrency ?? 1) || differs((row) => row.metrics.parallel)) return "concurrency differs";
@@ -199,21 +230,22 @@ function unverifiedLabel(row) {
 }
 
 function trialLabel(row, compareOnly) {
-  return [join(row.repo, row.quant, row.baseline && "Baseline", compareOnly ? "Compare only" : row.stale && "Stale", !ranked(row) && unverifiedLabel(row)),
+  return [join(row.repo, row.quant, row.baseline && "Baseline", trialNotes(row.metrics), compareOnly ? "Compare only" : row.stale && "Stale",
+    !row.metrics.screening && !ranked(row) && unverifiedLabel(row)),
     el("small", { text: join(fmtFull(row.at), row.settings?.model_file, row.revision, measure(row.context, " tokens"), checks(row),
       measure(row.metrics.generation_tps, " tok/s"), tuning(row)) })];
 }
 
-function comparisonTable(rows, batch, compareOnly) {
+function comparisonTable(rows, batch, compareOnly, showUsage) {
   function line(label, render) {
     return el("tr", {}, el("th", { scope: "row", text: label }), rows.map((row) => el("td", {}, render(row))));
   }
   const tasks = new Set(rows.flatMap((row) => Object.keys(row.metrics.quality_checks ?? {})));
   const passed = (value) => value === true ? "Pass" : value === false ? "Fail" : "Not measured";
   const columns = rows.map((row) => el("th", { scope: "col", "data-id": row.id }, join(row.repo, row.quant),
-    el("small", { text: join(!batch.has(row.id) && "Earlier trial", row.baseline && "Baseline", fmtFull(row.at)) }),
+    el("small", { text: join(!batch.has(row.id) && "Earlier trial", row.baseline && "Baseline", fmtFull(row.at), trialNotes(row.metrics)) }),
     compareOnly.has(row.id) ? badge("Compare only", "outline") : row.stale && badge("Stale · compare only", "warn"),
-    !ranked(row) && badge(unverifiedLabel(row), "warn")));
+    !row.metrics.screening && !ranked(row) && badge(unverifiedLabel(row), "warn")));
   return el("table", { class: "num", "aria-label": "Model comparison" }, el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Model" }), columns)),
     el("tbody", {},
       line("Checks passed", (row) => el("strong", { text: checks(row) })),
@@ -226,8 +258,11 @@ function comparisonTable(rows, batch, compareOnly) {
       line("Retained prompt", ({ metrics }) => !promptTested(metrics) ? "Not tested"
         : metrics.retained === true ? measure(metrics.verified_context, " tokens")
           : metrics.retained === false ? join("Not retained", measure(metrics.context_prompt_tokens, " tokens tested")) : "Unavailable"),
+      showUsage && devices.map((device) => line(meanLabel(device), ({ metrics }) => hostMean(metrics, device))),
       line("Peak RAM", ({ metrics }) => measure(metrics.peak_ram_gb, " GiB")),
-      line("Peak VRAM", ({ metrics }) => measure(metrics.peak_vram_gb, " GiB")),
+      line(rows.some(({ metrics }) => known(metrics.peak_gpu_shared_gb)) ? "Peak VRAM (dedicated)" : "Peak VRAM",
+        ({ metrics }) => measure(metrics.peak_vram_gb, " GiB")),
+      line("Peak shared GPU memory (part of RAM)", ({ metrics }) => measure(metrics.peak_gpu_shared_gb, " GiB")),
       [...tasks].map((task) => line(task, ({ metrics }) => passed(metrics.quality_checks?.[task]))),
       rows.some((row) => row.reason) && line("Trial notes", (row) => row.reason || "None"),
       line("Concurrency", (row) => measure(row.settings?.concurrency)),
@@ -264,14 +299,16 @@ export function createComparison() {
         : reason ? `Not directly comparable: ${reason}.`
           : manual ? "Trials shown in selection order. Earlier results are for reference only."
             : rankingSummary(selected);
-    setText(hint, explanation + (selected.length ? " These fixed checks do not measure overall quality. Speed is the median of 3 short runs." : ""));
-    fill(table, selected.length > 0 && comparisonTable(selected, batch, compareOnly));
+    const showUsage = selected.some(({ metrics }) => hasSamples(metrics));
+    setText(hint, [explanation, selected.length && "These fixed checks do not measure overall quality. Speed is the median of 3 short runs.",
+      showUsage && sampleNote].filter(Boolean).join(" "));
+    fill(table, selected.length > 0 && comparisonTable(selected, batch, compareOnly, showUsage));
   }
 
   function update(results, runIds) {
     const runs = Array.isArray(runIds) ? runIds.filter((id) => typeof id === "string" && id) : [];
     const trials = (Array.isArray(results) ? results : []).filter((row) => row?.objective === "optimize" && row.id && row.metrics
-      && (known(row.metrics.quality_passed) || known(row.metrics.generation_tps) || known(row.metrics.verified_context)
+      && (row.metrics.screening || known(row.metrics.quality_passed) || known(row.metrics.generation_tps) || known(row.metrics.verified_context)
         || known(row.metrics.context_prompt_tokens) || runs.includes(row.id) && row.reason));
     const key = JSON.stringify([trials, runs]);
     if (key === previous) return;
@@ -291,7 +328,7 @@ export function createComparison() {
     const active = current.find((row) => row.model_index === 1 && row.stale === false && ranked(row));
     compareOnly = new Set(current.filter((row) => active && row.model_index > 1 && row.run_id === active.run_id
       && !mismatch([active, row])).map((row) => row.id));
-    automatic = bestPerModel(current);
+    automatic = bestPerModel(current.filter((row) => !row.metrics.screening));
     if (!mismatch(automatic)) sortTrials(automatic);
     list.update(rows, (row) => trialLabel(row, compareOnly.has(row.id)));
     draw(manual?.filter((id) => rows.some((row) => row.id === id)));

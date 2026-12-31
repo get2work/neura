@@ -16,6 +16,7 @@ from starlette.types import Message, Receive, Scope, Send
 
 from ..errors import InvalidRequest, QwenError, UnsupportedMediaType
 from ..local import devices, transport
+from ..mcp.sharing import PREVIEW_ERRORS
 from ..providers.errors import ProviderError
 from ..settings import get_settings
 from ..tools import _DIRECT_DECODER, _valid_strings
@@ -138,6 +139,8 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
         async def paired(request: Request) -> Response:
             if not _direct_dashboard(request):
                 raise Forbidden("Use paired tools only on this computer.")
+            code = "paired_mcp"
+            message = "Paired tools request failed. Refresh and check sharing."
             try:
                 body = None
                 if action != "status":
@@ -149,11 +152,16 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
                 return JSONResponse(await work)
             except QwenError as exc:
                 status = exc.http_status
+                if type(status) is not int or not 400 <= status <= 599:
+                    status = 503
+                if (action == "preview" and status == 409 and isinstance(exc, ProviderError)
+                        and type(exc.code) is str and exc.code in PREVIEW_ERRORS):
+                    code, message = exc.code, PREVIEW_ERRORS[exc.code]
             except asyncio.TimeoutError:
                 status = 504
             except Exception:
                 status = 503
-            raise ProviderError("paired_mcp", "Paired tools request failed. Refresh and check sharing.", status) from None
+            raise ProviderError(code, message, status) from None
         return paired
 
     path = "/ui/api/paired-mcp"

@@ -16,7 +16,7 @@ from . import hardware
 
 _FIELDS = ("cpu_percent", "gpu_percent", "ram_available_gb", "ram_used_gb", "vram_available_gb", "vram_used_gb",
            "swap_used_gb", "pressure", "power_w", "temperature_c", "battery_percent", "on_battery", "thermal",
-           "power_mode", "neura_rss_mb")
+           "power_mode", "neura_rss_mb", "gpu_shared_used_gb")
 _previous = {}
 _lock = threading.Lock()
 
@@ -81,7 +81,7 @@ class _Engine(ct.Structure):
     _fields_ = [("name", ct.c_wchar_p), ("value", _CounterValue)]
 
 
-def _busiest_engine(api, counter) -> float | None:
+def _busiest_engine(api, counter, adapters: set[str]) -> float | None:
     size, count = ct.c_uint32(), ct.c_uint32()
     read = api.PdhGetFormattedCounterArrayW
     args = counter, 0x8200, ct.byref(size), ct.byref(count)  # DOUBLE | NOCAP100
@@ -97,18 +97,64 @@ def _busiest_engine(api, counter) -> float | None:
                             (item.name or "").lower())
         if not name or item.value.status not in (0, 1) or not 0 <= item.value.percent <= 100:
             return None
+        adapters.add(name[1].partition("_eng_")[0])
         totals[name[1]] = totals.get(name[1], 0.0) + item.value.percent
     peak = max(totals.values())
     return round(peak, 1) if peak <= 100 else None
 
 
+class _Adapter(ct.Structure):
+    # PDH_FMT_COUNTERVALUE_ITEM_W with the LARGE union member on x64.
+    _fields_ = [("name", ct.c_void_p), ("status", ct.c_uint32), ("usage", ct.c_int64)]
+
+
+def _shared_usage(adapters: set[str]) -> float | None:
+    api = ct.WinDLL("pdh.dll", winmode=0x800)
+    query, counter = ct.c_void_p(), ct.c_void_p()
+    if api.PdhOpenQueryW(None, None, ct.byref(query)) or not query:
+        return None
+    try:
+        # A gauge, not a rate. Per-process totals would count shared allocations repeatedly.
+        path = r"\GPU Adapter Memory(*)\Shared Usage"
+        if api.PdhAddEnglishCounterW(query, path, None, ct.byref(counter)) or not counter:
+            return None
+        if api.PdhCollectQueryData(query):
+            return None
+        size, count = ct.c_uint32(), ct.c_uint32()
+        read = api.PdhGetFormattedCounterArrayW
+        args = counter, 0x9400, ct.byref(size), ct.byref(count)  # LARGE | NOSCALE | NOCAP100
+        if read(*args, None) & 0xffffffff != 0x800007D2 or not ct.sizeof(_Adapter) < size.value <= 65536:
+            return None
+        buffer = ct.create_string_buffer(size.value)
+        if read(*args, buffer) or count.value != 1 or not ct.sizeof(_Adapter) < size.value <= len(buffer):
+            return None
+        item = _Adapter.from_buffer(buffer)
+        if item.status not in (0, 1) or not item.name:
+            return None
+        # PDH appends the instance name to the caller's buffer.
+        offset = item.name - ct.addressof(buffer)
+        width = ct.sizeof(ct.c_wchar)
+        if offset < ct.sizeof(_Adapter) or offset % width or offset >= size.value:
+            return None
+        text = ct.wstring_at(item.name, min(64, (size.value - offset) // width))
+        name, end, _ = text.lower().partition("\0")
+        if not end or not re.fullmatch(r"luid_0x[0-9a-f]{1,8}_0x[0-9a-f]{1,8}_phys_[0-9]+", name):
+            return None
+        if adapters and adapters != {name}:
+            return None
+        return _gb(item.usage)
+    finally:
+        api.PdhCloseQuery(query)
+
+
 class _WindowsGpu:
     def __init__(self):
         self.lock = threading.Lock()
+        self.memory_lock = threading.Lock()
         self.query, self.counter = ct.c_void_p(), ct.c_void_p()
         self.last = None
 
-    def _read(self) -> float | None:
+    def _read(self, adapters: set[str]) -> float | None:
         if not self.query:
             self.api = ct.WinDLL("pdh.dll", winmode=0x800)
             if self.api.PdhOpenQueryW(None, None, ct.byref(self.query)):
@@ -122,33 +168,53 @@ class _WindowsGpu:
         previous, self.last = self.last, monotonic()
         if previous is None or self.last - previous > 30:
             return None
-        return _busiest_engine(self.api, self.counter)
+        return _busiest_engine(self.api, self.counter, adapters)
 
-    def sample(self) -> float | None:
-        result = None
+    def sample(self, shared: bool) -> tuple[float | None, float | None]:
+        percent = memory = None
+        adapters = set()
 
-        def collect():
-            nonlocal result
+        def engine():
+            nonlocal percent
             try:
-                result = self._read()
+                percent = self._read(adapters)
             except (OSError, AttributeError, ValueError, ct.ArgumentError):
                 if self.query:
                     self.api.PdhCloseQuery(self.query)
                     self.query, self.last = ct.c_void_p(), None
-            finally:
-                self.lock.release()
 
-        # A stalled provider must not block a snapshot or accumulate more readers.
-        if not self.lock.acquire(blocking=False):
-            return None
-        worker = threading.Thread(target=collect, daemon=True)
+        def usage():
+            nonlocal memory
+            memory = _shared_usage(adapters)
+
+        # Separate locks, one deadline: a hung memory provider must not disable utilization.
+        deadline = monotonic() + 0.4
+        if not _bounded(self.lock, engine, deadline):
+            return None, None
+        if shared and len(adapters) <= 1 and _bounded(self.memory_lock, usage, deadline):
+            return percent, memory
+        return percent, None
+
+
+def _bounded(lock, read, deadline: float) -> bool:
+    def collect():
         try:
-            worker.start()
-        except RuntimeError:
-            self.lock.release()
-            return None
-        worker.join(0.4)
-        return result if not worker.is_alive() else None
+            read()
+        except (OSError, AttributeError, ValueError, ct.ArgumentError):
+            pass
+        finally:
+            lock.release()
+
+    if monotonic() >= deadline or not lock.acquire(blocking=False):
+        return False
+    worker = threading.Thread(target=collect, daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        lock.release()
+        return False
+    worker.join(max(0, deadline - monotonic()))
+    return not worker.is_alive()
 
 
 _windows_gpu = _WindowsGpu()
@@ -317,9 +383,14 @@ def _mac(row: dict) -> None:
                 row["power_mode"] = "low_power"
 
 
+class _Sample(dict):
+    # Keep the counter identity local, outside the dashboard payload.
+    __slots__ = ("gpu_source",)
+
+
 def sample() -> dict:
     """First CPU reading and unsupported or failed counters are always unknown."""
-    row = dict.fromkeys(_FIELDS)
+    row = _Sample.fromkeys(_FIELDS)
     system = hardware.platform.system()
     try:
         row["neura_rss_mb"] = _neura_rss(system)
@@ -336,10 +407,12 @@ def sample() -> dict:
         pass
     if system in ("Windows", "Linux"):
         try:
+            row.gpu_source = "nvidia"
             _nvidia(row, system)
             if system == "Linux" and all(row[k] is None for k in (
                 "gpu_percent", "vram_used_gb", "vram_available_gb", "power_w", "temperature_c"
             )):
+                row.gpu_source = "amd"
                 _amd(row)
         except OSError:
             pass
@@ -347,9 +420,12 @@ def sample() -> dict:
         try:
             machine = hardware.platform.machine().lower()
             if system == "Darwin" and machine == "arm64":
+                row.gpu_source = "apple"
                 row["gpu_percent"] = _apple_gpu()
             elif system == "Windows" and machine in ("amd64", "x86_64") and sys.maxsize > 2**32:
-                row["gpu_percent"] = _windows_gpu.sample()
+                shared = all(row[k] is None for k in ("vram_used_gb", "vram_available_gb", "power_w", "temperature_c"))
+                row.gpu_source = "pdh"
+                row["gpu_percent"], row["gpu_shared_used_gb"] = _windows_gpu.sample(shared)
         except (AttributeError, OSError):
             pass
     return row

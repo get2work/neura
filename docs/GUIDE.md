@@ -251,6 +251,8 @@ This creates a launcher for your user account. Open it normally:
 - **macOS:** In Finder, open `~/Applications/Neura.app`. Click the menu bar icon for the menu.
 - **Windows:** Open **Neura** from the Start menu. Right-click the icon by the clock for the menu. The launcher uses the virtual environment's `pythonw.exe`. The window needs `tkinter` (select **Tcl/Tk and IDLE** in the Python.org installer).
 
+The Windows control window uses a dark theme and the Neura icon, independent of dashboard appearance. Title bar styling depends on Windows support. If a shortcut still shows the old icon after updating, choose **Quit Neura** and rerun just the `tray install` line above from the same environment. This refreshes the Start menu shortcut and Neura's Startup shortcut if present. Open **Neura** again from Start.
+
 The launcher starts the server without a terminal. The [control window](desktop.md) shows server status and connection links. On macOS, click the red × and choose **Quit** or **Keep Running**. Quitting stops only the server the app started and may interrupt active requests. **Keep Running** just hides the window, as closing it does on Windows. Choose **Show Window** from the menu to bring it back. Windows versions without **Show Window** are tray-only. Use the [manual upgrade steps](desktop.md#update-an-existing-installation-once) to move to a version with the window.
 
 Use **Start**, **Stop** or **Restart** in the window or menu. **Stop** leaves the controller open. The menu also has **Open Dashboard**, **Launch at Login** (off by default, just for your account) and **Quit Neura**. Only one controller runs at a time.
@@ -1273,7 +1275,9 @@ Set `QWEN_PROXY_MCP_MODEL` on the proxy to change the default model and `QWEN_PR
 
 ### Use paired tools with a local model
 
-[Share MCP tools](LOCAL.md#share-mcp-tools) first. Keep the dashboard enabled on both computers (no `--no-ui`). On the Z13, open **MCP → Tools from paired devices**, select the Mac and use the copy button beside the server. From a loopback client on the Z13, call `qwen_agent` at Neura's existing `/mcp` endpoint. Replace the placeholder with the entire copied server key:
+Keep both dashboards enabled. [Share the server's tools](LOCAL.md#share-mcp-tools) on the Mac. On the Z13, open **MCP → Use shared tools**, choose **Refresh tools**, check the Mac and server, enter a task and confirm **Run with tools**. No key needed.
+
+**For an MCP client instead**, expand **Server keys for qwen_agent** on the Z13 and copy the key. Call `qwen_agent` on the Z13's loopback `/mcp` endpoint with the full key and your exact local model ID:
 
 ```json
 {
@@ -1297,7 +1301,9 @@ neura mcp tools fetch                                  # start it and list its t
 neura mcp disable remote                               # also: enable, remove NAME, path
 ```
 
-**The selected model only sees tools you approved in advance**, because `qwen_agent` has nobody to ask. Approved tools run with your user permissions, so approve only what you would run yourself.
+**MCP → Downstream servers → Show tools** starts the server. `qwen_agent` needs both **Allow** and **Always allow**: it can't ask before each call. Tools run with your user permissions. Start with one read-only tool you trust.
+
+Use the **All tools** row for the whole server or a category row for a shared prefix (e.g. `files_read` and `files_list`). **Allow all** sets access; turning it off also clears automatic approval. **Always allow all** affects only already allowed tools. Review the names before confirming. Neither includes future tools or [shares with a paired device](LOCAL.md#share-mcp-tools).
 
 <details>
 <summary><b>Details:</b> <code>add</code> options, importing from Claude, approvals, and many tools</summary>
@@ -1347,11 +1353,13 @@ Approved tools run with your user permissions, so approve only what you would ru
 
 ### WireGuard
 
+[Pairing](LOCAL.md#pair-in-the-app) doesn't expose either dashboard. You don't need WireGuard to [share tools](LOCAL.md#share-mcp-tools). Use this setting only for separate network access to Neura.
+
 **Off by default.** Enable this only on a trusted private network. **Every device in that network can do everything on the dashboard**: use your paid Qwen account, change settings, restart Neura, install the local model, and add MCP servers, which are programs that run on this computer with your user permissions. There is **no extra password**. Use WireGuard and firewall rules that allow only peers you trust with all of that access.
 
-Use the proxy machine's own private IPv4 address (RFC 1918) and an explicit CIDR prefix (`/24` through `/32`), not a peer's IP or the network address. The examples use `10.77.0.5` and trust the whole `10.77.0.0/24` subnet. Substitute the proxy machine's actual WireGuard address and the prefix for your trusted subnet. Choose one:
+Use the proxy machine's own private IPv4 address (RFC 1918) and an explicit CIDR prefix (`/24` through `/32`), not a peer's IP or the network address. The examples use `10.77.0.5` and trust the whole `10.77.0.0/24` subnet. Connect both devices in WireGuard first. Substitute the proxy machine's actual tunnel address and a trusted prefix that includes the other device's tunnel IP. `/32` excludes all other devices. Choose one:
 
-- **On the dashboard:** enter `10.77.0.5/24` as the WireGuard address in Settings. Before it saves, the page says where the dashboard will be for your phone, and whether this computer has that address now. Then **Restart now**.
+- **On the host's local dashboard:** open **Settings → Phone & WireGuard → WireGuard**. On Windows, the [control window](desktop.md#connections) shortcut **Connections → WireGuard → Set up WireGuard** (or **Manage WireGuard**) opens this settings tab when the app runs the server with the dashboard enabled. Enter the host address and prefix (e.g. `10.77.0.5/24`), choose **Save**, check the address and confirm. Then **Restart now**.
 - **In a terminal:** `neura config set QWEN_PROXY_WIREGUARD 10.77.0.5/24`, then restart Neura.
 - **For one run:** `neura --wireguard 10.77.0.5/24`.
 
@@ -1367,11 +1375,19 @@ Local clients keep using `127.0.0.1`. The second listener binds only `10.77.0.5`
 
 **The tunnel may come up later.** If this computer doesn't have the private address yet, Neura starts on `127.0.0.1` at once and looks for the address every 3 seconds. The dashboard and the log say that it is waiting. When the tunnel goes down and comes back while Neura runs, no restart is needed. If another program uses the port on either address at the start, startup stops.
 
-Neura binds the private IP and checks the source CIDR; it **does not establish or verify a WireGuard tunnel**. This mode does not bind publicly, start or configure a WireGuard daemon, or change firewall rules to open the port.
+Neura binds the private IP and checks the source CIDR; it **does not establish or verify a WireGuard tunnel**. It doesn't bind publicly or change firewall rules automatically.
+
+**Windows Firewall (Windows app only).** The app checks its own running server with the dashboard enabled and WireGuard configured. It waits for the adapter and listener. Opening **Connections → WireGuard** or choosing **Check again** doesn't enable sharing or open a port.
+
+- **Firewall rule missing:** Open Neura if notified. If the warning isn't open, choose **Review…**. Check the proposed inbound Allow rule: the trusted source subnet, this PC's tunnel IP and current TCP port, WireGuard interface, active profile and program path. The rule persists across restarts and can also allow another app using the same Python executable and endpoint.
+- Choose **No** to leave the firewall unchanged. Choose **Yes, update port access** only if you trust every peer in that subnet. Neura rechecks the proposal and requests administrator access to add that one rule, not to change ports. Windows may show a separate User Account Control prompt for **Windows PowerShell**. Declining it makes no change.
+- **Firewall restriction** or **Firewall status unknown:** Review **Details…** if available. Neura won't override an explicit block or managed policy. Ask your administrator to check inbound rules if needed.
+
+Neither **Firewall check passed** nor a listening address proves another device can connect. On a trusted peer, try the full dashboard URL above, not `127.0.0.1` or the pairing address.
 
 Connect directly using the private IP and port. The second listener rejects forwarded requests and foreign origins, even if the API normally allows them. Dashboard changes still need the session token and an exact same-origin `Origin` header, here `http://10.77.0.5:8090`.
 
-To switch it off, empty the setting on the dashboard, or run `neura config unset QWEN_PROXY_WIREGUARD`, and restart without `--wireguard`.
+To switch it off, empty the setting on the dashboard, or run `neura config unset QWEN_PROXY_WIREGUARD`, and restart without `--wireguard`. To undo a Windows firewall change, separately remove the rule named in the proposal under **Windows Defender Firewall with Advanced Security → Inbound Rules**.
 
 ### Request checks
 
@@ -1845,7 +1861,7 @@ Click a problem to see the fix.
 
 - **No icon:** Check the menu bar on macOS or the hidden icons by the clock on Windows. With the app closed, run `neura tray` in the original virtual environment to try it interactively in the foreground. If you moved or replaced the environment, [install the launcher again](#menu-bar-and-notification-area) from the new one.
 - **Server already running:** The app can only stop or restart a server it started. Stop a separate `neura` with `Ctrl+C` in its own terminal first, then choose **Start**.
-- **The phone gets no page after a login of the computer:** Connect [WireGuard](#wireguard) on the computer. Neura runs already and answers there within a few seconds.
+- **The phone gets no page after a login of the computer:** Connect [WireGuard](#wireguard) on both devices. Check the listener in Settings and the firewall on the host, then try the full dashboard URL on the phone.
 - **Startup failed (…):** The app names the error type. `~/.neura/tray-error.log` keeps where the latest such failure happened, without the error text because it can contain credentials. Run `neura serve` in a terminal for the full message.
 
 </details>

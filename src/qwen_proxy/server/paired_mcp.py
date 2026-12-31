@@ -60,8 +60,13 @@ def ready_model(local) -> str | None:
 
 
 def _row(row: dict, field: str) -> dict:
-    return {"id": row["id"], "name": row["name"], field: row[field], "revision": row["revision"],
-            "tools": [{"server": t["server"], "tool": t["tool"]} for t in row["tools"]]}
+    tools = []
+    for item in row["tools"]:
+        tool = {"server": item["server"], "tool": item["tool"]}
+        if field == "direction" and item.get("inactive") is True:
+            tool["inactive"] = True
+        tools.append(tool)
+    return {"id": row["id"], "name": row["name"], field: row[field], "revision": row["revision"], "tools": tools}
 
 
 def _server(value) -> bool:
@@ -127,7 +132,7 @@ async def dashboard(request: Request, action: str, body: dict | None) -> dict:
     state = request.app.state
     bridge = state.tool_bridge
     if action == "status":
-        grants = await asyncio.to_thread(sharing.grants)
+        grants = await asyncio.to_thread(sharing.grants, status=True)
         return {"peers": [_row(row, "direction") for row in grants.values()],
                 "sources": [_row(row, "online") for row in await bridge.sources()],
                 "activity": [{key: item[key] for key in _ACTIVITY} for item in bridge.activity()],
@@ -147,6 +152,12 @@ async def dashboard(request: Request, action: str, body: dict | None) -> dict:
             return {"ok": True}
         if action == "preview":
             result = await sharing.preview(body["server"])
-            return {"server": result["server"], "tools": [
+            if result["server"] != body["server"]:
+                raise devices.stale()
+            preview = {"server": body["server"], "tools": [
                 {key: tool[key] for key in ("tool", "description", "stamp")} for tool in result["tools"]]}
+            skipped = result.get("skipped")
+            if type(skipped) is int and skipped > 0:
+                preview["skipped"] = skipped
+            return preview
         return await _run(request, body)

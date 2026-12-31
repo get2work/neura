@@ -31,7 +31,7 @@ from ..tools import _DIRECT_DECODER
 from . import transport
 from .adapter import _Stream
 from .config import Config
-from .service import valid_benchmark_target, valid_config_stamp
+from .service import OPTIMIZE_OPTIONS, valid_benchmark_target, valid_config_stamp
 from .stream import events
 
 PEER_PATH = "/ui/local-peer"
@@ -46,7 +46,7 @@ _ACTIONS = {
     "/local": {"settings", "confirm", "config_stamp"}, "/local/plan": {"settings"},
     "/local/fallback": {"confirm", "engine", "accelerator", "repo", "offer"},
     "/local/detect": set(), "/local/stop": set(),
-    "/local/benchmark": {"confirm", "objective", "extended", "config_stamp", "target_context", "find_fit", "model_ids"},
+    "/local/benchmark": {"confirm", "objective", "extended", "config_stamp", *OPTIMIZE_OPTIONS},
     "/local/benchmark/cancel": set(), "/local/benchmark/apply": {"confirm", "id", "config_stamp"},
     **{"/local/" + name: {"confirm", "config_stamp"} for name in ("start", "update", "restart", "restore", "download")},
 }
@@ -214,9 +214,10 @@ def check_control(action: dict, *, management: bool) -> None:
             or path not in _ACTIONS or body.keys() - _ACTIONS[path]
             or "config_stamp" in body and not valid_config_stamp(body["config_stamp"])):
         raise forbidden()
-    if path == "/local/benchmark" and (not valid_benchmark_target(body) or body.get("objective") == "optimize"
-                                       and (body.get("confirm") is not True or "config_stamp" not in body)):
-        raise forbidden()
+    if path == "/local/benchmark":
+        stamped = body.get("objective") in ("optimize", "mcp")
+        if not valid_benchmark_target(body) or stamped and (body.get("confirm") is not True or "config_stamp" not in body):
+            raise forbidden()
     if path in ("/local", "/local/plan"):
         settings = body.get("settings")
         if (not isinstance(settings, dict) or settings.keys() - _SETTINGS

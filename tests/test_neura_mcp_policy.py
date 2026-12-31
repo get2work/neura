@@ -7,6 +7,7 @@ import json
 import re
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -178,6 +179,24 @@ async def test_config_drift_blocks_even_discovery(host, monkeypatch):
     assert len(host.opens) == count
 
 
+async def test_grant_status_checks_each_saved_stamp_against_one_snapshot(host, monkeypatch):
+    await grant(IN)
+    configure(dict(SERVER, autoApprove=["look.up", "other"]))
+    await grant(OUT)
+    saved = sharing.grants()
+    launches = len(host.opens)
+    monkeypatch.setattr(pair_store, "read", Mock(wraps=pair_store.read))
+    monkeypatch.setattr(sharing, "_config", Mock(wraps=sharing._config))
+    status = sharing.grants(status=True)
+    pair_store.read.assert_called_once_with()
+    sharing._config.assert_called_once_with()
+    assert status[IN]["tools"] == [dict(KEY, inactive=True)]
+    assert status[OUT]["tools"] == [KEY]
+    config.config_path().unlink()
+    assert all(row["tools"] == [dict(KEY, inactive=True)] for row in sharing.grants(status=True).values())
+    assert sharing.grants() == saved and len(host.opens) == launches
+
+
 async def test_no_ungranted_launch_or_raw_arguments(host):
     request = await grant()
     count = len(host.opens)
@@ -217,6 +236,79 @@ async def test_reject_self_ambiguous_or_invalid_definitions(host):
         host.tools = tools
         with pytest.raises(ProviderError):
             await sharing.preview("docs")
+    assert not host.calls
+
+
+async def test_mixed_catalog_only_stamps_and_grants_compatible_approved_tools(host):
+    query = {"type": "string", "minLength": 1}
+    schema = dict(SCHEMA, properties={"q": {"$ref": "#/$defs/Query"}}, **{"$defs": {"Query": query}})
+    host.tools[0] = dict(RAW, inputSchema=schema, description="Search https://example.org/docs")
+    host.tools[1] = dict(RAW, name="manual", description="private-auth")
+    host.tools[2] = dict(RAW, name="blocked", description="/Users/example/file")
+    old = (await sharing.preview("docs"))["tools"][1]
+    other = dict(RAW, name="other")
+    for incompatible in (dict(other, description="private-auth"), dict(other, description="/Users/example/file"),
+                         dict(other, inputSchema=dict(SCHEMA, examples=[{"q": "private-auth"}])),
+                         dict(other, inputSchema=dict(SCHEMA, properties={"q": {"$ref": "https://example.org/schema"}}))):
+        host.tools[3] = incompatible
+        preview = await sharing.preview("docs")
+        item, = preview["tools"]
+        assert preview == {"server": "docs", "tools": [item], "skipped": 1}
+        assert item["tool"] == "look.up" and "private-auth" not in json.dumps(preview)
+        with pytest.raises(ProviderError):
+            await sharing.save(OUT, None, [dict(server="docs", tool="other", stamp=old["stamp"])])
+        assert sharing.catalog(OUT) == {"revision": None, "tools": []}
+    await sharing.save(OUT, None, [dict(KEY, stamp=item["stamp"])])
+    catalog = sharing.catalog(OUT)
+    assert catalog["tools"] == [KEY]
+    describe = dict(server="docs", revision=catalog["revision"], op="describe")
+    assert await sharing.execute(OUT, describe) == {
+        "tools": [dict(tool="look.up", description=host.tools[0]["description"], schema=schema)]}
+    request = dict(describe, op="call", tool="look.up", arguments={"q": "topic"})
+    for bad in (dict(request, tool="other"), dict(request, arguments={"q": ""})):
+        with pytest.raises(ProviderError):
+            await sharing.execute(OUT, bad)
+    assert await sharing.execute(OUT, request) == {"text": "found"}
+    host.tools[0] = dict(RAW, description="private-auth")
+    with pytest.raises(ProviderError):
+        await sharing.execute(OUT, request)
+    assert host.calls == [("look.up", {"q": "topic"})]
+
+
+async def test_preview_reasons_are_fixed_and_catalog_errors_are_not_skipped(host):
+    async def failure(reason):
+        with pytest.raises(ProviderError) as error:
+            await sharing.preview("docs")
+        assert error.value.code == "mcp_preview_" + reason and error.value.http_status == 409
+        assert "private-auth" not in repr(error.value) and error.value.__context__ is None
+
+    configure(dict(SERVER, autoApprove=[]))
+    await failure("empty")
+    configure(dict(SERVER, disabled=True))
+    await failure("invalid")
+    assert not host.opens
+    configure()
+
+    def disconnected():
+        raise RuntimeError("private-auth")
+
+    host.on_list = disconnected
+    await failure("connect")
+    host.on_list = None
+    host.tools = [dict(RAW, name="manual")]
+    assert await sharing.preview("docs") == {"server": "docs", "tools": []}
+    host.tools = [dict(RAW, description="private-auth")]
+    await failure("unsafe")
+    for extra in (RAW, dict(RAW, name="look_up"), dict(RAW, name="ask_qwen"),
+                  dict(RAW, name="other", inputSchema=None), dict(RAW, name="other", description=[]),
+                  dict(RAW, name="other", input_schema={}), dict(RAW, name="other", inputSchema={"bad": float("nan")})):
+        host.tools = [RAW, extra]
+        await failure("invalid")
+    host.tools = [RAW, dict(RAW, name="manual", description="入" * 88000)]
+    await failure("limit")
+    host.tools = [RAW]
+    host.on_list = lambda: configure(dict(SERVER, command="replacement"))
+    await failure("invalid")
     assert not host.calls
 
 

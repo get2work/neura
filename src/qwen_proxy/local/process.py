@@ -10,7 +10,33 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+from ..providers.errors import ProviderError
 from .evidence import Evidence
+
+# Large GPU mappings can outlive the termination request by many seconds.
+_EXIT_SECONDS = 75
+_STOP = {
+    "terminate": "Windows did not confirm the termination request. Server exit is unconfirmed.",
+    "leader": "Windows did not confirm the managed server process exited.",
+    "query": "The server process exited. Windows could not verify its worker processes exited.",
+    "workers": "The server process exited. Windows still reports active worker processes.",
+    "handles": "The server and workers exited. Windows handle cleanup is pending.",
+    "reader": "The server exited. Output pipe cleanup is pending.",
+    "directory": "The server exited. Working directory cleanup is pending.",
+    "lease": "The server exited. Engine lock cleanup is pending.",
+    "exit": "Could not confirm the managed server and its workers exited.",
+}
+
+
+class StopError(ProviderError):
+    def __init__(self, stage: str):
+        super().__init__("local_stop", _STOP[stage] + " Try Stop again.", 503)
+
+
+class LaunchError(Exception):
+    # A partially initialized process still belongs to the caller until stop succeeds.
+    def __init__(self, child):
+        self.child = child
 
 
 class _Session:
@@ -27,15 +53,14 @@ class _Session:
             if self._queue is not None:
                 self._queue.close()
             raise
+        self._exited = False
         if self._queue is not None:
             try:
                 event = select.kevent(self._leader.pid, filter=select.KQ_FILTER_PROC,
                                       flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)
                 self._queue.control([event], 0, 0)
             except Exception:
-                self.stop()
-                raise
-        self._exited = False
+                raise LaunchError(self) from None
 
     @property
     def running(self) -> bool:
@@ -48,11 +73,11 @@ class _Session:
     def stop(self) -> None:
         if self._leader.returncode is not None:
             return
-        if self._queue is not None:
-            self._queue.close()
         with suppress(ProcessLookupError):
             os.killpg(self._leader.pid, signal.SIGKILL)
         self._leader.wait(timeout=10)
+        if self._queue is not None:
+            self._queue.close()
 
 
 def _suspended(argv: list[str], cwd: Path, env: dict[str, str], output: int):
@@ -94,22 +119,21 @@ class _Job:
             if not kernel.SetInformationJobObject(job, 9, byref(limits), sizeof(limits)):
                 raise OSError
             # The venv redirector can launch the real interpreter before Popen returns.
-            proc, thread, _, _ = _suspended(argv, cwd, env, output)
-            try:
-                if not kernel.AssignProcessToJobObject(job, c_void_p(proc)):
-                    _winapi.TerminateProcess(proc, 1)
-                    raise OSError
-                if kernel.ResumeThread(c_void_p(thread)) != 1:
-                    raise OSError
-                self._handle = proc
-            except Exception:
-                _winapi.CloseHandle(proc)
-                raise
-            finally:
-                _winapi.CloseHandle(thread)
+            self._handle, self._thread, _, _ = _suspended(argv, cwd, env, output)
         except Exception:
             _winapi.CloseHandle(job.value)
             raise
+        self._assigned = self._terminating = self._exited = self._empty = False
+        try:
+            if not kernel.AssignProcessToJobObject(job, c_void_p(self._handle)):
+                raise OSError
+            self._assigned = True
+            if kernel.ResumeThread(c_void_p(self._thread)) != 1:
+                raise OSError
+            _winapi.CloseHandle(self._thread)
+            self._thread = None
+        except Exception:
+            raise LaunchError(self) from None
 
     @property
     def running(self) -> bool:
@@ -125,41 +149,80 @@ class _Job:
             _fields_ = [("times", c_ulonglong * 4), ("faults", c_ulong), ("total", c_ulong),
                         ("active", c_ulong), ("terminated", c_ulong)]
 
-        if not self._handle:
+        if not self._job:
             return
+        stage = "terminate"
         try:
-            if not self._kernel.TerminateJobObject(self._job, 1):
-                raise OSError
-            # Job accounting can reach zero before Windows releases the working directory.
-            if _winapi.WaitForSingleObject(self._handle, 10000) != _winapi.WAIT_OBJECT_0:
-                raise OSError
+            if not self._terminating:
+                if self._assigned:
+                    if not self._kernel.TerminateJobObject(self._job, 1):
+                        raise OSError
+                else:
+                    # Assignment failed: only our still-suspended process exists outside the job.
+                    if self.running:
+                        _winapi.TerminateProcess(self._handle, 1)
+                self._terminating = True
+            stage = "leader"
+            deadline = time.monotonic() + _EXIT_SECONDS
+            if not self._exited:
+                if _winapi.WaitForSingleObject(self._handle, _EXIT_SECONDS * 1000) != _winapi.WAIT_OBJECT_0:
+                    raise OSError
+                self._exited = True
             counts = Accounting()
-            deadline = time.monotonic() + 10
-            while self._kernel.QueryInformationJobObject(self._job, 1, byref(counts), sizeof(counts), None):
+            delay = 0.05
+            while self._assigned and not self._empty:
+                stage = "query"
+                if not self._kernel.QueryInformationJobObject(self._job, 1, byref(counts), sizeof(counts), None):
+                    raise OSError
                 if not counts.active:
-                    return
-                if time.monotonic() >= deadline:
+                    self._empty = True
                     break
-                time.sleep(0.05)
-            raise OSError
-        finally:
-            _winapi.CloseHandle(self._handle)
+                stage = "workers"
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise OSError
+                time.sleep(min(delay, left))
+                delay = min(delay * 2, 1)
+            stage = "handles"
+            if self._thread:
+                _winapi.CloseHandle(self._thread)
+                self._thread = None
+            if self._handle:
+                _winapi.CloseHandle(self._handle)
+                self._handle = None
             _winapi.CloseHandle(self._job.value)
-            self._handle = None
+            self._job = None
+        except Exception:
+            raise StopError(stage) from None
 
 
 def launch(argv: list[str], cwd: Path, env: dict[str, str], evidence: Evidence) -> _Session | _Job:
     read, write = os.pipe()
-    pipe = os.fdopen(read, "rb")
+    child = None
     try:
-        reader = threading.Thread(target=evidence.drain, args=(pipe,), daemon=True)
-        reader.start()
-        child = (_Job if os.name == "nt" else _Session)(argv, cwd, env, write)
+        try:
+            pipe = os.fdopen(read, "rb")
+        except Exception:
+            os.close(read)
+            raise
+        try:
+            reader = threading.Thread(target=evidence.drain, args=(pipe,), daemon=True)
+            reader.start()
+        except Exception:
+            pipe.close()
+            raise
+        try:
+            child = (_Job if os.name == "nt" else _Session)(argv, cwd, env, write)
+        except LaunchError as exc:
+            child = exc.child
+            child.reader = reader
+            raise
         child.reader = reader
         return child
-    except Exception:
-        if not reader.is_alive():
-            pipe.close()
-        raise
     finally:
-        os.close(write)
+        try:
+            os.close(write)
+        except OSError:
+            if child is not None:
+                raise LaunchError(child) from None
+            raise

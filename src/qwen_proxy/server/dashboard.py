@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from collections import Counter
@@ -178,6 +179,11 @@ class McpExists(QwenError):
     http_status = 409
     error_type = "invalid_request_error"
     code = "mcp_exists"
+
+
+class StaleTools(InvalidRequest):
+    http_status = 409
+    code = "stale_mcp_tools"
 
 
 class StaleImport(InvalidRequest):
@@ -1140,18 +1146,58 @@ def install_dashboard(
         log.info("dashboard: forgot %d chat(s); they are still on chat.qwen.ai", count)
         return {"forgotten": count, **({"kept": kept} if kept else {})}
 
+    async def permission_probe(name: str, revision: str | None = None):
+        from ..mcp.config import permission_tools
+
+        try:
+            return await asyncio.wait_for(permission_tools(name, PROBE_TIMEOUT, revision), PROBE_TIMEOUT + 15)
+        except Exception:
+            return [], "Could not verify this server and its tools. List the tools again.", None
+
     @router.post("/ui/api/mcp/{name}/tools", dependencies=writes)
-    async def mcp_tools(name: str) -> dict[str, Any]:
-        tools, error = await probe(name)
+    async def mcp_tools(name: str, request: Request) -> dict[str, Any]:
+        body = await _body(request) if await request.body() else {}
+        revision = None
+        if body.get("bulk") is True:
+            tools, error, revision = await permission_probe(name)
+        else:
+            tools, error = await probe(name)
         rows = [{"name": t.tool, "description": t.description, "allowed": t.allowed, "auto": t.auto_approve}
                 for t in tools]
-        return {"ok": error is None, "tools": rows, "error": error}
+        result = {"ok": error is None, "tools": rows, "error": error}
+        if revision:
+            result["revision"] = revision
+        return result
+
+    async def permission_write(name: str, body: dict[str, Any]) -> dict[str, Any]:
+        from ..mcp.config import set_permissions
+
+        revision = body["revision"]
+        field = "allowed" if "allowed" in body else "auto_approve"
+        changes = _bool_map(body, field)
+        if (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
+                or body.keys() != {"revision", field} or not changes):
+            raise InvalidRequest("Send a revision and one non-empty allowed or auto_approve map.")
+        tools, _, current = await permission_probe(name, revision)
+        stale = "The MCP server or its tools changed or could not be verified. List the tools again."
+        if current is None or not hmac.compare_digest(current, revision):
+            raise StaleTools(stale)
+        try:
+            saved, updated = set_permissions(name, tools, revision, field, changes)
+        except ConfigError as exc:
+            raise InvalidRequest(str(exc)) from None
+        except (KeyError, ValueError, TypeError, OSError):
+            raise StaleTools(stale) from None
+        log.info("dashboard: changed MCP permissions for %s", name)
+        return dict(_server_row(saved), revision=updated)
 
     @router.post("/ui/api/mcp/{name}", dependencies=writes)
     async def mcp_write(name: str, request: Request) -> dict[str, Any]:
         from ..mcp.config import set_allowed_tools, set_auto_approve, set_disabled
 
         body = await _body(request)
+        if "revision" in body:
+            return await permission_write(name, body)
         disabled = body.get("disabled")
         if disabled is not None and not isinstance(disabled, bool):
             raise InvalidRequest("disabled must be true or false")

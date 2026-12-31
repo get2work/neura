@@ -42,8 +42,9 @@ def sandbox(monkeypatch):
 
             return SimpleNamespace(save=save)
 
+        artwork = tray_icon.image
         monkeypatch.setattr(tray_icon, "image", image)
-        yield SimpleNamespace(target=target, cwd=folders[win._SYSTEM], local=folders[win._LOCAL_APP_DATA],
+        yield SimpleNamespace(artwork=artwork, target=target, cwd=folders[win._SYSTEM], local=folders[win._LOCAL_APP_DATA],
                               program=folders[win._PROGRAMS] / "Neura.lnk",
                               startup=folders[win._STARTUP] / "Neura.lnk")
 
@@ -55,6 +56,7 @@ def test_install_and_toggle(sandbox):
     assert not s.startup.parent.exists()
     assert not win.login_enabled()
     link = win._read(s.program)
+    assert link.app_id == "Get2Work.Neura"
     assert link.target == s.target
     assert link.description == "Neura notification area (qwen_proxy.tray)"
     assert link.icon.parent == s.local / "Neura"
@@ -76,6 +78,28 @@ def test_install_and_toggle(sandbox):
     win.set_login(False)
     assert not win.login_enabled() and not s.startup.exists()
     assert s.program.read_bytes() == original and link.icon.exists()
+
+
+def test_launcher_icon_sizes(sandbox, monkeypatch):
+    image = pytest.importorskip("PIL.Image")
+    monkeypatch.setattr(tray_icon, "image", sandbox.artwork)
+    launcher = win._read(win.install())
+    with image.open(launcher.icon) as icon:
+        assert icon.format == "ICO"
+        assert {(16, 16), (32, 32), (48, 48), (256, 256)} <= icon.info["sizes"]
+
+
+def test_reinstall_upgrades_pre_identity_shortcuts(sandbox):
+    s = sandbox
+    icon = win._icon()
+    for path in (s.program, s.startup):
+        path.parent.mkdir()
+        win._Shortcut(s.target, s.cwd, icon, app_id="").save(path)
+        assert win._read(path).app_id == ""
+    assert win.login_enabled()
+    win.install()
+    assert win._read(s.program).app_id == "Get2Work.Neura"
+    assert win._read(s.startup) == win._read(s.program)
 
 
 def test_neura_does_not_replace_existing_shortcuts(sandbox):
@@ -112,7 +136,7 @@ def test_uninstall_without_interpreter_or_pillow(sandbox, monkeypatch, isolated_
     assert config.read_bytes() == b"keep" and other.read_bytes() == b"other"
 
 
-@pytest.mark.parametrize("kind", ["file", "description", "arguments", "target"])
+@pytest.mark.parametrize("kind", ["file", "description", "arguments", "target", "app_id"])
 def test_foreign_files_survive(sandbox, kind):
     s = sandbox
     originals = {}

@@ -319,7 +319,7 @@ test("Optimizer explains Vulkan tuning and the timing rule at the tested window 
   assert.doesNotMatch(help.textContent, /Ryzen|long.prompt input/i, "a GPU name alone does not enable the profile");
   data.plan.tuning_target = "strix_halo_395";
   show();
-  const host = /Ryzen AI Max\+ 395 · Radeon 8060S.*Vulkan.*shared.memory.*same precision/i;
+  const host = /Ryzen AI Max\+ 395 · Radeon 8060S.*Vulkan.*shared.memory.*same weight precision/i;
   const rule = /correctness checks.*long.prompt input.*verified prompt tokens.*time to first token.*median/i;
   assert.match(help.textContent, host);
   assert.match(help.textContent, rule);
@@ -431,6 +431,7 @@ test("Local tab relays only the reviewed queue to the named management device", 
   data.inventory = [item];
   const row = { id: "studio", binding: "e".repeat(64), name: "Studio", address: "https://192.168.0.2:1234", online: true, allow_management: true, snapshot: data };
   const writes = [];
+  let stopSignal, release;
   globalThis.sessionStorage = { getItem: () => row.id };
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === "/ui/api/session") return Response.json({ token: "test" });
@@ -438,6 +439,10 @@ test("Local tab relays only the reviewed queue to the named management device", 
     if (options.method === "POST") {
       const request = JSON.parse(options.body);
       if (request.method !== "GET") writes.push([url, request]);
+      if (request.path === "/local/stop") {
+        stopSignal = options.signal;
+        await new Promise((resolve) => { release = resolve; });
+      }
     }
     return Response.json(data);
   });
@@ -469,4 +474,27 @@ test("Local tab relays only the reviewed queue to the named management device", 
   assert.equal(tab.unsaved(), false);
   assert.deepEqual(writes, [["/ui/api/local/device", { device: "studio", binding: row.binding, method: "POST", path: "/local/benchmark",
     body: { confirm: true, config_stamp: stamp, objective: "optimize", extended: true, target_context: 8192, model_ids: [id] } }]]);
+  data.benchmark.quick_context = null;
+  panel.querySelector("#local-refresh").click();
+  await idle();
+  change(panel.querySelector("#local-target_context"), 131072);
+  const quick = panel.querySelector("#local-quick_context");
+  assert.ok(!quick.disabled);
+  quick.value = "65536";
+  quick.dispatchEvent(new Event("change", { bubbles: true }));
+  change(panel.querySelector("#local-tune_kv"), true);
+  change(panel.querySelector("#local-resume"), true);
+  start.click();
+  assert.match(dialog().textContent, /Target: Studio.*owner\/second.*Screen up to 6.*KV cache.*Resume/);
+  await answer(run);
+  await answer(confirm);
+  assert.deepEqual(writes[1], ["/ui/api/local/device", { device: "studio", binding: row.binding, method: "POST", path: "/local/benchmark",
+    body: { confirm: true, config_stamp: stamp, objective: "optimize", extended: true, target_context: 131072, model_ids: [id],
+      quick_context: 65536, tune_kv: true, resume: true } }]);
+  panel.querySelector("#local-stop").click();
+  await idle();
+  t.mock.timers.tick(120000);
+  assert.equal(stopSignal.aborted, false, "wait out the device control timeout including Windows worker cleanup");
+  release();
+  await idle();
 });

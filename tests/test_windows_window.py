@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import sys
 import threading
+import weakref
 from dataclasses import replace
 from importlib.util import find_spec
 from unittest.mock import Mock, call, create_autospec
 
 import pytest
 
-from qwen_proxy import tray, windows_window
+from qwen_proxy import tray, tray_windows, windows_window
 from qwen_proxy.tray_process import ProxyStatus
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk")
@@ -31,13 +33,24 @@ class Controller:
     enabled, notice, message = tray._Tray.enabled, tray._Tray.notice, tray._Tray.message
 
 
+@pytest.fixture(name="monkeypatch")
+def collect_tk():
+    # Collect widget cycles after patch undo releases bound methods, before the next worker.
+    with pytest.MonkeyPatch.context() as patch:
+        yield patch
+    gc.collect()
+
+
 @pytest.fixture
-def ui(monkeypatch):
+def ui(monkeypatch, tmp_path, request):
+    monkeypatch.setattr(tray_windows, "_folder", lambda name: tmp_path / name)
     tk = pytest.importorskip("tkinter")
     monkeypatch.setattr(windows_window, "_dpi_aware", Mock())
+    if getattr(request, "param", None) == "compact":
+        monkeypatch.setattr(tk.Tk, "winfo_screenheight", lambda root: round(root.winfo_fpixels("1i") * 6.25))
     if not find_spec("PIL"):
         monkeypatch.setattr(windows_window.WindowsWindow, "_logo",
-                            lambda self: tk.PhotoImage(master=self.root, width=36, height=36))
+                            lambda self, size: tk.PhotoImage(master=self.root, width=size, height=size))
     # Count WM_DELETE_WINDOW even though the real Tk root stays withdrawn throughout.
     monkeypatch.setattr(tk.Tk, "withdraw", create_autospec(tk.Tk.withdraw, side_effect=tk.Tk.withdraw))
     app = Controller()
@@ -52,7 +65,8 @@ def ui(monkeypatch):
     monkeypatch.setattr(root, "report_callback_exception", Mock())
     try:
         window.pump()
-        yield window
+        # Pytest keeps fixture values in the test arguments until after teardown.
+        yield weakref.proxy(window)
     finally:
         window.destroy()
         root.report_callback_exception.assert_not_called()
@@ -70,6 +84,72 @@ def confirm(ui):
     text = " ".join(controls)
     assert _SHA in text and "interrupt" in text and "relaunch" in text and "start the proxy" in text
     return controls
+
+
+def _window_icons(window):
+    # WM_GETICON returns 0 for a class default without a per-window icon.
+    frame = ctypes.c_void_p(int(window.wm_frame(), 0))
+    send = ctypes.WinDLL("user32").SendMessageW
+    send.restype = ctypes.c_void_p
+    small, big = (send(frame, 0x7f, kind, 0) for kind in (0, 1))
+    assert small and big and small != big
+
+
+def test_dark_window_and_explicit_icons(ui):
+    root = ui.root
+    assert root["background"] == "#09090f" and ui.network["background"] == "#12121c"
+    assert {icon.width() for icon in ui.icons} >= {16, 32, 48, 64}
+    assert ui.logo.width() == ui.px(36)
+    _window_icons(root)
+    root.withdraw()
+    ui.show()
+    ui.pump()
+    _window_icons(root)
+    style = ui.ttk.Style(root)
+    button = ui.buttons["restart"]["style"]
+    assert style.theme_use() == "clam"
+    assert len({style.lookup(button, "background", state) for state in (
+        (), ("active",), ("disabled",), ("pressed",))}) == 4
+    assert style.lookup(button, "bordercolor", ("focus",)) == "#c2abff"
+    local, remote = ui.network.winfo_children()
+    assert style.lookup(local["style"], "background", local.state()) != style.lookup(
+        remote["style"], "background", remote.state())
+    entry = next(item for item in ui.addresses.winfo_children() if isinstance(item, ui.tk.Entry))
+    assert entry["readonlybackground"] == "#12121c" and entry["selectforeground"] == "#f4f4f8"
+    ui.controller.view = replace(ui.controller.view, target=_SHA)
+    ui.refresh()
+    confirm(ui)
+    assert ui.dialog["background"] == "#12121c"
+    _window_icons(ui.dialog)
+
+
+def test_relaunch_error_without_a_tray_loop(ui, monkeypatch):
+    alert = Mock()
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", alert)
+
+    def dismiss(dialog):
+        assert dialog["background"] == "#12121c"
+        _window_icons(dialog)
+        controls = {str(widget["text"]): widget for widget in dialog.winfo_children()}
+        assert "Open Neura again" in " ".join(controls)
+        controls["OK"].invoke()
+
+    monkeypatch.setattr(ui.tk.Toplevel, "wait_window", dismiss)
+    ui.relaunch_failed()
+    assert ui.root.state() == "withdrawn" and not alert.called
+
+
+@pytest.mark.parametrize("build, attributes", [(17134, []), (18363, [19]), (19045, [20]), (22000, [20, 35, 36])])
+def test_caption_support(monkeypatch, build, attributes):
+    setter = Mock(return_value=0)
+    monkeypatch.setattr(ctypes.windll.dwmapi, "DwmSetWindowAttribute", setter)
+    monkeypatch.setattr(sys, "getwindowsversion", lambda: Mock(build=build))
+    windows_window._dark_caption(42, "#09090f")
+    assert [args[1] for args, _ in setter.call_args_list] == attributes
+    if build >= 22000:
+        assert setter.call_args_list[1].args[2]._obj.value == 0x0f0909
+    setter.side_effect = OSError("No composition")
+    windows_window._dark_caption(42, "#09090f")
 
 
 def test_network_buttons_and_hidden_copy(ui):
@@ -99,12 +179,66 @@ def test_network_buttons_and_hidden_copy(ui):
     ui.show()
     for method in (root.deiconify, root.lift, root.focus_force):
         method.assert_called_once_with()
-    app.view = replace(app.view, links=_LOCAL)
+    app.view = replace(app.view, snapshot=replace(_RUNNING, wireguard=""), links=_LOCAL)
     ui.refresh()
-    assert ui.links == _LOCAL and not ui.remote.get() and not ui.network.grid_info()
+    assert ui.remote.get() and not ui.links and not ui.link_buttons
+    local.invoke()
+    assert ui.links == _LOCAL and not ui.remote.get() and ui.network.grid_info()
     root.clipboard_append.side_effect = ui.tk.TclError("PRIVATE")
     ui.link_buttons["copy:MCP"].invoke()
     assert ui.feedback["text"] == "Copy failed"
+
+
+@pytest.mark.parametrize("ui", ["normal", "compact"], indirect=True)
+def test_wireguard_setup_and_manage(ui):
+    app = ui.controller
+    app.view = replace(app.view, snapshot=replace(_RUNNING, wireguard=""), links=_LOCAL)
+    ui.refresh()
+    assert ui.network.grid_info() and ui.links == _LOCAL
+    local, remote = ui.network.winfo_children()
+    remote.invoke()
+    assert not ui.addresses.grid_info() and ui.wireguard.grid_info()
+    assert "off" in ui.wg_state["text"]
+    help_text = ui.wg_help["text"].lower()
+    assert all(word in help_text for word in ("localhost", "pairing", "tunnel", "saved"))
+    button = ui.buttons["open:WireGuard settings"]
+    assert enabled(button) and button["text"] == "Set up WireGuard"
+    button.invoke()
+    app.submit.assert_called_once_with("open:WireGuard settings")
+    app.view = Controller.view
+    ui.refresh()
+    assert ui.links == _REMOTE and ui.addresses.grid_info()
+    assert "configured" in ui.wg_state["text"] and "not checked" in ui.wg_state["text"]
+    assert "Settings" in ui.wg_help["text"] and "waiting" in ui.wg_help["text"]
+    assert ui.root.winfo_reqwidth() <= ui.px(620)
+    assert ui.root.minsize()[1] >= ui.root.winfo_reqheight()
+    if ui.compact:
+        assert ui.root.winfo_reqheight() <= ui.px(520)
+    assert button["text"] == "Manage WireGuard"
+    button.invoke()
+    assert app.submit.call_args_list == [call("open:WireGuard settings")] * 2
+    local.invoke()
+    assert not ui.wireguard.grid_info() and ui.links == _LOCAL
+
+
+def test_wireguard_setup_requires_running_local_dashboard(ui):
+    app = ui.controller
+    ui.network.winfo_children()[1].invoke()
+    for snapshot, links, busy, hint in (
+        (_RUNNING, _LOCAL + _REMOTE, "restart", "Restarting"),
+        (ProxyStatus("stopped", "Stopped"), (), "", "Start"),
+        (ProxyStatus("external", "", _URL + "/ui", _URL), _LOCAL, "", "external"),
+        (replace(_RUNNING, url=None), _LOCAL[1:4] + _REMOTE[1:4], "", "dashboard"),
+    ):
+        app.view = tray._View(snapshot, links=links)
+        app.busy = busy
+        ui.refresh()
+        assert ui.network.grid_info() and ui.remote.get() and ui.wireguard.grid_info()
+        assert hint in ui.wg_help["text"] or hint in ui.state["text"]
+        button = ui.buttons["open:WireGuard settings"]
+        assert not enabled(button)
+        button.invoke()
+    app.submit.assert_not_called()
 
 
 def test_stale_links_and_layout_refresh(ui):

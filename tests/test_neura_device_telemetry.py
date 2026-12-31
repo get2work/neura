@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from qwen_proxy.local import hardware, telemetry
+from qwen_proxy.local import benchmark, hardware, telemetry
 from test_local_telemetry import Windows, host  # noqa: F401
 
 
@@ -108,6 +108,29 @@ def test_busiest_engine_across_processes_and_nvidia_priority(pdh):
     assert telemetry.sample()["gpu_percent"] is None and api.closed
     api.failure = False
     assert telemetry.sample()["gpu_percent"] is None
+
+
+async def test_context_load_needs_separate_nvidia_and_pdh_baselines(pdh):
+    api, outputs = pdh
+    monitor = benchmark._Monitor(None)
+    await monitor.sample()  # PDH starts before loading.
+    monitor.context_active = monitor.measuring = True
+    outputs["nvidia-smi"] = "0, 2000, 500, 30, 45"
+    await monitor.sample()
+    outputs.clear()
+    api.rows = [(1, 1, 0, 0, 80, 0)]  # First PDH delta still includes loading.
+    await monitor.sample()
+    assert not monitor.context_load()
+    api.rows = [(1, 1, 0, 0, 0, 0)]
+    await monitor.sample()
+    assert monitor.context_load() == dict(context_gpu_avg_percent=0, context_gpu_samples=1)
+    outputs["nvidia-smi"] = "0, 2000, 500, 50, 45"
+    await monitor.sample()
+    metrics = {}
+    monitor.finish(metrics)
+    assert metrics["context_gpu_avg_percent"] == 0 and metrics["context_gpu_samples"] == 2
+    assert metrics["peak_gpu_percent"] == 80 and metrics["mean_power_w"] == 40
+    assert api.collects == 3
 
 
 def test_unreliable_gpu_keeps_host_memory(pdh):

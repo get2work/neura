@@ -4,7 +4,7 @@ Public API: ServerEntry, config_path, server_names, load_servers, save_server, r
 set_auto_approve, set_allowed_tools, expand_vars, is_self_command, self_reason, ImportCandidate, claude_candidates, merge_candidates.
 Extra public helpers (for the CLI's ``mcp`` subcommand and the dashboard): validate, field_problems, entry_from_json,
 log_path_for, is_mask, mask_arg, masked_args, unmask_args, mask_url, unmask_url, describe_target, list_lines, candidate_line,
-select_candidates, probe_tools, tool_lines.
+select_candidates, probe_tools, tool_lines, permission_tools, set_permissions.
 
 The file format is Claude Code's: ``{"mcpServers": {NAME: {...}}}``. Saves rewrite only the
 keys this module manages and keep everything else, in the entry and at the top level.
@@ -12,14 +12,18 @@ keys this module manages and keep everything else, in the entry and at the top l
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -422,6 +426,172 @@ def set_allowed_tools(
     raw["allowedTools"] = current
     _write_doc(path, doc)
     return current
+
+
+# ---------------------------------------------------------------------------
+# Explicit dashboard permissions
+
+_PERMISSION_KEY = secrets.token_bytes(32)
+
+
+def _stamp(value: Any) -> str:
+    data = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return hmac.digest(_PERMISSION_KEY, data.encode(), "sha256").hex()[:32]
+
+
+def _permission_stamp(path: Path, raw: dict, entry: ServerEntry) -> str:
+    expanded = expand_vars(entry)
+    validate(expanded)
+    if self_reason(entry) or self_reason(expanded):
+        raise ValueError
+    return _stamp([str(path.absolute()), raw, asdict(expanded)])
+
+
+def _permission_config(path: Path, name: str) -> tuple[dict, ServerEntry, str]:
+    from ..tools import _DIRECT_DECODER
+
+    doc = _DIRECT_DECODER.decode(path.read_text(encoding="utf-8-sig"))
+    raw = doc["mcpServers"][name]
+    try:
+        entry = entry_from_json(name, raw)
+        return doc, entry, _permission_stamp(path, raw, entry)
+    except ConfigError:
+        raise ValueError from None  # A concurrent edit may contain private configuration values.
+
+
+def _revision(stamp: str, tools: Sequence[ToolInfo]) -> str:
+    # Check the launch target before probing; bind the rest to every definition, including blocked tools.
+    return stamp + _stamp([stamp, [(t.tool, t.name, t.description, t.schema) for t in tools]])
+
+
+class _PermissionSession:
+    """Detect partial or malformed pages before the manager coerces names and schemas."""
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+        self.pages = 0
+
+    async def list_tools(self, **kwargs):
+        from .manager import _field
+
+        page = await self.session.list_tools(**kwargs)
+        self.pages += 1
+        if self.pages >= 51 and _field(page, "next_cursor", "nextCursor"):
+            raise ValueError
+        for raw in _field(page, "tools"):
+            name = _field(raw, "name")
+            schema = _field(raw, "input_schema", "inputSchema", default={})
+            description = _field(raw, "description")
+            if (not isinstance(name, str) or not name or not isinstance(schema, dict)
+                    or isinstance(raw, dict) and {"input_schema", "inputSchema"} <= raw.keys()
+                    or description is not None and not isinstance(description, str)):
+                raise ValueError
+        return page
+
+
+async def permission_tools(name: str, timeout: float, expected: str | None = None
+                           ) -> tuple[list[ToolInfo], str | None, str | None]:
+    """Probe for a versioned edit. Success without a revision would enable legacy edits."""
+    from . import manager
+
+    path = config_path()
+    _, entry, stamp = _permission_config(path, name)
+    if expected is not None and not hmac.compare_digest(stamp, expected[:32]):
+        raise ValueError
+
+    @asynccontextmanager
+    async def connect(expanded, errlog):
+        if (config_path() != path or expanded != replace(expand_vars(entry), disabled=False)
+                or _permission_config(path, name)[2] != stamp):
+            raise ValueError
+        async with manager.sdk_connect(expanded, errlog) as session:
+            yield _PermissionSession(session)
+
+    client = manager.McpManager([replace(entry, disabled=False)], connect=connect,
+                                log_path=log_path_for(path), connect_timeout=timeout)
+    try:
+        await client.start()
+        tools = client.tools(include_blocked=True)
+        report = client.report().get(name, "")
+    finally:
+        await client.close()
+    if not tools:
+        return [], report or "no tools", None
+    if config_path() != path or _permission_config(path, name)[2] != stamp:
+        raise ValueError
+    if "*" in entry.auto_approve or "*" in (entry.allowed_tools or []):
+        return [], "Cannot edit permissions while this server has wildcard permissions.", None
+    seen = set()
+    for tool in tools:
+        raw = tool.tool
+        alias = manager.tool_name(name, raw)
+        if (raw.strip() != raw or "*" in raw or any(unicodedata.category(c) in {"Cc", "Cf"} for c in raw)
+                or tool.name != alias or seen.intersection((raw, alias))):
+            return [], "Cannot edit permissions: invalid tool name or conflicting tool names or aliases.", None
+        seen.update((raw, alias))
+    return tools, None, _revision(stamp, tools)
+
+
+def _could_be_alias(server: str, raw: str) -> bool:
+    """Could McpManager give this permission name to a future tool?"""
+    from .manager import MAX_NAME, tool_name
+
+    prefix = tool_name(server, "")
+    if len(raw) > len(prefix) and tool_name(server, raw[len(prefix):]) == raw:
+        return True
+    if len(raw) != MAX_NAME:
+        return False
+    # A long server prefix can fill the name, or lose its end to a collision suffix.
+    suffix = re.search(r"_(?:[2-9]|[1-9][0-9])\Z", raw)
+    return raw == prefix or (suffix is not None and raw[:suffix.start()] == prefix[:suffix.start()])
+
+
+def set_permissions(name: str, tools: Sequence[ToolInfo], revision: str, field: str,
+                    changes: Mapping[str, bool]) -> tuple[ServerEntry, str]:
+    """Recheck and update the same document without yielding between the read and atomic replace."""
+    path = config_path()
+    doc, entry, stamp = _permission_config(path, name)
+    if not hmac.compare_digest(_revision(stamp, tools), revision):
+        raise ValueError
+    aliases = {t.tool: t.name for t in tools}
+    if field not in ("allowed", "auto_approve") or not changes or not changes.keys() <= aliases.keys():
+        raise ConfigError("Choose only tools in the current listing.")
+    raw = doc["mcpServers"][name]
+    allowed = entry.allowed_tools if entry.allowed_tools is not None else list(aliases)
+    enabled, approved = set(allowed), set(entry.auto_approve)
+    block, revoke = set(), set()
+    enable, approve = [], []
+    for tool, on in changes.items():
+        names = {tool, aliases[tool]}
+        if field == "allowed":
+            if not on:
+                block.update(names)
+                revoke.update(names)
+            elif names.isdisjoint(enabled):
+                enable.append(tool)
+                revoke.update(names)  # Do not revive a dormant approval.
+        elif not on:
+            revoke.update(names)
+        elif names.isdisjoint(enabled):
+            raise ConfigError("Allow the tool before choosing Always allow.")
+        elif names.isdisjoint(approved):
+            approve.append(tool)
+    grants = set(approve)
+    if field == "allowed":
+        raw["allowedTools"] = [t for t in allowed if t not in block] + enable
+        # Blocking one tool can also create an explicit list for every other tool.
+        grants = set(raw["allowedTools"]).difference(entry.allowed_tools or ())
+    if any(_could_be_alias(name, tool) for tool in grants):
+        raise ConfigError("Cannot save permissions: a tool name could be an alias for another tool on this server.")
+    auto = [t for t in entry.auto_approve if t not in revoke] + approve
+    if auto:
+        raw["autoApprove"] = auto
+    elif entry.auto_approve:
+        raw.pop("autoApprove")
+    saved = entry_from_json(name, raw)
+    updated = _revision(_permission_stamp(path, raw, saved), tools)
+    _write_doc(path, doc)
+    return saved, updated
 
 
 # ---------------------------------------------------------------------------

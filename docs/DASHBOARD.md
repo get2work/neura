@@ -129,8 +129,8 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   Separately, you can show all [hubs paired in the app](LOCAL.md#private-devices) whether a captcha needs you. This is off by default and doesn't require ntfy.
 - **WireGuard.** Enter this computer's private address and network prefix, for example `10.77.0.5/24`, then *Save* and *Restart now*.
   Every device in that network can do everything on the dashboard, including adding MCP servers that run programs on this computer.
-  This does not set up the tunnel. The card shows the current phone address with *Copy* and whether Neura is listening there.
-  If not, the Overview also says why. The server checks again by itself.
+  This does not set up the tunnel. The card shows whether Neura is listening. When listening with a prefix that permits peers, use *Copy* to try the full dashboard URL on another trusted device. `/32` excludes other devices.
+  On Windows, *Connections → WireGuard → Set up WireGuard* (or *Manage WireGuard*) in the app opens `#settings/phone`. The [Windows Firewall check and consent prompt](GUIDE.md#wireguard) belong to the native app, not the dashboard. Neither check proves remote access.
 - **Local assistance.** On the Overview, *Set up a local model* opens the card in **Settings → Models & answers**. For a server already
   running on this computer, enter the address and model ID and choose *Save and test*. On a Mac with Apple silicon the page can instead
   install and start a model, with optional automatic package updates. During setup the card shows the current step and how much has downloaded,
@@ -230,7 +230,7 @@ Expand **Compare runtimes** in the plan, then a candidate row to see the minimum
 
 After failure, review the reason for each attempt. **Review alternative** shows the proposed engine, accelerator and repository before consent. Check the actual running version after an update: a failed replacement can leave a compatible previous runtime in use only if it too passes startup verification.
 
-**Host activity** separates [whole-host memory from server RSS](LOCAL.md#read-memory-usage) and shows queue counts. **Requested and effective settings** separates launch choices from runtime reports. Use **Benchmarks → Optimize for context** to [test a target window and compare installed models](LOCAL.md#optimize-for-context) on the selected host. A short startup check is not a long-context retrieval test.
+**Host activity** separates [whole-host memory from server RSS](LOCAL.md#read-memory-usage) and shows queue counts. **Requested and effective settings** separates launch choices from runtime reports. Use **Benchmarks → Optimize for context** to [test a target window and compare installed models](LOCAL.md#optimize-for-context) on the selected host. Use [MCP readiness](LOCAL.md#check-mcp-readiness) to check how the model handles synthetic tools. The short startup check tests neither long-context retrieval nor tool use.
 
 Under **Devices**, [pair the apps](LOCAL.md#pair-in-the-app) directly on each computer. Device cards show host readings by refresh and model performance by request. With **Manage** access, check **Setup and server actions** before changing a model. Switching targets reloads the dashboard and loses unsaved drafts. **Device chat** has a separate one-prompt destination and authorization, not a global route.
 
@@ -238,7 +238,7 @@ Under **Devices**, [pair the apps](LOCAL.md#pair-in-the-app) directly on each co
 
 ### Share MCP tools
 
-Open **MCP** (`/ui#mcp`) directly on each computer. On the computer with the downstream servers, grant a particular paired device access to selected tools. On the computer running the model, **Run with tools** uses only the selected servers and local model for one task. This doesn't add tools to **Chat**. See the [Mac mini and Z13 walkthrough](LOCAL.md#share-mcp-tools) and [paired MCP API](#paired-mcp-api).
+Open **MCP** (`/ui#mcp`) locally on both computers. Choose **Share** on a server, select a trusted device and use **Share all eligible** or **Choose tools**. Review the [preapproved tools](GUIDE.md#let-qwen-use-tools) before confirming. On the recipient, open **Use shared tools**. **Run with tools** uses the selected servers for one local task, not **Chat**. [Walkthrough](LOCAL.md#share-mcp-tools) · [Paired MCP API](#paired-mcp-api)
 
 ### The Chat tab
 
@@ -368,8 +368,12 @@ Direct loopback dashboard only. Use the [app pairing](LOCAL.md#pair-in-the-app),
 |---|---|
 | `GET /ui/api/paired-mcp` | Lists grants from this computer (`peers`), tools shared with it (`sources`), recent `activity` and the eligible local `model` or `null`. |
 | `POST /ui/api/paired-mcp/preview` | Starts one [downstream server](#mcp-servers) (`server`) to list eligible tools with descriptions and stamps. Doesn't grant access. |
-| `POST /ui/api/paired-mcp/share` | Send the recipient's `device` ID, `expected` (its current grant revision, initially `null`) and the full replacement `tools` list. Send `server` and `tool` for each row, plus the preview `stamp` for each new or updated tool. An empty list revokes all tool access for that device. |
+| `POST /ui/api/paired-mcp/share` | Send `device` (recipient ID), `expected` (its `peers` revision, initially `null`) and **all** `tools` to keep for that device, including other servers (up to 256). Each row needs `server` and `tool`; new or changed rows also need the preview `stamp`. `[]` revokes all tool access for that device. |
 | `POST /ui/api/paired-mcp/run` | Send one online source's `device` ID, `revision`, selected `servers` (names), exact `model` and `task` (up to 16 KiB UTF-8). Returns `answer` and `calls`. |
+
+`peers[].tools[].inactive: true` marks a saved tool that no longer qualifies under the local server configuration or permissions. It isn't offered to the recipient. Review the server and approvals locally, preview again and send a fresh `stamp` to reapprove it. Keeping just `server` and `tool` retains the old approval; don't send `inactive` in a write.
+
+A preview can include `skipped`, the number of otherwise approved tools excluded for incompatible or private content. Review the returned tools before sharing. A `409` can distinguish a connection failure (`mcp_preview_connect`), missing approvals (`mcp_preview_empty`), unsafe tools (`mcp_preview_unsafe`), an oversized list (`mcp_preview_limit`) or unverifiable configuration or definitions (`mcp_preview_invalid`). See [preview troubleshooting](LOCAL.md#share-mcp-tools).
 
 **Tool activity** shows up to 100 recent calls in memory on this computer: time, device ID and name, server, tool, direction, status and duration, not arguments or results. Restarting Neura clears this list.
 
@@ -409,13 +413,15 @@ All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POS
 | `POST /ui/api/local/download` | `{"confirm":true}` stops the worker, downloads and checks weights, leaves it stopped. |
 | `POST /ui/api/local/restart` | `{"confirm":true}` stops and starts the saved managed setup. |
 | `POST /ui/api/local/restore` | `{"confirm":true}` replaces settings and starts the last verified setup with automation and memory override off. |
-| `POST /ui/api/local/benchmark` | `{"confirm":true,"objective":"generation","extended":false}` schedules trials. Objectives: `generation`, `prompt`, `throughput`, `quality`, `model`, `context`, `sustained`, `power`, `optimize`. `sustained` and `optimize` require `extended:true`; optimization also requires a target and stamp (below). |
+| `POST /ui/api/local/benchmark` | `{"confirm":true,"objective":"generation","extended":false}` schedules trials. Objectives: `generation`, `prompt`, `throughput`, `quality`, `model`, `context`, `sustained`, `power`, `mcp`, `optimize`. `sustained` and `optimize` require `extended:true`. `mcp` requires `extended:false`. Both `mcp` and `optimize` require `config_stamp`. |
 | `POST /ui/api/local/benchmark/cancel` | `{}` requests cancellation. Check `benchmark.busy` and worker state after cleanup. |
 | `POST /ui/api/local/benchmark/apply` | `{"confirm":true,"id":"<best_id>"}` with the reviewed `benchmark.best_id`. For optimization also include `config_stamp`. Poll for startup and check saved settings; a failed apply can restore the previous worker. |
 | `GET /ui/api/local/pairing` | Direct loopback only. Sharing status, private addresses, invitation expiry and inbound/outbound lists. No code or credentials. Outbound flags are ceilings, not actual access. Use `GET /ui/api/local/devices` to check live grants. |
 | `POST /ui/api/local/pairing/{action}` | Direct loopback only. `invite` (name, address, grants) returns the one-time code and expiry. `cancel` takes `{}`. `join` (code, name), `permissions` (id, grants, expected), `revoke` (inbound id) and `forget` (outbound id) update the link. Use all three boolean fields in `grants`: `allow_inference`, `allow_management`, `allow_automatic`. For `permissions`, send the exact prior values of all three grants reviewed on the host for this hub in `expected`. If they are stale (409), refresh and review the grants again before retrying. |
 | `GET /ui/api/local/devices` | Poll configured private peers for `devices` (identity, address, grants, availability, latency and filtered snapshot). |
 | `POST /ui/api/local/device` | `{"device":"studio","method":"GET","path":"/local","body":{}}` reads the selected management target. Include its `binding` alongside `device` to reject a changed destination. For a permitted POST use the corresponding `/local…` path and body above. No `/local/check`, removal, nonempty `runtime_id` or `weights_id`, external URLs or nested device actions. For settings or preview specify `mode` as `managed` or `off`. |
+
+**[MCP readiness](LOCAL.md#check-mcp-readiness).** Send `{"confirm":true,"objective":"mcp","extended":false,"config_stamp":"<reviewed host stamp>"}` to `POST /ui/api/local/benchmark`. Use an idle, verified managed worker with `settings.tools:true`. Don't send optimizer options. This standalone model check never executes tools and offers no recommendation (`best_id:null`). A completed row's `metrics` include `mcp_checks` (pass/fail by name), `mcp_passed`, `mcp_total` and `mcp_version`. An interrupted check has no partial score.
 
 **Optimize for context.** Read the target host's snapshot first. Require an idle, verified managed worker with memory override off. Show the host, active model, [trial limits and interruption](LOCAL.md#optimize-for-context) before consent. Example `POST /ui/api/local/benchmark` body (replace placeholders):
 
@@ -427,40 +433,59 @@ All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POS
   "config_stamp": "<config_stamp from the reviewed host snapshot>",
   "target_context": 800000,
   "find_fit": true,
+  "quick_context": 32768,
+  "tune_kv": false,
+  "resume": true,
   "model_ids": ["<additional inventory id>"]
 }
 ```
 
-Only `optimize` accepts these three fields:
+Only `optimize` accepts these fields:
 
 - `target_context` (required): integer 512–1,048,576 per slot, at least `settings.max_tokens`.
 - `find_fit` (boolean, default false): permit smaller measured windows instead of requiring the exact target.
+- `quick_context` (omit for full trials): integer `32768` or `65536`, at least `settings.max_tokens` and strictly below `target_context`. Screen up to six settings per model, then validate the baseline and at most one challenger at the target or measured fit. A fit no larger than the screen gets up to six regular trials instead.
+- `tune_kv` (boolean, default false): allow llama.cpp to override `kv_k` and `kv_v` for [cache comparisons](LOCAL.md#optimize-for-context) within the six settings. Requires flash attention on Auto or On.
+- `resume` (boolean, default false): allow reuse of compatible saved measurements. Repeat the reviewed target, options and ordered queue. This starts a [new run](LOCAL.md#cancel-and-recover) using exact matches from the newest compatible run only. `benchmark.reused` counts reused trials.
 - `model_ids` (default `[]`): up to three distinct `inventory[].id` strings (32 lowercase hex digits each), in order, **excluding** the active model. Use complete, usable, distinct weights for the active engine. Outside direct loopback, use only Neura-managed installations and `managed` inventory rows. Device relay POSTs need management permission; use the peer's stamp and inventory in the inner `body`, not the hub's. The outer `binding` identifies the destination, not its settings.
 
-Poll `benchmark.busy`, `benchmark.state` and `benchmark.progress` on the same host. When `busy` clears, check the top-level worker `state` too. If resources remain critical, the worker stays stopped with saved settings unchanged. Restart it manually when safe. During optimization, `progress.model_index` starts at 1 for the active model; `phase` is `search` or `optimize`. `models[]` reports each attempted model's `estimated_safe`, `fit_context` and `reason`. A fitted window is not the retained prompt length. `run_id` identifies the batch; `run_ids` lists trial IDs in execution order. Match them to `results[].id` for `settings`, `validated`, `reason` and `metrics` including `verified_context`, `quality_checks`, `quality_passed`, `quality_total` and `generation_tps` where measured. Fit probes aren't separate history rows. `baseline_id` refers to the active model's first tuning trial, not necessarily the saved window.
+Poll `benchmark.busy`, `benchmark.state` and `benchmark.progress` on the same host. When `busy` clears, check the top-level worker `state` too. If resources remain critical, the worker stays stopped with saved settings unchanged. Restart it manually when safe.
 
-**Long prompts.** For managed llama.cpp with Vulkan, `plan.tuning_target` is `"strix_halo_395"` on Windows x64 when Neura detects a Ryzen AI Max+ 395 and a shared-memory Radeon 8060S as the only Vulkan device. Specialized trials require a verified, running llama.cpp Vulkan worker; a CPU fallback does not qualify. `hardware.memory_speed_mts` is the reported memory speed when known, not measured bandwidth. The optimizer monitors up to six settings per model including the baseline, keeping precision and manual options fixed. With automatic placement and enough memory, full-offload trials use the layer total reported by llama.cpp (`effective.gpu_layers_total` when available). Neura does not infer it from the static model layout.
+During optimization, `progress.model_index` starts at 1 for the active model; `progress.phase` is `search`, `screen` or `optimize`. `models[]` reports each attempted model's `estimated_safe`, `fit_context` and `reason`. A fitted window is not the retained prompt length. `run_id` identifies the batch; `run_ids` lists trial IDs in run order. Match them to `results[].id` for `settings`, `validated`, `reason` and `metrics` including `verified_context`, `quality_checks`, `quality_passed`, `quality_total` and `generation_tps` where measured. Fit probes aren't separate history rows. `baseline_id` refers to the active model's baseline at the final window, not the screen. Compare only final rows when ranking settings.
+
+**Long prompts.** For managed llama.cpp with Vulkan, `plan.tuning_target` is `"strix_halo_395"` on Windows x64 when Neura detects a Ryzen AI Max+ 395 and a shared-memory Radeon 8060S as the only Vulkan device. Specialized trials require a verified, running llama.cpp Vulkan worker; a CPU fallback does not qualify. `hardware.memory_speed_mts` is the reported memory speed when known, not measured bandwidth. The optimizer keeps weight quantization fixed, even when testing cache precision. With automatic placement and enough memory, full-offload trials use the layer total reported by llama.cpp (`effective.gpu_layers_total` when available). Neura does not infer it from the static model layout.
 
 | Optimizer `results[].metrics` field | Meaning when available |
 |---|---|
 | `context_ttft_ms` | Time to first token for the retrieval request, in milliseconds. |
 | `context_input_tps` | Verified prompt tokens divided by that wait in seconds. |
 | `context_prompt_tps` | Prompt processing rate in tokens/s from engine telemetry only. |
+| `context_cpu_avg_percent`, `context_gpu_avg_percent` | Mean host CPU and GPU utilization during the long retrieval request. |
+| `context_cpu_samples`, `context_gpu_samples` | Number of valid readings for each average, counted separately. |
 | `observed_gpu_layers` | Reported offloaded layers, not the requested setting. |
+| `observed_kv_k`, `observed_kv_v`, `observed_flash_attention` | Reported key and value cache precision and flash attention setting. |
+| `screening` | `true` marks a preliminary trial. Never apply it. |
+| `reused_at` | Original measurement time (epoch seconds) when reused. |
 
-For `strix_halo_395` at a tested `context` ≥ 32,768, validated settings for each model rank by `quality_passed`, then `context_input_tps` if all have valid rates (`metrics.context_priority: true` on every validated row), then median short-prompt `generation_tps`. Other setups skip the input-rate comparison.
+When measured, the four utilization fields appear in `benchmark.progress` during long-context inference and in saved `results[].metrics`. They exclude model loading, tokenizer calibration and unloading. A short request can finish between samples. Missing readings mean unknown, not 0%. On the [Windows Flow Z13](LOCAL.md#optimize-for-context), GPU readings cover the busiest engine across all processes, not just compute or the model worker.
 
-For optimization, only a completed run's changed, validated active-model winner can supply `best_id`. After separate approval send `{"confirm":true,"id":"<best_id>","config_stamp":"<reviewed config_stamp>"}` to `/ui/api/local/benchmark/apply`. The stamp is the top-level snapshot value (64 lowercase hex digits). Echo it unchanged on both optimization requests. It's optional for other benchmark objectives and checked whenever sent. On a stale selection refresh and review again; don't substitute a new stamp automatically. History survives a Neura restart, but optimization approval requires a new run.
+For `strix_halo_395` at a tested `context` ≥ 32,768, validated settings for each model at that window rank by `quality_passed`, then `context_input_tps` if all have valid rates (`metrics.context_priority: true` on every validated row), then median short-prompt `generation_tps`. Other setups skip the input-rate comparison.
 
-**Discovery and reuse.** `hardware.runtimes[]` reports `id`, `engine`, `name`, `source` (`managed`, `assistant`, `current`, `venv` or `system`), `version`, `usable` and `reason`. `assistant` reports `state`, `version` and `model` separately. `telemetry.neura_rss_mb` is nullable current server RSS (Windows working set) in MiB, not worker memory.
+For optimization, only a completed run's changed, validated active-model winner can supply `best_id`. After separate approval send `{"confirm":true,"id":"<best_id>","config_stamp":"<reviewed config_stamp>"}` to `/ui/api/local/benchmark/apply`. The stamp is the top-level snapshot value (64 lowercase hex digits). Echo it unchanged on both optimization requests and for `mcp`. It's optional for other objectives and checked whenever sent. On a stale selection refresh and review again; don't substitute a new stamp automatically. History survives a Neura restart, but optimization approval requires a new run.
 
-`inventory[]` includes `id`, `source` (`managed`, `huggingface` or `folder`), `engine`, `repo`, `revision`, `quant`, `projector`, `files`, `bytes`, `complete`, `usable`, `reason`, `removable` and suggested `settings`. A folder revision is a local fingerprint, not a Hub commit. For a complete, usable row, merge its `settings` into a draft, choose the runtime separately and preview before saving. Use returned IDs, never host paths. A managed cache row uses an empty `weights_id`; don't substitute its inventory ID.
+**Host memory.** `telemetry.neura_rss_mb` is nullable current server RSS (Windows working set) in MiB, not worker memory. On Windows x64, `telemetry.gpu_shared_used_gb` can report the adapter's system-wide shared usage in GiB. Ambiguous or unavailable readings are not zero. On a unified GPU, show shared memory instead of dedicated VRAM; don't add it or `metrics.peak_gpu_shared_gb` to RAM.
+
+**Discovery and reuse.** `hardware.runtimes[]` reports `id`, `engine`, `name`, `source` (`managed`, `assistant`, `current`, `venv` or `system`), `version`, `usable` and `reason`. `assistant` reports `state`, `version` and `model` separately.
+
+`inventory[]` includes `id`, `source` (`managed`, `huggingface` or `folder`), `engine`, `repo`, `revision`, `quant`, `projector`, `files`, `bytes`, `complete`, `usable`, `reason`, `removable` and suggested `settings`. `bytes` is per selection, not unique disk usage: [managed GGUF entries can share files](LOCAL.md#reuse-an-installed-model) with and without a projector. A folder revision is a local fingerprint, not a Hub commit. For a complete, usable row, merge its `settings` into a draft, choose the runtime separately and preview before saving. Use returned IDs, never host paths. A managed cache row uses an empty `weights_id`; don't substitute its inventory ID.
 
 Either nonempty ID pins the engine. No fallback to a different selection; applying a recommendation or restoring requires matching IDs. `/update` is unavailable with `runtime_id`; `/download` is unavailable with `weights_id`. Only the host dashboard can save nonempty IDs or change a saved pinned setup, except that remote stop and benchmark cancellation remain possible. Switching from Managed to Off or Connect clears both IDs by default.
 
 **Removal.** `can_remove` indicates a direct host request, not permission to remove every row. Both steps require loopback client, listener and Host on the configured port, no forwarding or peer headers and no query string. WireGuard and device management cannot remove files. Use the same Host for both requests. IDs and offers are 32 lowercase hex characters. Only the latest preview is valid, for up to 90 seconds; another control action can invalidate it. Show the full `scope`, count and bytes before consent: a Hub removal includes **all revisions** and counts regular files, not snapshot links. After `local_busy`, `local_stale` or `local_removal`, check [idle state, cache and recovery](LOCAL.md#remove-and-recover-weights) and obtain a new preview. Don't replay a lost confirmation.
 
 The [loopback peer endpoint](LOCAL.md#provision-a-peer) is separate from `/ui/api`: it requires its own peer token, not the page's write token.
+
+On `local_stop`, read `state` and `message` on the host. Wait through `stopping`, then [retry Stop](LOCAL.md#cancel-and-recover) if cleanup failed. A client timeout doesn't confirm worker exit.
 
 Read status again after starting: `starting` is not `ready`. Other states are `off`, `external` (configured, not probed), `stopping`, `stopped` and `error`. Changes during local requests return 409 `local_busy`; missing consent returns 409 `needs_confirmation`. A sample is `{at, model, duration_ms, first_ms, prompt, completion, ok}` with epoch seconds, nullable first-token time and nullable token counts.
 
@@ -745,8 +770,8 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   behind or a Chrome that stays open. 400: the body or a rule; 409: the account or group is gone, another command holds the file for 10 s, or accounts.json cannot be
   used; 403 `account_forbidden` for callers that may not use the accounts.
 
-- `POST /ui/api/mcp/{name}/tools` (body `{}` or none) → `{"ok","tools": [{"name","description","allowed","auto"}],"error"}`.
-  Starts the server, up to 20 s **(deviation: a GET in the first contract)**.
+- `POST /ui/api/mcp/{name}/tools` starts the server. `{}` or no body → `{"ok","tools": [{"name","description","allowed","auto"}],"error"}`.
+  Send `{"bulk":true}` to request the opaque `revision` needed for [atomic permission changes](#mcp-servers). If absent, bulk controls are unavailable.
 - `POST /ui/api/mcp/import/claude/list` (body `{}` or none) →
   `{"candidates": [{"key","name","transport","target","source","status","note"}]}` **(deviation: was
   `GET /ui/api/mcp/import/claude`)**. Each listing makes new keys (a hash of a random listing id, the source, the
@@ -794,8 +819,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   exactly as previewed → `{"account","renamed","skipped","failed","stopped"}`. `renamed` lists ids; `skipped` and `failed` list `{"id","reason"}`.
   `stopped` is null or `{"reason","message"}`. The page does not retry a confirmed rename automatically.
 - `POST /ui/api/chats/forget` `{"ids"}` → `{"forgotten"}`. Rechecks for running turns at submission and skips those chats, adding `"kept"` with their count when nonzero. `running` takes precedence over other row reasons, even on older records.
-- `POST /ui/api/mcp/{name}` `{"disabled"?, "auto_approve"?: {tool: bool}, "allowed"?: {tool: bool}}` → the server object.
-  Blocking a tool of a server with no `allowedTools` lists its tools once (starts it).
+- `POST /ui/api/mcp/{name}` → the server object. For [atomic permission changes](#mcp-servers), include `revision`. Without it, the original `{"disabled"?, "auto_approve"?: {tool: bool}, "allowed"?: {tool: bool}}` still works. Blocking a tool without `allowedTools` may start the server to list its tools.
 - `POST /ui/api/captcha/focus` `{"account"?: id}` → `{"ok"}`; false when no browser tab is open (it never launches one).
   `account` is an added account; without it, or with `default`, it is the default one. Also false for an unknown or removed id, and for
   any added account when the caller is not shown them (`health.accounts`).
@@ -834,6 +858,16 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
 
 The MCP tab and `/ui/api/mcp` manage the servers Qwen can call (stdio, Streamable HTTP or SSE).
 Other agents call Qwen at `/mcp` on the running proxy (Streamable HTTP, [SPEC §10](SPEC.md)).
+
+**Atomic permission changes** (one tool, prefix category or server):
+
+1. `POST /ui/api/mcp/{name}/tools` with `{"bulk":true}`. Review the names and descriptions.
+2. `POST /ui/api/mcp/{name}` with that `revision` and **one** nonempty map, e.g. `{"revision":"<revision>","allowed":{"files_read":true,"files_list":true}}`. Use exact listed names, not a prefix or `*`. The server runs again to verify the list. The response includes the next `revision`.
+3. For **Always allow**, use `auto_approve` instead of `allowed` with the latest revision. Only allowed tools can be approved. Blocking clears approval; allowing again doesn't restore it.
+
+`409 stale_mcp_tools`: Neura couldn't verify the same server and tools. No permissions were saved. List and review again. This revision is separate from [paired device grants](#paired-mcp-api).
+
+**Server configuration**
 
 - `POST /ui/api/mcp` body `{"name","transport","command","args","env","url","headers","timeout","disabled"}` →
   the new server object. Unknown fields are a field error. A new server never has auto-approved tools.

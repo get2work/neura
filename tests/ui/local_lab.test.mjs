@@ -85,7 +85,7 @@ test("comparison uses a shared scale, missing values stay missing, telemetry pol
   data.telemetry = { cpu_percent: 14 };
   show();
   assert.equal(document.activeElement, details.querySelector("summary"));
-  const compare = node.querySelectorAll("select")[1];
+  const compare = node.querySelectorAll("select").find((item) => item.getAttribute("aria-label") === "Compare benchmark results by");
   compare.value = "cache_hit_rate";
   compare.dispatchEvent(new Event("change"));
   assert.deepEqual(scores(), ["25%", "0%", "Unavailable"]);
@@ -166,9 +166,9 @@ test("a new stamp alone revokes pending consent and conflicts request fresh stat
 
 test("all objectives send only after consent; context and sustained require a second confirmation", async (t) => {
   const { node, show, button, calls } = setup(t);
-  const select = node.querySelector("select");
-  assert.deepEqual(select.options.map((option) => option.value), ["generation", "prompt", "throughput", "quality", "model", "context", "sustained", "power"]);
-  for (const { value } of select.options) {
+  const select = node.querySelectorAll("select").find((item) => item.getAttribute("aria-label") === "Benchmark objective");
+  assert.deepEqual(select.options.map((option) => option.value), ["generation", "prompt", "throughput", "quality", "model", "context", "sustained", "power", "mcp"]);
+  for (const { value } of select.options.filter((option) => option.value !== "mcp")) {
     show();
     select.value = value;
     const extended = ["context", "sustained"].includes(value);

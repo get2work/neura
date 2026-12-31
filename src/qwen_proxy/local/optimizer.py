@@ -143,25 +143,51 @@ def _strix_choices(config: Config, cores: int | None = None, *, large: bool = Tr
     return trials
 
 
-def variants(config: Config, machine: dict, *, gpu_layers_total: int | None = None) -> list[Config]:
+def _kv_choices(config: Config, tune_kv: bool) -> Iterator[Config]:
+    if type(tune_kv) is not bool:
+        raise ProviderError("local_benchmark", "Choose whether to compare KV precision.", 400)
+    if not tune_kv:
+        return
+    if config.engine != "llama":
+        raise ProviderError("local_benchmark", "KV precision comparison requires llama.cpp.", 400)
+    if config.tuning.get("flash_attention") == "off":
+        raise ProviderError("local_benchmark", "Choose On or Auto for flash attention to compare KV precision.", 400)
+    for key, value in (("f16", "f16"), ("q8_0", "q8_0"), ("q8_0", "q4_0"), ("q4_0", "q4_0")):
+        tuning = dict(config.tuning, kv_k=key, kv_v=value)
+        if value != "f16":
+            tuning["flash_attention"] = "on"
+        yield replace(config, tuning=tuning)
+
+
+def variants(config: Config, machine: dict, *, gpu_layers_total: int | None = None,
+             tune_kv: bool = False) -> list[Config]:
     """The coordinator checks fresh memory budgets after unloading, before each launch."""
     selected = target(config, config.context)
+    trials = [selected]
+    trials.extend(t for t in _kv_choices(selected, tune_kv) if t != selected)
     cores = machine.get("physical_cores")
     cores = cores if type(cores) is int and cores > 0 else 0
     if selected.engine == "llama" and selected.accelerator == "vulkan" and strix_halo(machine):
         speed = machine.get("memory_speed_mts")
-        return _strix_choices(selected, cores, large=type(speed) is int and 8000 <= speed <= 16000,
-                              gpu_layers_total=gpu_layers_total)
-    return list(_choices(selected, cores))[:MAX_TRIALS]
+        normal = _strix_choices(selected, cores, large=type(speed) is int and 8000 <= speed <= 16000,
+                                gpu_layers_total=gpu_layers_total)
+    else:
+        normal = _choices(selected, cores)
+    for trial in normal:
+        if trial not in trials:
+            trials.append(trial)
+        if len(trials) == MAX_TRIALS:
+            break
+    return trials
 
 
-def valid_change(base: Config, trial: Config) -> bool:
+def valid_change(base: Config, trial: Config, *, tune_kv: bool = False) -> bool:
     """Both settings must already refer to the same resolved engine and accelerator."""
     try:
         selected = target(base, trial.context)
         # Validate types before equality: e.g. True compares equal to a thread count of 1.
         target(trial, trial.context)
-        return trial in _choices(selected) or (
+        return trial in _kv_choices(selected, tune_kv) or trial in _choices(selected) or (
             selected.engine == "llama" and selected.accelerator == "vulkan"
             and trial in _strix_choices(selected, gpu_layers_total=trial.gpu_layers))
     except (ProviderError, TypeError, ValueError):

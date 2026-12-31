@@ -20,6 +20,7 @@ from .config import Config
 _MAX_CONTEXT = 1048576  # Tokenizer responses contain the entire array of token IDs.
 _MAX_BYTES = 8 * 1024 * 1024
 _MAX_REPLY = 12 * 1024 * 1024
+STREAMING = "Measuring local streaming inference"
 
 
 @dataclass
@@ -296,7 +297,7 @@ async def _run(worker, config, engine, context, parallel, progress):
         progress("Calibrating synthetic prompts with the local tokenizer")
         limit = min(config.max_tokens, 128, context // 8)
         prompts = await _prepare(worker, config, engine, context - limit, parallel)
-    progress("Measuring local streaming inference")
+    progress(STREAMING)
     tasks = [asyncio.create_task(_infer(worker, config, prompt, limit)) for prompt in prompts]
     try:
         return _summary(await asyncio.gather(*tasks))

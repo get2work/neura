@@ -3,6 +3,8 @@
 import asyncio
 from unittest.mock import AsyncMock, call
 
+import pytest
+
 from qwen_proxy.local import (hardware, managed, planning, profiles, quality, runtime_options, service, telemetry,
                               weights, workload)
 from qwen_proxy.local.config import Config
@@ -55,6 +57,61 @@ async def test_only_confirmed_extended_optimization_accepts_targets(app, ready, 
                                               model_ids=[], remote=False)]
 
 
+async def test_quick_resume_kv_and_mcp_through_both_controls(app, wire, ready, monkeypatch):
+    local, _ = ready
+    start = AsyncMock()
+    monkeypatch.setattr(local.benchmark, "start", start)
+    save(PAIR)
+    async with connection(app) as http:
+        headers = await headers_for(http)
+        [row] = (await http.get(LIST)).json()["devices"]
+        stamp = row["snapshot"]["config_stamp"]
+        action = dict(device=PAIR_ID, binding=row["binding"], method="POST", path="/local/benchmark")
+        mcp = dict(objective="mcp", confirm=True, extended=False, config_stamp=stamp)
+        options = dict(quick_context=65536, target_context=1048576, resume=True, tune_kv=True)
+        body = dict(REQUEST, config_stamp=stamp, **options)
+
+        async def check(payload, here, there):
+            result = await http.post(BENCH, headers=headers, json=payload)
+            assert result.status_code == here, result.text
+            result = await http.post(CONTROL, headers=headers, json=dict(action, body=payload))
+            assert result.status_code == there, result.text
+
+        for field, values in {"quick_context": (True, None, 32768.0, "65536", 0, 131072),
+                              "resume": (None, 1, "false"), "tune_kv": (None, 0, "true")}.items():
+            for value in values:
+                await check(dict(body, **{field: value}), 400, 403)
+            await check(dict(mcp, objective="generation", **{field: options[field]}), 400, 403)
+        for key in service.OPTIMIZE_OPTIONS:
+            await check(dict(mcp, **{key: False}), 400, 403)
+        await check(dict(body, target_context=65536), 400, 403)
+        await check(dict(body, target_context=32768), 400, 403)
+        await check(dict(mcp, extended=True), 400, 403)
+        await check(dict(mcp, confirm=False), 409, 403)
+        await check({k: v for k, v in mcp.items() if k != "config_stamp"}, 409, 403)
+        assert wire.calls == [GET]
+        await check(dict(mcp, config_stamp="0" * 64), 409, 409)
+        start.assert_not_awaited()
+        await check(mcp, 200, 200)
+        await check(body, 200, 200)
+        simple = dict(options, quick_context=32768, resume=False, tune_kv=False)
+        await check(dict(body, **simple), 200, 200)
+        assert start.await_args_list == [
+            call("mcp", False), call("mcp", False),
+            call("optimize", True, **options), call("optimize", True, remote=True, **options),
+            call("optimize", True, **simple), call("optimize", True, remote=True, **simple),
+        ]
+        start.reset_mock()
+        local._engine = "mlx"
+        await check(body, 400, 400)
+        local._engine = "llama"
+        local.config = local.config.updated({"tools": False, "tuning": {"flash_attention": "off"}})
+        stamp = (await http.get(API)).json()["config_stamp"]
+        await check(dict(mcp, config_stamp=stamp), 409, 409)
+        await check(dict(body, config_stamp=stamp), 400, 400)
+        start.assert_not_awaited()
+
+
 async def test_paired_controls_recheck_management_and_host_stamp(app, wire, ready, monkeypatch):
     local, _ = ready
     start = AsyncMock()
@@ -83,7 +140,7 @@ async def test_paired_controls_recheck_management_and_host_stamp(app, wire, read
         start.assert_not_awaited()
         await relay(200)
         assert wire.calls[-1]["body"] == body
-        start.assert_awaited_once_with("optimize", True, target_context=16001, find_fit=True)
+        start.assert_awaited_once_with("optimize", True, target_context=16001, find_fit=True, remote=True)
         local.config = local.config.updated({"runtime_id": "e" * 32})
         [row] = (await http.get(LIST)).json()["devices"]
         stamp = row["snapshot"]["config_stamp"]
@@ -131,7 +188,8 @@ async def test_queue_resolved_from_fresh_inventory_and_remote_only_managed(app, 
                                          for remote in (False, True)]
 
 
-async def test_compare_restores_then_applies_only_the_current_winner_offline(monkeypatch):
+@pytest.mark.parametrize("tune_kv", [False, True])
+async def test_compare_restores_then_applies_only_the_current_winner_offline(monkeypatch, tune_kv):
     host = dict(platform="Windows", arch="x86_64", ram_gb=256, ram_available_gb=220,
                 disk_free_gb=100, installed_engines={"llama": Worker.version})
     other = Config(mode="managed", preset="qwen4-35b-a3b")
@@ -151,9 +209,13 @@ async def test_compare_restores_then_applies_only_the_current_winner_offline(mon
             self.effective = runtime_options.requested(config, engine, self.accelerator)
             if config.context == REQUEST["target_context"]:
                 self.effective.update(mismatch)
+                if mismatch.get("kv_k", "") is None:
+                    self.effective.pop("kv_k")
 
     async def measure(worker, config, engine, *, context, parallel, progress):
         rate = 200 if config.preset == other.preset else 50 if config.tuning.get("batch") == 512 else 25
+        if config.preset != other.preset and config.tuning.get("kv_v") == "q8_0":
+            rate = 100
         count = context - 128 if context else 42
         return dict(generation_tps=rate, throughput_tps=rate, total_ms=500, ttft_ms=10, prompt_tokens=count,
                     completion_tokens=12, retained=True if context else None,
@@ -170,7 +232,7 @@ async def test_compare_restores_then_applies_only_the_current_winner_offline(mon
     monkeypatch.setattr(service, "_inventory", lambda: [extra])
     monkeypatch.setattr(weights, "cached", lambda config, engine, root: cached or not config.revision)
     async with page() as (http, headers, local):
-        original = Config(mode="managed", auto_update=True)
+        original = Config(mode="managed", auto_update=True, tuning=dict(kv_k="f16", kv_v="f16") if tune_kv else {})
         await local.change("save", settings=vars(original), confirm=True)
         assert (await http.post(API + "/start", headers=headers, json={"confirm": True})).status_code == 200
         initial = await settled(local)
@@ -178,6 +240,8 @@ async def test_compare_restores_then_applies_only_the_current_winner_offline(mon
         stamp = initial["config_stamp"]
         runtime = profiles.last_working()
         request = dict(REQUEST, config_stamp=stamp, model_ids=[extra["id"]])
+        if tune_kv:
+            request["tune_kv"] = True
         response = await http.post(BENCH, headers=headers, json=request)
         assert response.status_code == 200, response.text
         await asyncio.wait_for(local.benchmark._task, 60)
@@ -191,12 +255,22 @@ async def test_compare_restores_then_applies_only_the_current_winner_offline(mon
         best = by_id[bench["best_id"]]
         queued = next(row for row in by_id.values() if row["model_index"] == 2 and row["validated"])
         assert queued["metrics"]["generation_tps"] > best["metrics"]["generation_tps"]
-        assert best["model_index"] == 1 and best["settings"]["tuning"]["batch"] == 512
+        assert best["model_index"] == 1
+        if tune_kv:
+            assert best["settings"]["tuning"]["kv_v"] == "q8_0" and bench["tune_kv"] is True
+        else:
+            assert best["settings"]["tuning"]["batch"] == 512
         apply = dict(id=best["id"], confirm=True, config_stamp=stamp)
         before = len(starts)
         for bad in (dict(id=best["id"], confirm=True), dict(apply, config_stamp="0" * 64), dict(apply, confirm=False),
                     dict(apply, id=queued["id"]), dict(apply, id=bench["baseline_id"]), dict(apply, id="missing")):
             assert (await http.post(APPLY, headers=headers, json=bad)).status_code == 409
+        if tune_kv:
+            snapshot = local.benchmark.snapshot
+            for change in ({"tune_kv": False}, {"run_id": "old"}):
+                with monkeypatch.context() as patch:
+                    patch.setattr(local.benchmark, "snapshot", lambda: {**snapshot(), **change})
+                    assert (await http.post(APPLY, headers=headers, json=apply)).status_code == 409
         cached = False
         assert (await http.post(APPLY, headers=headers, json=apply)).status_code == 409
         cached = True
@@ -210,7 +284,7 @@ async def test_compare_restores_then_applies_only_the_current_winner_offline(mon
         assert restored["verified"] and restored["failures"][0]["code"] == "local_memory"
         assert len(starts) == before + 1 and starts[-1][0] == runtime
         host["ram_available_gb"] = 220
-        for mismatch in ({"context": 16000}, {"batch": 1024}):
+        for mismatch in ({"context": 16000}, {"kv_k": None} if tune_kv else {"batch": 1024}):
             assert (await http.post(APPLY, headers=headers, json=apply)).status_code == 200
             restored = await settled(local)
             assert restored["verified"] and "Restored" in restored["message"] and not restored["fallback"]

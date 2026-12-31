@@ -13,6 +13,8 @@ Open **Local models** at `http://127.0.0.1:8090/ui#local` on the computer runnin
 
 Runtime and weights are independent. Neura doesn't install or update a selected existing runtime. A **Hugging Face cache** or **Local folder** selection uses those files in place, rechecks them and available checksums offline, and fails rather than downloading replacements. A **Neura cache** selection can fetch missing files again. If files or software change, detect and select again. **Use repository instead** releases the file selection; check the repository before starting, especially if the old label came from a folder name.
 
+**Why is the same GGUF listed twice?** Expand **File names** and compare the revision and quantization. Two **Managed by Neura** entries can use the same weights: choose **Text only** for text, or **Vision** with the extra projector for pictures. These are two selections, not necessarily two copies on disk. Don't add their sizes or remove one just to clear a duplicate. Neura can refuse removal when files are shared.
+
 ### What detection covers
 
 Detection is bounded, not a whole-disk or `PATH` search. It uses the proxy process's account and environment, not the browser's or necessarily your terminal's. Use direct loopback access on that host for existing installations and removal, not WireGuard or the device relay.
@@ -30,7 +32,9 @@ export NEURA_MODEL_DIRS="$HOME/AI/weights:/Volumes/Models/chat"
 
 ## Read memory usage
 
-**Whole Mac** estimates used unified memory as total RAM minus free and inactive pages, across macOS and all apps. Activity Monitor groups memory differently. CPU and GPU share that pool; don't add VRAM to it. **Neura server only** is current resident memory (RSS in MiB), already included in host usage. It excludes separate chat workers and the repair helper. Neither figure measures the model alone. Inventory sizes are file bytes, not RAM measurements.
+In **Host activity**, **Whole host** includes the operating system and all apps. On macOS, **Whole Mac** estimates used memory as total RAM minus free and inactive pages. Activity Monitor groups memory differently. **Neura server only** shows resident memory (RSS in MiB) already in the host total. It excludes separate chat workers and the repair helper. Neither figure measures the model alone.
+
+On a unified-memory computer such as the Windows Flow Z13, expand **Host readings and chat runtime**. **Shared GPU memory** is system RAM used by the GPU across the host, not dedicated VRAM or extra capacity. Don't add it, its benchmark peak or the GPU budget to RAM. The budget is a limit for planning, not measured usage.
 
 Watch pressure and swap over time. If they rise, stop the managed server and turn off unused assistance, then compare again. Try a smaller model, shorter context or fewer simultaneous requests before overriding checks. A high host total alone doesn't identify a leak. Missing readings aren't zero.
 
@@ -103,14 +107,21 @@ Start a managed model, wait for verified inference and an idle server, and save 
 
 1. Disable memory override. Save any changes and start the server again if needed. For more trials, leave tuning options on Auto. Check the host under **Setup and server actions**.
 2. Enter **Target context (tokens)**, the whole window per slot, not the input length. Use an integer from 512 to 1,048,576, at least **Max output**. Leave **Find a fit** off if you need that exact window. An unsupported target won't silently become a smaller recommendation.
-3. If a smaller window would help, check **Find a fit**. For example, enter `800000` to allow a measured fit between 500,000 and 800,000 tokens. **500,000 is not a floor**: the result may be smaller, or there may be no verified fit. See how the search works below.
-4. Optionally use **Queue installed models** to add up to three different sets of weights. Check the revisions and formats, then choose **Optimize for context** and confirm **Run benchmark** and **Run extended trial**. The active model runs first, then the others in selection order without further prompts. This is one batch on one device, not a recurring job or a distributed test.
+3. If a smaller window would help, check **Find a fit**. For example, `800000` sets an upper bound, not a guaranteed fit. Neura might verify fewer than 500,000 tokens or find no fit.
+4. Choose any options below (all off by default). **Queue installed models** adds up to three other sets of weights for comparison. Check revisions and formats.
+5. Choose **Optimize for context** and confirm **Run benchmark** and **Run extended trial**. The active model runs first, then the queue in order on the same host. If options are unavailable on a paired device, check its Neura version.
+
+| Option | When to use it |
+|---|---|
+| **Quick screen** | Choose **32K** or **64K**, at least **Max output** but below the target. Neura screens up to six settings per model at that size. Only the baseline and best eligible challenger (if any) go to final validation at the target or measured fit. A screen alone can't win. If the fit is no larger than the screen, Neura uses regular trials instead. Leave off to test up to six settings at full size. |
+| **Tune KV precision** | On llama.cpp, leave flash attention on Auto or On. This lets trials override even manually set key/value precision. They can compare `f16/f16`, `q8_0/q8_0`, `q8_0/q4_0` and `q4_0/q4_0` within the six settings. The runtime must confirm changed precision and, for quantized values, flash attention. Lower precision can save RAM but hurt accuracy. |
+| **Resume saved trials** | After a failure, [recover the worker](#cancel-and-recover) and repeat the same run. This allows Neura to reuse completed measurements, not an interrupted prompt. Leave off for fresh measurements. |
 
 **Which models qualify?** Use **Detect hardware** to refresh the inventory. Extra models must be complete, usable and compatible with the active engine, accelerator and saved options. Another alias, location or projector alone doesn't count. Use direct loopback on the host for an existing runtime, Hub cache or local folder. Remote management requires **Manage** on the device link, a Neura-managed runtime and Neura-cached weights throughout. There are no downloads or engine fallbacks during the test. A changed selection, missing files, worker failure or unsafe host can stop the entire batch. A model without a verifiable context can be skipped; check each model's notes.
 
-**How the search works.** Neura needs the model's native context limit, a memory estimate, total and available RAM, and a working tokenizer with reliable token counts. On a discrete GPU it also needs a live free VRAM reading or GPU memory budget. Total VRAM alone isn't enough. With **Find a fit**, each model gets up to six retrieval probes using baseline settings. The first window is capped by the target, native limit and estimated safe size. After failed retrieval the search can halve the window, then refine between a pass and a failure. It never goes below the larger of 512 and Max output. It takes the largest passing probe into tuning. These are not fixed presets or proof of a maximum. Missing or inconsistent token usage, unknown memory, a failed launch or an unavailable tokenizer can't establish a smaller measured fit.
+**How the search works.** Neura needs the model's native context limit, a memory estimate, total and available RAM, and a working tokenizer with reliable token counts. On a discrete GPU it also needs a live free VRAM reading or GPU memory budget. Total VRAM alone isn't enough. With **Find a fit**, each model gets up to six retrieval probes using baseline settings. The first window is capped by the target, native limit and estimated safe size. After failed retrieval the search can halve the window, then refine between a pass and a failure. It never goes below the larger of 512 and Max output. The largest passing probe sets the window for the final comparison. These are not fixed presets or proof of a maximum. Missing or inconsistent token usage, unknown memory, a failed launch or an unavailable tokenizer can't establish a smaller measured fit.
 
-**What gets tuned.** Neura monitors up to six configurations per model at the selected window, including the baseline (current options at that window). It rechecks memory before launch. It can vary unset llama.cpp batch sizes, flash attention, thread counts and automatic GPU layer placement; MLX prefix caching; or vLLM prefix caching and GPU memory percentage. Explicit tuning, accelerator, concurrency and each model's precision stay fixed. One validated trial alone doesn't demonstrate a speedup.
+**What gets tuned.** The six-setting limit includes the baseline (current options at the tested window). Fit probes are separate. Neura rechecks memory before launch. It can vary unset llama.cpp batch sizes, flash attention, thread counts and automatic GPU layer placement; MLX prefix caching; or vLLM prefix caching and GPU memory percentage. The accelerator, concurrency and weight quantization stay fixed. One validated trial alone doesn't demonstrate a speedup.
 
 **Long prompts on a Windows Flow Z13.** Choose **Managed → Runtime → llama.cpp** for GGUF. On Windows the Radeon uses **Vulkan**, not ROCm. You don't need PyTorch. Set **Runtime options → Accelerator** to **Vulkan**, preview, save and start. Check for **Vulkan** and **Inference verified** in **Current server**.
 
@@ -118,22 +129,35 @@ The specialized Strix Halo trials require a Ryzen AI Max+ 395, the shared-memory
 
 To allow full-offload trials, leave **GPU layers** at −1 (Auto) and **GPU reserve** and **Expert layers on CPU** unset where offered. Neura needs room in memory and the total layer count reported by llama.cpp, not an estimate from the model layout. Vulkan alone doesn't guarantee full offload. Check **Actual GPU layers** in the results.
 
-The CPU and GPU share RAM. Don't add the GPU budget to system memory. **Proxy host** shows memory speed when known (e.g. 8000 MT/s), not measured bandwidth or predicted prompt speed. Neura doesn't change BIOS settings.
+The CPU and GPU [share RAM](#read-memory-usage). **Proxy host** shows memory speed when known (e.g. 8000 MT/s), not measured bandwidth or predicted prompt speed. Neura doesn't change BIOS settings.
 
-**What wins.** Each eligible trial must pass [retrieval](#test-retrieval) again. Neura then grades four short answers from the model: reversing labels, producing typed JSON, arithmetic and a two-step lookup. It requests temperature zero, thinking off and up to 64 output tokens per check. An invalid or interrupted response isn't a graded answer. At least one check must pass and three short single-stream speed runs must yield measurements. More correct answers win. For the matched Strix Halo setup at a **tested window of 32,768 tokens or more**, faster long-prompt input breaks ties if every validated setting for that model has a valid rate. Otherwise, and for remaining ties, Neura uses median generation speed on the three short prompts. These checks don't establish general accuracy, long-context reasoning or performance under concurrent load.
+**What wins.** A recommendation needs a passing [retrieval test](#test-retrieval) at the final window. Neura then grades four short answers from the model: reversing labels, producing typed JSON, arithmetic and a two-step lookup. It requests temperature zero, thinking off and up to 64 output tokens per check. An invalid or interrupted response isn't a graded answer. At least one check must pass and three short single-stream speed runs must yield measurements. More correct answers win. For the matched Strix Halo setup at a **tested window of 32,768 tokens or more**, faster long-prompt input breaks ties if every validated setting for that model has a valid rate. Otherwise, and for remaining ties, Neura uses median generation speed on the three short prompts. These checks don't establish general accuracy, long-context reasoning or performance under concurrent load.
 
 **Long input** is the verified prompt token count divided by the wait for the retrieval request's first token (**First token (long)**, converted to seconds). **Long prompt (engine)** measures prompt processing alone and requires engine timings. Compare the same model and window: faster short replies don't always mean a shorter wait for a long prompt.
 
-**Compare before applying.** In **Model comparison**, check each model's tested window, retained prompt, individual answers' pass/fail marks, first-token time, speed and memory peaks. The batch ranks comparable results at the same tested window. Different fitted windows aren't a head-to-head ranking. **Choose up to 4 optimizer trials** compares individual rows, including earlier runs. Extra models in the current batch can show **Compare only** even when their results are fresh. **Stale · compare only** marks results that no longer match the current setup. Neither can be applied.
+**Flow Z13: why does GPU use jump to 20–30% then drop to zero?** On the Windows Radeon, **Host activity** shows the busiest GPU engine across all apps, not a dedicated compute graph or the model alone. Short bursts can fall between samples. The GPU can sit idle while Neura loads weights, calibrates the prompt with the tokenizer or unloads a worker. A dip alone doesn't show a CPU fallback.
 
-Neura checks host resources before trying to restore the original worker after the batch. If conditions are still critical, it leaves the worker stopped. Saved settings stay unchanged. Check the host and restart the worker manually when safe. **Apply recommendation** is separate consent, only for a changed configuration of the original model from the current completed optimization. Check the fitted window and resolved engine and accelerator, which can replace Auto. Match the reviewed target and **Find a fit** choice in the form. Applying restarts offline and saves only after startup verification; it doesn't repeat the benchmark. Check status afterward. To adopt a different model, select and start it separately and optimize it as the active model. After restarting Neura, run again to get an applicable recommendation.
+Check the [CPU and GPU averages and sample counts](DASHBOARD.md#local-inference-api) during the long retrieval request, not just a single refresh. These are still host readings. Compare **Actual GPU layers** and **Long input** across validated trials of the same model at the same tested window. Higher utilization alone doesn't mean faster input. There's no guaranteed GPU percentage or need to force all CPU cores.
+
+**Compare before applying.** In **Model comparison**, check each model's tested window, retained prompt, individual answers' pass/fail marks, first-token time, speed and memory peaks. The batch ranks comparable results at the same tested window. Different fitted windows aren't a head-to-head ranking. **Choose up to 4 optimizer trials** compares individual rows, including earlier runs. Extra models in the current batch can show **Compare only** even when their results are fresh. **Stale · compare only** can also mean an earlier run. Neither can be applied.
+
+Neura checks host resources before restoring the original worker. If conditions remain critical, the worker stays stopped. [Restart when safe](#cancel-and-recover). Saved settings stay unchanged.
+
+**Apply recommendation** is separate consent, only for a changed configuration of the active model from the current completed run. Keep the target and options as reviewed. Check the fitted window, cache precision and resolved engine and accelerator, which can replace Auto. Applying restarts offline and saves only after startup verification; it doesn't repeat the benchmark. To adopt another model, start it separately and optimize it as the active model. After restarting Neura, run again for an applicable recommendation.
 
 ### Measure one objective
+
 1. Select an objective and **Run benchmark**. **Find Maximum Performance** selects generation speed; **Find Maximum Context** selects context retention. These shortcuts don't use the optimizer target or model queue and don't establish a maximum.
 2. Compare the trial settings and results. A generation trial can compare eligible llama.cpp GPU placements and CPU. Throughput can compare the current setting and 1, 2 or 4 concurrent requests. Short prompts request up to 128 output tokens. Sustained performance requires extended consent and ranks the slowest of three consecutive workloads per trial. **Quality** reports nominal weight bits where known; **Model size** estimates weight size. Neither measures answer quality or compares different checkpoints.
-3. **Apply recommendation** is separate consent. It tries the settings offline and saves only after startup checks pass. It attempts to restore the previous worker on failure. Stale rows are not recommendations: rerun after hardware, driver, runtime, revision or settings changes.
+3. If offered, **Apply recommendation** is separate consent. It tries the settings offline and saves only after startup checks pass. It attempts to restore the previous worker on failure. Stale rows are not recommendations: rerun after hardware, driver, runtime, revision or settings changes.
 
 Time to first token and generation speed are per-stream averages. Generation speed excludes the initial wait; throughput divides total output tokens by elapsed batch time. Prompt speed and cache hits need runtime evidence. Power efficiency divides throughput by mean reported watts, not necessarily whole-machine power. Sampled peaks can miss spikes. **Recent performance** instead measures ordinary requests, including the initial wait in output speed. No hardware result is implied by these examples.
+
+### Check MCP readiness
+
+In **Managed → Advanced safety**, enable **Allow tool calls**, save and start the model. Once verified and idle, open **Benchmarks**, select **MCP readiness** and choose **Run benchmark**. This is separate from optimization. No pairing or MCP setup is needed.
+
+Under **Compare trials**, expand the result to see five checks: choosing the right tool, supplying correctly typed arguments, nesting JSON, requesting two calls in one reply and using a simulated result in a follow-up. Neura checks native calls, not descriptions of calls. **No tools run and there is nothing to apply.** Even 5/5 doesn't test real servers, permissions or [paired tool sharing](#share-mcp-tools).
 
 ### Test retrieval
 
@@ -145,7 +169,15 @@ The test reserves the smallest of Max output, 128 tokens and one eighth of the w
 
 Use **Cancel benchmark**, not a page reload. Wait for cleanup and check the original worker's state. Already recorded trials can remain. The monitor can stop trials on critical memory pressure or temperature, or swap growth of at least 1 GiB. This is not protection against every out-of-memory event. Extended trials can make the host unresponsive.
 
+**Windows:** Large GPU allocations can take time to release. Neura waits for its worker processes to exit and retries temporary folder cleanup. If a request times out, check **Current server** first. Wait while stopping. A `local_stop` error tells you whether exit is unconfirmed or cleanup is pending after exit. Choose **Stop server** again to retry before starting another worker. Don't delete cached files or end other servers.
+
 If restoration fails, check disk, cached files, drivers and free memory. **Restart server** retries saved settings. When the saved runtime and weights IDs match, **Restore last setup** replaces them with the last verified managed configuration and starts it with autostart, automatic updates and memory override disabled. This is not a backup of binaries or weights. For an interrupted install or download use **Stop server** and review [installation recovery](PROVIDERS.md#install-update-and-recover).
+
+**To resume an optimization:**
+
+1. Wait for the original managed setup to be verified and idle. Use the same host and access method, model revision, runtime, accelerator and saved settings.
+2. Repeat the target, fit choice, screen size, KV option and model queue in the same order. Check **Resume saved trials** and confirm **Optimize for context** again.
+3. Check **Reused** in progress and **Reused from** on individual rows. Neura takes only validated, exact matches from the newest compatible run. It doesn't fill gaps with older successes. From a run predating these options, only an exact full-window baseline for the active model can qualify. A matching baseline that still fits can also let Neura skip the fit search. Missing or failed trials need new measurements.
 
 ## Private devices
 
@@ -171,20 +203,25 @@ Trust everyone with access to the hub to use these permissions. Neura listens on
 
 ### Share MCP tools
 
-Keep Neura running on both computers. Open each dashboard locally and reuse the [app pairing](#pair-in-the-app). View only is enough. As hub, the Mac mini polls the Z13 for calls over the pinned TLS link. No extra listener or URL is needed. Sharing is **off by default**, independent of **Manage**, **Chat inference** and [Qwen web sharing](#qwen-on-separate-computers).
+**Share on the Mac mini; run on the Z13.** Keep Neura open locally on both. One [app pairing](#pair-in-the-app) with **View only** is enough. The Mac polls the Z13 over pinned TLS. Pairing doesn't share the dashboard or require [WireGuard](GUIDE.md#wireguard).
 
-**Trust both computers and their users.** You're authorizing the Z13 to run tools that may have broad access on the Mac. Neura doesn't copy settings or relay downstream credentials. Arguments may send parts of your task to the Mac. Descriptions, schemas and results go to the Z13 and its selected local model. Keep secrets out of tool data.
+No tools are shared by default, even with **Manage**, **Chat inference** or [Qwen sharing](#qwen-on-separate-computers). On the Mac, open **MCP → Share MCP tools** and select the Z13 under **Share with** to review its saved tools.
 
-1. **Z13:** In **Local models → Managed**, choose **Qwen4 35B Uncensored**. Check **Advanced safety → Allow tool calls**, save and start the server. Wait for **Inference verified** and check the ID `local/qwen4-35b-uncensored`.
-2. **Mac mini:** Open **MCP → Downstream servers**. On an enabled server choose **Show tools**. Start with one read-only tool you trust. Check **Allowed** and **Always allow**. This lets the tool run without asking you, including for local agents.
-3. **Mac mini:** In **MCP → Share MCP tools**, choose the Z13 and the server. Choose **Preview tools → Start and preview**. Select just the tools to share, choose **Save sharing** and confirm. This replaces that server's selection for the Z13. Repeat per server. You can't share another device's tools.
-4. **Z13:** Open **MCP → Tools from paired devices**, choose **Refresh tools** and select the Mac. Tick the server for this run and check the local model. Enter a **Task**, such as “Use the clock tool to tell me the time on the Mac” if you shared one. Choose **Run with tools**, review and confirm. Check the answer for **Calls** or **No tools called**.
+**Trust both computers and their users.** The Z13 can read or change Mac data through tools without asking each time. Arguments may send task details to the Mac. Descriptions, schemas and results go to the Z13 and its model. Neura doesn't copy settings or relay server credentials. Keep secrets out of tool data.
 
-Ordinary **Chat** doesn't use shared tools; a [loopback MCP client](GUIDE.md#use-paired-tools-with-a-local-model) can request them explicitly.
+1. **Mac → MCP → Downstream servers.** Choose **Share** on an enabled server. Select the Z13 under **Share with** (automatic if it's the only device). Pick **Share all eligible** or **Choose tools** for a subset. Both start the server. Review the list and confirm **Save sharing**. Only that server's selection for the Z13 changes.
+2. **Z13 → Local models → Managed.** Enable **Advanced safety → Allow tool calls**, save and start the model. Wait for **Inference verified**. You can [check MCP readiness](#check-mcp-readiness) without running real tools.
+3. **Z13 → MCP → Use shared tools.** Choose **Refresh tools**. Select the Mac and server if not already selected. Check the model, enter a **Task** (e.g. “Use the clock tool to tell me the time on the Mac”) and confirm **Run with tools**. Check **Calls** to see what ran.
 
-**Stop sharing:** On the Mac, select the Z13 under **Share MCP tools**, choose **Revoke** beside the server and confirm. The devices stay paired. Neither revocation nor **Cancel run** can undo calls already sent. Check **Tool activity** on both computers before retrying.
+**No eligible tools?** On the Mac, choose **Set permissions**. Turn on [**Allow** and **Always allow**](GUIDE.md#let-qwen-use-tools) for a trusted read-only tool, then return to **Share**. This also lets local agents run it without asking. You can't reshare another device's tools.
 
-**After changes:** Saved grants survive a restart. Pending tasks and previews don't. Wait for the managed model to be ready and free, then **Refresh tools**. If a server's settings, approvals or tool definition changed, preview and save again on the Mac. Review the new selection on the Z13; old server keys won't work after a grant changes.
+**Preview failed?** For a connection error, use **Show tools** to check that the server starts. For a list that's too large, configure the server to offer fewer tools. If Neura can't verify the server or share its tools safely, review the configuration, descriptions and input schemas. A preview can exclude incompatible tools and still offer the rest. Check the list before saving.
+
+Ordinary **Chat** doesn't use shared tools. [Local MCP clients](GUIDE.md#use-paired-tools-with-a-local-model) can request them explicitly.
+
+**Stop sharing:** On the Mac, select the Z13 under **Share MCP tools** and confirm **Revoke** beside the server. Devices stay paired. Neither revocation nor **Cancel run** undoes calls already sent. Check **Tool activity** on both computers before retrying.
+
+**Saved but inactive?** Changing local permissions or server settings on the Mac can leave tools saved but unavailable to the Z13. Check the permissions, then use **Share** and confirm **Save sharing** again for that server and device. Review changed tool definitions the same way. On the Z13, choose **Refresh tools** and copy fresh keys for MCP clients. Sharing survives restarts; pending tasks and previews don't.
 
 ### Qwen on separate computers
 
@@ -265,7 +302,7 @@ X-Local-Bindings: studio:<studio-binding>
 {"model":"local/qwen4-35b-a3b","messages":[{"role":"user","content":"Name a garden."}],"max_tokens":64}
 ```
 
-For automatic placement, enable **Automatic** alongside **Chat inference** (manual peers: `allow_automatic` and the `automatic` scope alongside inference). Run matching single-objective benchmarks on the intended devices. Optimizer trials don't supply routing measurements. Replace the device selection headers with these. This authorizes either the hub (`here`) or `studio` for this request only:
+For automatic placement, enable **Automatic** alongside **Chat inference** (manual peers: `allow_automatic` and the `automatic` scope alongside inference). Run matching single-objective benchmarks on the intended devices. Optimizer trials don't supply routing measurements. MCP readiness isn't a routing goal. Replace the device selection headers with these. This authorizes either the hub (`here`) or `studio` for this request only:
 
 ```http
 X-Local-Route: latency

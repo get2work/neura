@@ -100,6 +100,19 @@ def requested(config: Config, engine: str, accelerator: str) -> dict:
     return values
 
 
+def kv_confirmed(base: Config, trial: Config, effective: dict | None) -> bool:
+    """A new precision needs positive evidence, not just an absence of contradictions."""
+    keys = ("kv_k", "kv_v")
+    if all(trial.tuning.get(k) == base.tuning.get(k) for k in keys):
+        return True
+    if trial.engine != "llama" or not isinstance(effective, dict):
+        return False
+    if any(type(effective.get(k)) is not str or effective[k] != trial.tuning.get(k) for k in keys):
+        return False
+    return (trial.tuning["kv_v"] == "f16"
+            or trial.tuning.get("flash_attention") == effective.get("flash_attention") == "on")
+
+
 def _limit(value, expected: int) -> int:
     if type(value) is not int or value != expected:
         raise ProviderError("local_validation", "The engine did not confirm the requested context or slot count.", 503)

@@ -7,10 +7,12 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -36,6 +38,7 @@ _FAILURES = {
     "local_validation": "The loaded model did not pass the local inference check.",
 }
 _POLL = 1.0
+_DIRECTORY_SECONDS = 20 if os.name == "nt" else 2
 _KEYS = {"mlx": "MLX_VLM_SERVER_API_KEY", "llama": "LLAMA_API_KEY", "vllm": "VLLM_API_KEY"}
 
 
@@ -229,11 +232,10 @@ async def _finish(future: asyncio.Future) -> None:
             await asyncio.wait({future})
         except asyncio.CancelledError:
             cancelled = True
-    try:
-        future.result()
-    finally:
-        if cancelled:
-            raise asyncio.CancelledError
+    # A second cancellation must not hide an unconfirmed exit.
+    if cancelled and not isinstance(future.exception(), process.StopError):
+        raise asyncio.CancelledError
+    future.result()
 
 
 def _check_version(config: Config, engine: str, installed: Installed) -> None:
@@ -267,6 +269,27 @@ async def _resolve_runtime(config: Config, engine: str, accelerator: str) -> Ins
     return pending.result()
 
 
+def _remove_work(path: Path) -> None:
+    # Windows can keep a grandchild's cwd locked after job accounting reaches zero.
+    deadline = time.monotonic() + _DIRECTORY_SECONDS
+    delay = 0.05
+    while True:
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            if not path.exists():
+                return
+            raise
+        except OSError as exc:
+            left = deadline - time.monotonic()
+            locked = isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33, 145, 303)
+            if not locked or left <= 0:
+                raise
+            time.sleep(min(left, delay))
+            delay = min(delay * 2, 1)
+
+
 class Managed:
     def __init__(self) -> None:
         self.url = self.model = self.api_key = self.version = self.notice = ""
@@ -279,7 +302,10 @@ class Managed:
         self._lease: int | None = None
         self._assistant_lease: int | None = None
         self._child: process._Session | process._Job | None = None
-        self._work: tempfile.TemporaryDirectory | None = None
+        self._work: Path | None = None
+        self._reader: threading.Thread | None = None
+        self.stop_pending = False
+        self.stop_message = ""
         self._port = 0
         self.accelerator = "unknown"
         self._verified = False
@@ -291,12 +317,16 @@ class Managed:
 
     @property
     def running(self) -> bool:
-        return self._child is not None and self._child.running
+        return not self.stop_pending and self._child is not None and self._child.running
 
     def _spawn(self, argv: list[str], root: Path, env: dict[str, str]) -> None:
         # Hub loaders prefer a same-named local directory. Give them an empty cwd.
-        self._work = tempfile.TemporaryDirectory(dir=root)
-        self._child = process.launch(argv, Path(self._work.name), env, self._evidence)
+        self._work = Path(tempfile.mkdtemp(dir=root))
+        try:
+            self._child = process.launch(argv, self._work, env, self._evidence)
+        except process.LaunchError as exc:
+            self._child = exc.child
+            raise
 
     async def _wait(self, url: str, engine: str, model: str, config: Config, key: str) -> dict:
         headers = {transport.LOCAL_HEADER: "1", "Accept-Encoding": "identity"}
@@ -367,7 +397,7 @@ class Managed:
         except Exception as exc:
             if isinstance(exc, InstallError):
                 raise
-            if self._child and not self.running:
+            if self._child and not isinstance(exc, process.LaunchError) and not self.running:
                 await asyncio.to_thread(self._child.reader.join, 0.5)
             if not self._evidence.error and isinstance(exc, ProviderError) and exc.code in _FAILURES:
                 raise
@@ -486,7 +516,9 @@ class Managed:
             try:
                 await self._starting
             except (Exception, asyncio.CancelledError) as exc:
-                await self._cleanup()
+                # A failed upgrade may already have exhausted its stop deadline.
+                if not self.stop_pending:
+                    await self._cleanup()
                 if isinstance(exc, (asyncio.CancelledError, ProviderError)):
                     raise
                 if isinstance(exc, (InstallError, WeightError)):
@@ -497,30 +529,45 @@ class Managed:
             finally:
                 self._starting = None
 
-    @staticmethod
-    def _reap(child, work) -> None:
+    def _reap(self) -> None:
+        stage = "exit"
         try:
-            if child is not None:
-                child.stop()
-                child.reader.join(2)
-        finally:
-            if work is not None:
-                # A terminating grandchild can still have the cwd open on Windows.
-                for delay in (0.05, 0.1, 0.2, 0.5, 1):
-                    try:
-                        work.cleanup()
-                    except PermissionError:
-                        time.sleep(delay)
-                    else:
-                        break
-                else:
-                    work.cleanup()
+            if self._child is not None:
+                self._child.stop()
+                stage = "reader"
+                self._reader = self._child.reader
+                self._child = None
+            if self._reader is not None:
+                stage = "reader"
+                self._reader.join(2)
+                if self._reader.is_alive():
+                    raise OSError
+                self._reader = None
+            if self._work is not None:
+                stage = "directory"
+                _remove_work(self._work)
+                self._work = None
+        except process.StopError:
+            raise
+        except Exception:
+            raise process.StopError(stage) from None
+
+    def _owns_resources(self) -> bool:
+        return self._child is not None or self._reader is not None or self._work is not None
 
     async def _stop_child(self) -> None:
-        child, self._child = self._child, None
-        work, self._work = self._work, None
-        if child is not None or work is not None:
-            await _finish(asyncio.get_running_loop().run_in_executor(None, self._reap, child, work))
+        self.stop_pending = self._owns_resources()
+        try:
+            if self.stop_pending:
+                await _finish(asyncio.get_running_loop().run_in_executor(None, self._reap))
+        except Exception as exc:
+            error = exc if isinstance(exc, process.StopError) else process.StopError("exit")
+            self.stop_message = error.message
+            raise error from None
+        finally:
+            self.stop_pending = self._owns_resources()
+            if not self.stop_pending:
+                self.stop_message = ""
 
     async def _cleanup(self) -> None:
         self._verified, self.accelerator = False, "unknown"
@@ -528,19 +575,26 @@ class Managed:
         self.url = self.model = self.api_key = self.version = self.notice = ""
         try:
             await self._stop_child()
-        except Exception:
-            raise ProviderError("local_stop", "Could not stop the local engine.", 503) from None
         finally:
-            if self._assistant_lease is not None:
-                os.close(self._assistant_lease)
-                self._assistant_lease = None
-            if self._lease is not None:
-                os.close(self._lease)
-                self._lease = None
+            if not self.stop_pending:
+                try:
+                    if self._assistant_lease is not None:
+                        os.close(self._assistant_lease)
+                        self._assistant_lease = None
+                    if self._lease is not None:
+                        os.close(self._lease)
+                        self._lease = None
+                except OSError:
+                    error = process.StopError("lease")
+                    self.stop_pending, self.stop_message = True, error.message
+                    raise error from None
 
     async def stop(self) -> None:
         self._used = True
-        if self._starting is not None:
-            self._starting.cancel()
+        starting = self._starting
+        if starting is not None:
+            starting.cancel()
         async with self._lock:
+            if starting is not None and self.stop_pending:
+                raise ProviderError("local_stop", self.stop_message, 503)
             await self._cleanup()
