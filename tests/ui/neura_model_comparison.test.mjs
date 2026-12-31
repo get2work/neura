@@ -8,6 +8,7 @@ const { fmtInt } = await load("dom.js");
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 const ids = (node) => node.querySelectorAll("input").map((input) => input.value);
 const columns = (node) => node.querySelectorAll("thead th[data-id]").map((cell) => cell.dataset.id);
+const readings = (node, key) => node.querySelectorAll(`tr[data-metric="${key}"] td strong`).map((item) => item.textContent);
 const find = (node, label) => node.querySelectorAll("button").find((button) => button.textContent === label);
 
 function check(input, checked = true) {
@@ -177,10 +178,13 @@ test("best per model in this batch only, checks outrank speed, stale extra model
   assert.deepEqual(columns(node), ["three", "two", "first"]);
   const text = node.querySelector("table").textContent;
   assert.match(text, /Baseline.*Stale · compare only.*4\/44\/43\/4/);
-  assert.match(text, /Median speed20 tok\/s18 tok\/s24 tok\/s.*First token475 ms/);
+  assert.match(text, /Median speed.*First token/);
+  assert.deepEqual(readings(node, "generation_tps"), ["20 tok/s", "18 tok/s", "24 tok/s"]);
+  assert.deepEqual(readings(node, "ttft_ms"), ["475 ms", "475 ms", "475 ms"]);
   assert.ok(text.includes(`Target window${fmtInt(8192)} tokens`));
   assert.ok(text.includes(`Retained prompt${fmtInt(7991)} tokens`));
-  assert.match(text, /Peak RAM.*7.5 GiB.*Peak VRAM0 GiB.*Lookup and logicPassPassFail.*llama · b123.*rev2.*flash attention: on/);
+  assert.match(text, /Peak RAM.*7.5 GiB.*Peak VRAM.*Lookup and logicPassPassFail.*llama · b123.*rev2.*flash attention: on/);
+  assert.deepEqual(readings(node, "peak_vram_gb"), ["0 GiB", "0 GiB", "0 GiB"]);
   assert.match(node.textContent, /Ranked by checks passed.*do not measure overall quality.*3 short runs/);
   assert.doesNotMatch(text, /99 tok|200 tok|25 tok|17 tok/);
 });
@@ -206,7 +210,8 @@ test("Long input breaks ties after checks, before median speed, only with comple
   assert.deepEqual(columns(node), ["long", "other"]);
   assert.match(node.textContent, /Ranked by checks passed, then long.*median/);
   const table = node.querySelector("table").textContent;
-  assert.match(table, /Long input816 tok\/s544 tok\/s/);
+  assert.match(table, /Long input/);
+  assert.deepEqual(readings(node, "context_input_tps"), ["816 tok/s", "544 tok/s"]);
   assert.ok(table.includes("First token (long)40.0 sUnavailable"));
   assert.match(table, /Actual GPU layers0Unavailable/);
   assert.doesNotMatch(table, /Long prompt \(engine\)/);
@@ -250,7 +255,7 @@ test("only validated extras in a fresh, comparable execution get neutral labels 
   assert.match(node.querySelector("thead").textContent, /Compare only.*Compare only/);
   assert.match(node.querySelector("details").textContent, /Compare only.*Compare only/);
   assert.doesNotMatch(node.textContent, /Stale/);
-  assert.ok(node.querySelector("tbody").textContent.includes(extra.revision));
+  assert.ok(node.querySelectorAll("tbody td").some((cell) => cell.textContent === extra.revision));
   for (const [row, key, value] of [[active, "stale", true], [extra, "validated", false], [extra, "run_id", "past"],
     [extra, "context", 16384]]) {
     const before = row[key];
@@ -379,4 +384,26 @@ test("the lab confirms the chosen queue, rechecks inventory, and sends only extr
   data.benchmark = { state: "complete", objective: "optimize", run_ids: ["test"], results: [trial("test", "A", 4, 10)] };
   update(data);
   assert.deepEqual(columns(node), ["test"]);
+});
+
+test("lab history sends exactly the checked optimizer trials to the comparison without changing the queue", async (t) => {
+  const { createLocalLab } = await load("local_lab.js");
+  const { node, update } = createLocalLab({ dirty: () => false, refresh: () => {}, remote: false,
+    post: () => assert.fail("Comparing saved trials must not send a request") });
+  document.body.append(node);
+  t.after(() => { document.body.focus(); node.remove(); });
+  const data = snapshot();
+  data.benchmark = { state: "complete", objective: "optimize", run_id: "batch", run_ids: ["base", "fast"],
+    results: [trial("fast", "A", 4, 30), { ...trial("base", "A", 4, 20), baseline: true }] };
+  update(data);
+  const history = node.querySelector(".lab-history");
+  const comparison = node.querySelector(".model-comparison");
+  const inputs = history.querySelectorAll("input");
+  check(inputs.find((input) => input.value === "fast"));
+  check(inputs.find((input) => input.value === "base"));
+  find(history, "Compare selected").click();
+  assert.deepEqual(columns(comparison), ["fast", "base"]);
+  assert.match(comparison.textContent, /vs baseline \(B\)/);
+  assert.ok(comparison.contains(document.activeElement));
+  assert.ok(node.querySelectorAll(".model-queue input").every((input) => !input.checked));
 });

@@ -212,10 +212,14 @@ function mismatch(rows) {
   if (rows.some((row) => row.metrics.screening)) return "preliminary screens are for comparison only";
   if (rows.some((row) => !promptTested(row.metrics))) return "some prompts were not tested";
   if (differs((row) => row.context)) return "models were tested at different context windows";
-  if (differs((row) => row.settings?.concurrency ?? 1) || differs((row) => row.metrics.parallel)) return "concurrency differs";
-  if (differs((row) => row.workload) || differs((row) => row.metrics.quality_version)) return "workload or check versions differ";
+  if (differs((row) => row.settings?.concurrency ?? 1)) return "configured concurrency differs";
+  if (differs((row) => row.metrics.parallel)) return "the number of parallel requests differs";
+  if (differs((row) => row.workload)) return "workload versions differ";
+  if (differs((row) => row.metrics.quality_version)) return "answer check versions differ";
   if (!rows.every(ranked)) return "some trials did not validate";
-  if (differs((row) => JSON.stringify([row.hardware, row.engine, row.accelerator, row.version]))) return "hardware or runtimes differ";
+  if (differs((row) => row.hardware)) return "host hardware or driver fingerprints differ";
+  if (differs((row) => row.accelerator)) return "accelerators differ";
+  if (differs((row) => row.engine) || differs((row) => row.version)) return "runtime engines or versions differ";
   if (differs((row) => JSON.stringify(Object.keys(row.metrics.quality_checks).sort()))) return "the tests differ";
   return "";
 }
@@ -229,109 +233,297 @@ function unverifiedLabel(row) {
   return promptTested(row.metrics) ? "Unverified" : "Not tested";
 }
 
-function trialLabel(row, compareOnly) {
-  return [join(row.repo, row.quant, row.baseline && "Baseline", trialNotes(row.metrics), compareOnly ? "Compare only" : row.stale && "Stale",
-    !row.metrics.screening && !ranked(row) && unverifiedLabel(row)),
-    el("small", { text: join(fmtFull(row.at), row.settings?.model_file, row.revision, measure(row.context, " tokens"), checks(row),
-      measure(row.metrics.generation_tps, " tok/s"), tuning(row)) })];
+function cache(row) {
+  const { observed_kv_k: k, observed_kv_v: v } = row.metrics;
+  const { kv_k, kv_v } = row.settings?.tuning ?? {};
+  if (k || v) return `KV ${k || "?"}/${v || "?"}`;
+  return kv_k || kv_v ? `Set KV ${kv_k || "Auto"}/${kv_v || "Auto"}` : "";
 }
 
-function comparisonTable(rows, batch, compareOnly, showUsage) {
+export function modelName(row) {
+  const name = typeof row.repo === "string" && row.repo.split("/").at(-1) || "Unknown model";
+  return name.length > 26 ? `${name.slice(0, 14)}…${name.slice(-10)}` : name;
+}
+
+// run_ids is in execution order. The live counter restarts for each model and after Quick screening.
+export function trialNumbers(results, runs) {
+  const rows = new Map();
+  for (const row of Array.isArray(results) ? results : []) {
+    if (row?.objective === "optimize" && validId(row.id)) rows.set(row.id, row);
+  }
+  const counts = new Map(), numbers = new Map();
+  for (const id of new Set(runs)) {
+    const row = rows.get(id);
+    if (!row) continue;
+    const group = JSON.stringify([row.model_index ?? 1, Boolean(row.metrics?.screening)]);
+    const index = (counts.get(group) || 0) + 1;
+    counts.set(group, index);
+    numbers.set(id, index);
+  }
+  return numbers;
+}
+
+export function trialName(row, batch) {
+  const unit = row.metrics?.screening ? "Preliminary screen" : "Trial";
+  const index = batch.get(row.id);
+  return join(index ? `${unit} ${index}` : join(unit, validId(row.id) && row.id.slice(0, 8)), row.baseline && "Baseline");
+}
+
+function trialLabel(row, batch, compareOnly) {
+  const title = join(row.repo, row.settings?.model_file, row.revision, tuning(row), trialNotes(row.metrics));
+  return [el("span", { title, text: join(trialName(row, batch), cache(row),
+    compareOnly || row.metrics.screening ? "Compare only" : row.stale && "Stale",
+    !row.metrics.screening && !ranked(row) && unverifiedLabel(row)) }),
+    el("small", { text: join(row.model_index > 1 && `Model ${row.model_index}`, modelName(row), row.quant,
+      row.revision && queueRevision(row.revision, [])) }),
+    el("small", { text: join(measure(row.context, " tokens"), checks(row), measure(row.metrics.generation_tps, " tok/s"),
+      fmtFull(row.at), batch.has(row.id) && row.id.slice(0, 8)) })];
+}
+
+function delta(value, reference, unit) {
+  if (!known(reference) || value === reference) return "";
+  const difference = value - reference;
+  const sign = difference < 0 ? "−" : "+";
+  const percent = Math.abs(difference / reference) * 100;
+  if (!reference || !Number.isFinite(percent) || !unit) return sign + measure(Math.abs(difference), unit);
+  return sign + (percent < 0.1 ? "<0.1" : fmtInt(+percent.toFixed(1))) + "%";
+}
+
+function metricLine(rows, reference, highlight, key, label, unit = "") {
+  const lowerBetter = unit === " ms" || unit === " GiB";
+  const values = rows.map(({ metrics }) => unit === " GiB" || key === "quality_passed" || key === "ttft_ms"
+    ? metrics[key] : trialMetric(metrics, key));
+  const measured = values.filter(known);
+  const plot = reference >= 0 && measured.length > 1;
+  const max = Math.max(...measured);
+  const best = lowerBetter ? Math.min(...measured) : max;
+  const mark = plot && highlight && measured.length === rows.length && new Set(values).size > 1;
+  return el("tr", { "data-metric": key }, el("th", { scope: "row" }, label,
+    plot && el("small", { text: lowerBetter ? "Lower is better" : "Higher is better" })), rows.map((row, i) => {
+    const value = values[i];
+    const change = plot && known(value) && delta(value, values[reference], unit);
+    const text = key === "quality_passed" ? checks(row) : measure(value, unit);
+    return el("td", {}, el("div", { class: "metric-reading" }, el("strong", { text }),
+      change && el("span", { class: "metric-delta", text: change }),
+      mark && value === best && el("span", { class: "metric-best", text: "Best" })),
+    plot && known(value) && max > 0 && el("meter", { class: "usage-meter", max: unit ? max : row.metrics.quality_total, value, "aria-hidden": "true" }));
+  }));
+}
+
+function configChanges(rows) {
+  const keys = new Set(rows.flatMap((row) => Object.keys(row.settings?.tuning ?? {})));
+  const fields = [["GPU layers", ({ settings }) => settings?.gpu_layers < 0 ? "Auto" : settings?.gpu_layers],
+    ...[...keys].map((key) => [key.replaceAll("_", " "), (row) => row.settings?.tuning?.[key]])];
+  return fields.map(([name, read]) => [name, rows.map((row) => read(row) ?? "Auto")])
+    .filter(([, values]) => new Set(values).size > 1);
+}
+
+const column = (i) => "ABCD"[i];
+
+function comparisonTable(rows, batch, compareOnly, reference, highlight) {
   function line(label, render) {
-    return el("tr", {}, el("th", { scope: "row", text: label }), rows.map((row) => el("td", {}, render(row))));
+    return el("tr", {}, el("th", { scope: "row", text: label }), rows.map((row, i) => el("td", {}, render(row, i))));
   }
   const tasks = new Set(rows.flatMap((row) => Object.keys(row.metrics.quality_checks ?? {})));
   const passed = (value) => value === true ? "Pass" : value === false ? "Fail" : "Not measured";
-  const columns = rows.map((row) => el("th", { scope: "col", "data-id": row.id }, join(row.repo, row.quant),
-    el("small", { text: join(!batch.has(row.id) && "Earlier trial", row.baseline && "Baseline", fmtFull(row.at), trialNotes(row.metrics)) }),
-    compareOnly.has(row.id) ? badge("Compare only", "outline") : row.stale && badge("Stale · compare only", "warn"),
-    !row.metrics.screening && !ranked(row) && badge(unverifiedLabel(row), "warn")));
-  return el("table", { class: "num", "aria-label": "Model comparison" }, el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Model" }), columns)),
-    el("tbody", {},
-      line("Checks passed", (row) => el("strong", { text: checks(row) })),
-      Object.entries(TRIAL_METRICS).map(([key, [label, unit]]) => rows.some(({ metrics }) => trialMetric(metrics, key) !== null)
-        && line(label, ({ metrics }) => measure(trialMetric(metrics, key), unit))),
-      line("Median speed", ({ metrics }) => el("strong", { text: measure(metrics.generation_tps, " tok/s") })),
-      line("First token", ({ metrics }) => measure(metrics.ttft_ms, " ms")),
+  const metric = (...args) => metricLine(rows, reference, highlight, ...args);
+  const optional = (key) => rows.some(({ metrics }) => trialMetric(metrics, key) !== null) && metric(key, ...TRIAL_METRICS[key]);
+  const changes = configChanges(rows);
+  const multiple = new Set(rows.map((row) => row.repo)).size > 1;
+  const queued = rows.some((row) => row.model_index > 1);
+  const weights = new Set(rows.map((row) => row.quant)).size > 1;
+  const revisions = new Set(rows.map((row) => row.revision)).size > 1;
+  const difference = changes.find(([key]) => !["kv k", "kv v"].includes(key));
+  const showUsage = rows.some(({ metrics }) => hasSamples(metrics));
+  function group(label, ...lines) {
+    return el("tbody", {}, el("tr", {}, el("th", { scope: "rowgroup", colspan: rows.length + 1 }, el("span", { text: label }))), lines);
+  }
+  const columns = rows.map((row, i) => {
+    const detail = multiple ? join(modelName(row), row.quant) : join(weights && row.quant,
+      revisions && row.revision && queueRevision(row.revision, rows), difference && `${difference[0]}: ${difference[1][i]}`);
+    return el("th", { scope: "col", "data-id": row.id, title: join(row.repo, fmtFull(row.at), tuning(row)) },
+      el("span", { class: "trial-letter", text: column(i) }), trialName(row, batch),
+      cache(row) && el("small", { class: "trial-kv", text: cache(row) }),
+      (queued || detail) && el("small", { text: join(queued && row.model_index && `Model ${row.model_index}`, detail) }),
+      el("small", { text: join(!batch.has(row.id) && "Earlier trial", i === reference && "Reference") }),
+      compareOnly.has(row.id) || row.metrics.screening ? badge("Compare only", "outline") : row.stale && badge("Stale · compare only", "warn"),
+      !row.metrics.screening && !ranked(row) && badge(unverifiedLabel(row), "warn"));
+  });
+  return el("table", { class: "num", "aria-label": "Model comparison" }, el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Metric" }), columns)),
+    el("tbody", {}, metric("quality_passed", "Checks passed"), optional("context_input_tps"), optional("context_ttft_ms"),
+      metric("generation_tps", "Median speed", " tok/s"), metric("ttft_ms", "First token", " ms"),
+      optional("context_prompt_tps"), rows.some((row) => row.reason) && line("Trial notes", (row) => row.reason || "None")),
+    changes.length > 0 && group("Configuration differences", changes.map(([name, values]) => line(name, (_, i) => String(values[i])))),
+    group("Window & placement",
       line("Target window", (row) => measure(row.target_context, " tokens")),
       line("Tested window", (row) => promptTested(row.metrics) ? measure(row.context, " tokens") : "Not tested"),
       line("Retained prompt", ({ metrics }) => !promptTested(metrics) ? "Not tested"
         : metrics.retained === true ? measure(metrics.verified_context, " tokens")
           : metrics.retained === false ? join("Not retained", measure(metrics.context_prompt_tokens, " tokens tested")) : "Unavailable"),
+      rows.some(({ metrics }) => trialMetric(metrics, "observed_gpu_layers") !== null)
+        && line("Actual GPU layers", ({ metrics }) => measure(trialMetric(metrics, "observed_gpu_layers"))),
+      rows.some((row) => cache(row)) && line("Actual KV (K/V)", ({ metrics: m }) => m.observed_kv_k || m.observed_kv_v
+        ? `${m.observed_kv_k || "?"}/${m.observed_kv_v || "?"}` : "Unavailable"),
+      rows.some(({ metrics }) => metrics.observed_flash_attention)
+        && line("Actual flash attention", ({ metrics }) => metrics.observed_flash_attention || "Unavailable")),
+    group("Host & memory",
       showUsage && devices.map((device) => line(meanLabel(device), ({ metrics }) => hostMean(metrics, device))),
-      line("Peak RAM", ({ metrics }) => measure(metrics.peak_ram_gb, " GiB")),
-      line(rows.some(({ metrics }) => known(metrics.peak_gpu_shared_gb)) ? "Peak VRAM (dedicated)" : "Peak VRAM",
-        ({ metrics }) => measure(metrics.peak_vram_gb, " GiB")),
-      line("Peak shared GPU memory (part of RAM)", ({ metrics }) => measure(metrics.peak_gpu_shared_gb, " GiB")),
-      [...tasks].map((task) => line(task, ({ metrics }) => passed(metrics.quality_checks?.[task]))),
-      rows.some((row) => row.reason) && line("Trial notes", (row) => row.reason || "None"),
+      metric("peak_ram_gb", "Peak RAM", " GiB"),
+      metric("peak_vram_gb", rows.some(({ metrics }) => known(metrics.peak_gpu_shared_gb)) ? "Peak VRAM (dedicated)" : "Peak VRAM", " GiB"),
+      metric("peak_gpu_shared_gb", "Peak shared GPU memory (part of RAM)", " GiB")),
+    tasks.size > 0 && group("Answer checks", [...tasks].map((task) => line(task, ({ metrics }) => passed(metrics.quality_checks?.[task])))),
+    group("Run details",
+      line("Measured", (row) => fmtFull(row.metrics.reused_at || row.at) || "Unknown"),
+      line("Trial ID", (row) => el("span", { title: row.id, text: row.id.slice(0, 10) })),
+      rows.some((row) => trialNotes(row.metrics)) && line("Optimizer", (row) => trialNotes(row.metrics) || "Standard"),
       line("Concurrency", (row) => measure(row.settings?.concurrency)),
       line("Parallel requests", ({ metrics }) => measure(metrics.parallel)),
       line("Workload version", (row) => measure(row.workload)),
       line("Check version", ({ metrics }) => measure(metrics.quality_version)),
-      line("Runtime", (row) => join(row.engine, row.version, row.accelerator)),
+      line("Runtime", (row) => join(row.engine, row.version || "Unknown version", row.accelerator)),
+      line("Hardware ID", (row) => typeof row.hardware === "string" && row.hardware
+        ? el("span", { title: row.hardware, text: row.hardware.slice(0, 10) }) : "Unavailable"),
+      multiple && line("Repository", (row) => row.repo || "Unknown"),
+      line("Weights", (row) => row.quant || "Unknown"),
       rows.some((row) => row.settings?.model_file) && line("Model file", (row) => row.settings?.model_file || "Auto"),
       line("Revision", (row) => row.revision || "Unknown"), line("Tuning", tuning)));
 }
 
+const validId = (id) => typeof id === "string" && id.length > 0 && id.trim() === id;
+
+function trialsById(results, batch) {
+  const trials = new Map();
+  for (const row of Array.isArray(results) ? results : []) {
+    if (row?.objective !== "optimize" || !validId(row.id) || !row.metrics) continue;
+    const { screening, quality_passed, generation_tps, verified_context, context_prompt_tokens } = row.metrics;
+    if (!screening && ![quality_passed, generation_tps, verified_context, context_prompt_tokens].some(known)
+      && !(batch.includes(row.id) && row.reason)) continue;
+    // A repeated copy is harmless, but a conflicting ID cannot select a trial unambiguously.
+    if (trials.has(row.id) && JSON.stringify(trials.get(row.id)) !== JSON.stringify(row)) trials.set(row.id, null);
+    else trials.set(row.id, row);
+  }
+  for (const [id, trial] of trials) if (!trial) trials.delete(id);
+  return trials;
+}
+
+function baselinePair(current, automatic) {
+  if (automatic.length !== 1) return [];
+  const [top] = automatic;
+  const group = current.filter((row) => row.run_id === top.run_id && variant(row) === variant(top) && !mismatch([top, row]));
+  if (group.length < 2 || group.some((row) => row.stale !== false || row.model_index > 1)) return [];
+  const base = group.find((row) => row.baseline);
+  const challenger = sortTrials(group).find((row) => !row.baseline);
+  return base && challenger ? [base.id, challenger.id] : [];
+}
+
 export function createComparison() {
-  let previous, batchKey, manual, rows = [], batch = new Set(), compareOnly = new Set(), automatic = [];
-  const title = el("strong");
-  const back = el("button", { class: "btn-link", type: "button", text: "Use batch results", onclick: () => draw(null) });
+  let previous, batchKey, scope, manual, rows = new Map(), batch = new Map(), compareOnly = new Set(), automatic = [], pair = [];
+  const queue = createQueue();
+  const title = el("strong", { tabindex: "-1" });
+  const back = el("button", { class: "btn-link", type: "button", text: "Use batch results", onclick: () => {
+    draw(null);
+    table.scrollTop = table.scrollLeft = 0;
+    title.focus({ preventScroll: true });
+  } });
+  const shortcut = el("button", { class: "btn btn-small", type: "button", text: "Compare top vs baseline", onclick: () => compare(pair) });
   const list = choices(4, draw);
-  const picker = el("details", {}, el("summary", { text: "Choose up to 4 optimizer trials" }), list.node);
-  const hint = note();
+  const summary = el("summary");
+  const picker = el("details", {}, summary, list.node);
+  const hint = el("div", { class: "compare-hint", role: "status" });
+  const footnote = note();
   const table = el("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": "Side-by-side results" });
   const node = el("section", { class: "model-comparison local-stack", hidden: true },
-    el("div", { class: "toolbar" }, title, back), picker, hint, table);
+    el("div", { class: "toolbar" }, title, shortcut, back), picker, hint, table, footnote);
 
   function draw(ids) {
     manual = ids;
-    const selected = ids ? ids.map((id) => rows.find((row) => row.id === id)) : automatic;
+    const selected = ids ? ids.map((id) => rows.get(id)) : automatic;
+    const count = selected.length;
     list.sync(selected.map((row) => row.id));
-    table.hidden = !selected.length;
+    setText(summary, `Choose up to 4 optimizer trials · ${count} selected`);
+    table.hidden = footnote.hidden = !count;
     back.hidden = !manual || !automatic.length;
+    shortcut.hidden = !pair.length || manual?.length === 2 && pair.every((id) => manual.includes(id));
     const reason = mismatch(selected);
-    setText(title, manual || !automatic.length ? "Model comparison" : reason
+    const mixed = selected.some((row) => !batch.has(row.id) || row.run_id !== selected[0].run_id);
+    const fresh = !mixed && selected.every((row) => row.stale === false || compareOnly.has(row.id));
+    const baseline = selected.filter((row) => row.baseline);
+    const reference = reason || count < 2 ? -1 : baseline.length === 1 ? selected.indexOf(baseline[0]) : 0;
+    const relative = baseline.length === 1 ? "baseline" : manual ? "first selection" : "first column";
+    setText(title, manual || !automatic.length ? "Model comparison" : reason || !fresh
       ? "Model comparison · Batch results" : "Model comparison · Best trial per model in this batch");
-    const explanation = !selected.length ? "Choose measured trials to compare, or queue models for an automatic comparison."
-      : selected.length === 1 ? "Choose another trial to compare side by side."
+    const showOrder = !mixed && selected.some((row) => row.stale === false)
+      && !selected.some((row) => row.model_index === 1 && row.stale);
+    const explanation = !count ? "Choose measured trials to compare, or queue models for an automatic comparison."
+      : count === 1 ? "Choose another trial to compare side by side."
         : reason ? `Not directly comparable: ${reason}.`
-          : manual ? "Trials shown in selection order. Earlier results are for reference only."
-            : rankingSummary(selected);
+          : manual ? "Trials shown in selection order." : showOrder ? rankingSummary(selected) : "";
+    const model = count > 0 && selected.every((row) => row.repo === selected[0].repo) && selected[0].repo;
+    hint.classList.toggle("mismatch", count > 1 && Boolean(reason));
+    const caution = count && !fresh && "Earlier or stale results are for reference only.";
+    fill(hint, model && el("strong", { text: model }),
+      el("span", { text: [explanation, caution].filter(Boolean).join(" ") }),
+      reference >= 0 && el("strong", { text: `Changes vs ${relative} (${column(reference)})` }));
     const showUsage = selected.some(({ metrics }) => hasSamples(metrics));
-    setText(hint, [explanation, selected.length && "These fixed checks do not measure overall quality. Speed is the median of 3 short runs.",
+    setText(footnote, [count && "These fixed checks do not measure overall quality. Speed is the median of 3 short runs.",
       showUsage && sampleNote].filter(Boolean).join(" "));
-    fill(table, selected.length > 0 && comparisonTable(selected, batch, compareOnly, showUsage));
+    fill(table, count > 0 && comparisonTable(selected, batch, compareOnly, reference, fresh));
   }
 
-  function update(results, runIds) {
-    const runs = Array.isArray(runIds) ? runIds.filter((id) => typeof id === "string" && id) : [];
-    const trials = (Array.isArray(results) ? results : []).filter((row) => row?.objective === "optimize" && row.id && row.metrics
-      && (row.metrics.screening || known(row.metrics.quality_passed) || known(row.metrics.generation_tps) || known(row.metrics.verified_context)
-        || known(row.metrics.context_prompt_tokens) || runs.includes(row.id) && row.reason));
-    const key = JSON.stringify([trials, runs]);
+  function compare(ids) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 4 || new Set(ids).size !== ids.length
+      || [...ids].some((id) => !rows.has(id))) return false;
+    draw([...ids]);
+    picker.open = false;
+    for (let parent = node.closest("details"); parent; parent = parent.parentElement?.closest("details")) parent.open = true;
+    table.scrollTop = table.scrollLeft = 0;
+    title.focus({ preventScroll: true });
+    node.scrollIntoView({ block: "start" });
+    return true;
+  }
+
+  function reset() {
+    manual = null;
+    picker.open = false;
+    table.scrollTop = table.scrollLeft = list.node.scrollTop = 0;
+  }
+
+  function configure(data, remote, disabled) {
+    queue.configure(data, remote, disabled);
+    const key = JSON.stringify([remote, data?.host, data?.device, data?.host_id, data?.device_id, data?.benchmark?.run_id]);
+    if (scope !== undefined && scope !== key) {
+      reset();
+      draw(null);
+    }
+    scope = key;
+  }
+
+  function update(results, runIds, runId) {
+    const runs = Array.isArray(runIds) ? [...new Set(runIds.filter(validId))] : [];
+    const trials = trialsById(results, runs);
+    const numbers = trialNumbers(results, runs);
+    // The first completed trial can arrive after a manual selection during the same run.
+    const next = validId(runId) ? runId : JSON.stringify([runs[0], trials.get(runs[0])?.run_id]);
+    const key = JSON.stringify([[...trials.values()], runs, [...numbers], next]);
     if (key === previous) return;
     previous = key;
     rows = trials;
-    node.hidden = !rows.length;
-    const next = runs[0];
-    if (next !== batchKey || node.hidden) {
-      manual = null;
-      picker.open = false;
-      batchKey = next;
-    }
+    node.hidden = !rows.size;
+    if (next !== batchKey || node.hidden) reset();
+    batchKey = next;
     // run_ids lists result IDs in execution order. History is newest first, but the first trial wins ties.
-    const current = runs.map((id) => rows.find((row) => row.id === id)).filter(Boolean);
-    batch = new Set(runs);
+    batch = numbers;
+    const current = runs.map((id) => rows.get(id)).filter(Boolean);
     // Extras are never eligible for Apply. A fresh primary trial anchors their comparison to this run.
     const active = current.find((row) => row.model_index === 1 && row.stale === false && ranked(row));
     compareOnly = new Set(current.filter((row) => active && row.model_index > 1 && row.run_id === active.run_id
       && !mismatch([active, row])).map((row) => row.id));
     automatic = bestPerModel(current.filter((row) => !row.metrics.screening));
     if (!mismatch(automatic)) sortTrials(automatic);
-    list.update(rows, (row) => trialLabel(row, compareOnly.has(row.id)));
-    draw(manual?.filter((id) => rows.some((row) => row.id === id)));
+    automatic = automatic.slice(0, 4);
+    pair = baselinePair(current, automatic);
+    list.update([...rows.values()], (row) => trialLabel(row, batch, compareOnly.has(row.id)));
+    draw(manual?.filter((id) => rows.has(id)));
   }
-  return { node, update, ...createQueue() };
+  return { ...queue, node, update, configure, compare };
 }

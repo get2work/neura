@@ -103,12 +103,20 @@ For repository selections, **Download weights** stops the managed worker, downlo
 
 Start a managed model, wait for verified inference and an idle server, and save other work. Open **Local models → Benchmarks**. Trials use synthetic prompts offline and can restart the worker repeatedly. Only that host's local chat is reserved. You can still use Qwen or chat on another ready device. Keep the host awake and Neura running; leaving the page doesn't cancel the job. Large windows can take hours and put other apps under memory pressure.
 
+### Follow a run
+
+Choose **Benchmarks · Running** at the top of **Local models** to jump back to the live view. Check the host, model, window and requested settings. The highlighted stage shows whether Neura is loading, calibrating a prompt, testing retention or doing other work. Stages can repeat or be skipped. **Checks** and **Generate** count individual checks and repetitions, not tokens. **Host now** plots CPU and GPU across the host by refresh, newest on the right. The separate host means cover only long-prompt inference, including prompt processing.
+
+- **Run elapsed** covers the whole job. **In this stage** times the current step. The bar counts finished probes, screens or trials in this phase, not passes, tokens or time. Counts restart for each phase and queued model. **Variable length** means “up to”: a fit search can stop early and a Quick final may have no eligible challenger.
+- **Est. phase remaining** and **Est. finish · local** cover only this model's current phase, using your browser's clock for the finish time. A Quick screen estimate excludes final validation. Neither estimate includes later models or restoring the original server. Wait for cleanup even after the last trial.
+- Check the timing sample count. Neura averages comparable trials newly measured in this phase, not saved results. **Not available** is normal before a usable sample, during a fit search or when a trial takes longer than the average. Older hosts may report only basic progress. Missing timing doesn't mean the job has stalled.
+
 ### Optimize for context
 
 1. Disable memory override. Save any changes and start the server again if needed. For more trials, leave tuning options on Auto. Check the host under **Setup and server actions**.
 2. Enter **Target context (tokens)**, the whole window per slot, not the input length. Use an integer from 512 to 1,048,576, at least **Max output**. Leave **Find a fit** off if you need that exact window. An unsupported target won't silently become a smaller recommendation.
 3. If a smaller window would help, check **Find a fit**. For example, `800000` sets an upper bound, not a guaranteed fit. Neura might verify fewer than 500,000 tokens or find no fit.
-4. Choose any options below (all off by default). **Queue installed models** adds up to three other sets of weights for comparison. Check revisions and formats.
+4. Choose any options below (all off by default). Expand **Compare installed models** to queue up to three other sets of weights. Check revisions and formats.
 5. Choose **Optimize for context** and confirm **Run benchmark** and **Run extended trial**. The active model runs first, then the queue in order on the same host. If options are unavailable on a paired device, check its Neura version.
 
 | Option | When to use it |
@@ -139,7 +147,13 @@ The CPU and GPU [share RAM](#read-memory-usage). **Proxy host** shows memory spe
 
 Check the [CPU and GPU averages and sample counts](DASHBOARD.md#local-inference-api) during the long retrieval request, not just a single refresh. These are still host readings. Compare **Actual GPU layers** and **Long input** across validated trials of the same model at the same tested window. Higher utilization alone doesn't mean faster input. There's no guaranteed GPU percentage or need to force all CPU cores.
 
-**Compare before applying.** In **Model comparison**, check each model's tested window, retained prompt, individual answers' pass/fail marks, first-token time, speed and memory peaks. The batch ranks comparable results at the same tested window. Different fitted windows aren't a head-to-head ranking. **Choose up to 4 optimizer trials** compares individual rows, including earlier runs. Extra models in the current batch can show **Compare only** even when their results are fresh. **Stale · compare only** can also mean an earlier run. Neither can be applied.
+### Compare before applying
+
+1. In **Trial history**, set **Show** to **Optimizer finals** to exclude preliminary screens, or **Current optimizer run** to inspect this batch. Choose a **Metric** such as **Long input**, then **Sort** by that metric or newest first. Expand a row for settings, measurements and checks. Sorting doesn't pick a winner.
+2. Tick two to four optimizer rows and choose **Compare selected**. Changing the filter keeps hidden selections; **Clear selection** removes them too. For a shortcut, use **Compare with baseline** on a recommendation or **Compare top vs baseline** in **Model comparison** when offered. **Use batch results** returns to the automatic comparison by model.
+3. Read the columns in selection order. For comparable trials, **Reference** marks the baseline if exactly one is selected, otherwise the first column. A minus sign means less, which is better for latency and memory use. Check **Configuration differences** against actual GPU layers and KV precision. Compare retained prompt, checks passed, speed, first-token time and memory peaks. **Best** marks one metric, not the recommendation.
+
+**Not directly comparable** explains why Neura omits relative changes, for example when tested windows differ. Earlier results are for reference. Preliminary screens, extra models and stale trials can't be applied.
 
 Neura checks host resources before restoring the original worker. If conditions remain critical, the worker stays stopped. [Restart when safe](#cancel-and-recover). Saved settings stay unchanged.
 
@@ -157,7 +171,7 @@ Time to first token and generation speed are per-stream averages. Generation spe
 
 In **Managed → Advanced safety**, enable **Allow tool calls**, save and start the model. Once verified and idle, open **Benchmarks**, select **MCP readiness** and choose **Run benchmark**. This is separate from optimization. No pairing or MCP setup is needed.
 
-Under **Compare trials**, expand the result to see five checks: choosing the right tool, supplying correctly typed arguments, nesting JSON, requesting two calls in one reply and using a simulated result in a follow-up. Neura checks native calls, not descriptions of calls. **No tools run and there is nothing to apply.** Even 5/5 doesn't test real servers, permissions or [paired tool sharing](#share-mcp-tools).
+Under **Trial history**, expand the result to see five checks: choosing the right tool, supplying correctly typed arguments, nesting JSON, requesting two calls in one reply and using a simulated result in a follow-up. Neura checks native calls, not descriptions of calls. **No tools run and there is nothing to apply.** Even 5/5 doesn't test real servers, permissions or [paired tool sharing](#share-mcp-tools).
 
 ### Test retrieval
 

@@ -318,6 +318,10 @@ export function createLocalInference(panel) {
     performance.node.focus({ preventScroll: true });
     performance.node.scrollIntoView({ block: "start" });
   } });
+  const benchmarks = button("benchmark-jump", "Benchmarks", lab.openBenchmarks);
+  benchmarks.className = "btn-link";
+  benchmarks.hidden = true;
+  benchmarks.setAttribute("aria-controls", "local-benchmarks");
   const updated = el("span", { class: "muted small" });
   const refresh = button("refresh", "Refresh status", () => watch.now());
   const status = el("span");
@@ -474,7 +478,7 @@ export function createLocalInference(panel) {
     help, recommendationBox, external, el("div", { class: "toolbar" }, choices, inventory), fileStatus, runtime, repository, budget, tuning, footer, changes.node);
   const planning = createPlan(applySuggestion);
   const content = el("div", { class: "local-layout", hidden: true }, server, setup, hardware, planning.node, lab.node, performance.node);
-  panel.append(el("div", { class: "panel-head" }, el("h2", { text: "Local models" }), jump, el("span", { class: "spacer" }), updated, refresh), devices.node, state.node, content);
+  panel.append(el("div", { class: "panel-head" }, el("h2", { text: "Local models" }), benchmarks, jump, el("span", { class: "spacer" }), updated, refresh), devices.node, state.node, content);
 
   const hardwareNow = () => previewHardware || data.hardware;
   const selectedRuntime = () => installed(hardwareNow()).find((item) => item.id === runtimeId);
@@ -794,6 +798,9 @@ export function createLocalInference(panel) {
     if (refreshLab || labBlocked !== blockLab) {
       labBlocked = blockLab;
       lab.update(stale ? null : data);
+      benchmarks.hidden = stale;
+      const state = !stale && data.benchmark?.state;
+      setText(benchmarks, state === "running" ? "Benchmarks · Running" : state === "cancelling" ? "Benchmarks · Cancelling" : "Benchmarks");
     }
     const managed = mode === "managed";
     const off = mode === "off";
@@ -1022,7 +1029,8 @@ export function createLocalInference(panel) {
     }
   }
 
-  const watch = poller(load, () => data?.state === "starting" || data?.state === "stopping" ? 1500 : 5000);
+  const watch = poller(load, () => data?.state === "starting" || data?.state === "stopping"
+    || ["running", "cancelling"].includes(data?.benchmark?.state) && !stale ? 1500 : 5000);
   function show() {
     devices.start();
     watch.start();

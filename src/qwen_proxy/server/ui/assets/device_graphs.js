@@ -67,6 +67,39 @@ function metric(rows, key, label, format, ceiling, description = label) {
     el("span", { class: latest == null ? "muted" : "device-value", text: latest == null ? "N/A" : value }));
 }
 
+function utilization(rows) {
+  return [metric(rows, "cpu", "CPU", pct, 100), metric(rows, "gpu", "GPU", pct, 100)];
+}
+
+// One sample per fresh dashboard snapshot, even if editing the setup redraws it.
+export function benchmarkGraphs() {
+  const node = el("div", { class: "bench-graphs num", role: "group", "aria-label": "Host utilization by refresh, newest on the right" });
+  const rows = [];
+  let source, received, scope, elapsed;
+  function update(snapshot) {
+    const bench = snapshot?.benchmark;
+    const key = bench && JSON.stringify([snapshot.host, snapshot.host_id, snapshot.device, snapshot.device_id, snapshot.model_id,
+      bench.objective, bench.run_id, bench.progress?.execution_id]);
+    const now = Date.now();
+    const time = bench?.progress?.elapsed_ms;
+    if (!bench || scope !== key || now < received || now - received > STALE_MS || known(time) && time < elapsed) {
+      rows.length = 0;
+      source = null;
+      scope = key;
+      fill(node);
+    }
+    const current = snapshot?.telemetry ?? snapshot;
+    if (!bench || source === current) return;
+    source = current;
+    received = now;
+    elapsed = time;
+    rows.push(reading(snapshot));
+    if (rows.length > WINDOW) rows.shift();
+    fill(node, utilization(rows));
+  }
+  return { node, update };
+}
+
 export function deviceGraphs() {
   const host = el("div", { role: "group", "aria-label": "Host readings by refresh, newest on the right" });
   const replies = el("div", { role: "group", "aria-label": "Performance by request, newest on the right" });
@@ -101,7 +134,7 @@ export function deviceGraphs() {
       const total = snapshot.hardware?.ram_gb;
       const scale = known(total) && total > 0 ? total : null;
       const caption = el("div", { class: "device-caption", text: `Host readings · ${fmtTime(received)}`, title: "Time received on this dashboard" });
-      fill(host, caption, metric(history, "cpu", "CPU", pct, 100), metric(history, "gpu", "GPU", pct, 100),
+      fill(host, caption, utilization(history),
         metric(history, "ram", "RAM used", gib, scale),
         snapshot.hardware?.unified && metric(history, "shared", "GPU shared", gib, scale, "System-wide GPU memory shared with RAM, not additional VRAM"));
     }

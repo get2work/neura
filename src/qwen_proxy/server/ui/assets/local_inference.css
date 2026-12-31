@@ -112,3 +112,80 @@
   #panel-local .setup-choice > span { flex-direction: column; }
   #panel-local .panel-head .muted { display: none; }
 }
+
+/* Benchmark history: keep the scale and readout aligned, including rows without a measurement. */
+#panel-local .lab-history { container-type: inline-size; border-top: 1px solid var(--border); padding-top: var(--s-3); }
+#panel-local .lab-history .history-controls { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: var(--s-2); }
+#panel-local .lab-history .history-controls label {
+  display: grid;
+  min-width: 0;
+  gap: var(--s-1);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+#panel-local .lab-history .lab-list { max-height: min(36rem, 65vh); scrollbar-gutter: stable; }
+#panel-local .lab-history .lab-trial { grid-template-columns: 32px minmax(0, 1fr); align-items: start; gap: var(--s-1); padding-block: var(--s-1); }
+#panel-local .lab-history .lab-trial:hover { background: var(--hover); }
+#panel-local .lab-history .lab-trial:has(input:checked) { background: var(--accent-soft); }
+#panel-local .lab-history .lab-trial .check { min-height: 44px; justify-content: center; }
+#panel-local .lab-history details { grid-column: 2; }
+#panel-local .lab-history summary {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) 8rem 8rem minmax(8rem, 18%);
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  padding: var(--s-1) var(--s-2) var(--s-1) var(--s-1);
+  min-height: 44px;
+  outline-offset: -2px;
+}
+#panel-local .lab-history summary::-webkit-details-marker { display: none; }
+#panel-local .lab-history summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid var(--text-muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+#panel-local .lab-history details[open] summary::before { transform: rotate(45deg); }
+#panel-local .lab-history :is(.history-title, .history-status, .history-date) {
+  display: grid;
+  justify-items: start;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: normal;
+}
+#panel-local .lab-history .history-title strong { color: var(--text); font-size: var(--text-sm); }
+#panel-local .lab-history .history-status .badge { margin: 0; white-space: normal; }
+#panel-local .lab-history .lab-score { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); }
+#panel-local .lab-history .lab-score strong { min-width: 0; font-size: var(--text-md); }
+#panel-local .lab-history .lab-score meter { width: 100%; min-width: 0; }
+#panel-local .lab-history .history-detail { display: grid; gap: var(--s-2); padding: var(--s-3); background: var(--surface-2); }
+#panel-local .lab-history .history-detail .panel-sub { margin: 0; }
+#panel-local .lab-history .history-facts { border-top: 1px solid var(--border); padding-top: var(--s-2); }
+#panel-local .lab-history .history-facts > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--s-1) var(--s-3);
+  margin-top: var(--s-1);
+}
+@container (max-width: 760px) {
+  #panel-local .lab-history summary { grid-template-columns: 10px minmax(0, 1fr) 7rem 8rem; gap: var(--s-1) var(--s-2); }
+  #panel-local .lab-history .history-date { grid-column: 2 / -1; grid-row: 2; }
+}
+@container (max-width: 590px) {
+  #panel-local .lab-history .history-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #panel-local .lab-history .history-controls label:nth-child(2) { grid-column: 1 / -1; grid-row: 1; }
+  #panel-local .lab-history summary { grid-template-columns: 10px minmax(0, 1fr); }
+  #panel-local .lab-history .history-status { display: flex; flex-wrap: wrap; gap: var(--s-1); align-items: center; grid-column: 2; }
+  #panel-local .lab-history .lab-score { grid-column: 2; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  #panel-local .lab-history .lab-score meter { grid-area: 1 / 1; }
+  #panel-local .lab-history .lab-score strong { grid-area: 1 / 2; }
+}
+@container (max-width: 390px) {
+  #panel-local .lab-history .history-controls { grid-template-columns: minmax(0, 1fr); }
+  #panel-local .lab-history .history-controls label:nth-child(2) { grid-row: auto; }
+  #panel-local .lab-history .lab-score { grid-template-columns: minmax(0, 1fr); }
+  #panel-local .lab-history .lab-score strong { grid-area: 1 / 1; text-align: start; }
+  #panel-local .lab-history .lab-score meter { grid-area: 2 / 1; }
+}

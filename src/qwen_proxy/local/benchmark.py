@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import secrets
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict
 from time import perf_counter
@@ -14,6 +15,7 @@ from ..providers.errors import ProviderError
 from ..settings import config_dir
 from . import compatibility, context, fit_search, managed, model_queue, optimizer, planning, results
 from . import runtime_options, trial_resume, weights, workload
+from .benchmark_progress import Progress
 from .config import Config
 
 if TYPE_CHECKING:
@@ -191,6 +193,7 @@ class Benchmark:
         self._objective = self._rows[0]["objective"] if self._rows else "generation"
         self._extended = self._rows[0]["extended"] if self._rows else False
         self._progress = {"index": 0, "total": 0, "context": None, "message": ""}
+        self._timing = Progress("", perf_counter)
         self._current = {}
         self._device = ""
         self._monitor = _Monitor(None)
@@ -241,6 +244,8 @@ class Benchmark:
             best = max(ranked, key=results.score, default=None)
         verified = max((r["metrics"]["verified_context"] for r in fresh if r["metrics"].get("verified_context")), default=None)
         progress = deepcopy(self._progress)
+        if self._timing.execution_id:
+            progress.update(self._timing.snapshot(progress["total"]))
         if self._state == "running" and self._monitor.context_active:
             progress.update(self._monitor.context_load())
         return {"state": self._state, "busy": self.busy, "message": self._message, "objective": self._objective,
@@ -305,6 +310,7 @@ class Benchmark:
         elif (target_context is not None or find_fit is not False or model_ids is not None
               or quick_context is not None or resume is not False or tune_kv is not False):
             raise ProviderError("local_benchmark", "Only optimization accepts a target, fit search or model queue.", 400)
+        self._timing = Progress(run.id if run else secrets.token_hex(16), perf_counter)
         self._optimization = run
         self._objective, self._extended = objective, extended
         self._state, self._message = "running", "Checking the host."
@@ -316,6 +322,9 @@ class Benchmark:
         if self.busy:
             if self._state == "running":
                 self._state, self._message = "cancelling", "Cancelling the local benchmark."
+                if self._timing.stage != "restoring":
+                    self._timing.enter("cancelling")
+                self._timing.pacing = False
                 if self._operation:
                     self._operation.cancel()
             await asyncio.shield(self._task)
@@ -327,27 +336,67 @@ class Benchmark:
     def _report(self, message: str) -> None:
         self._progress["message"] = message
 
-    async def _workload(self, worker, trial: Config, monitor: _Monitor, length: int | None, parallel: int) -> dict:
-        def progress(message: str) -> None:
-            monitor.context_active = length is not None and message == workload.STREAMING
-            self._report(message)
+    @contextmanager
+    def _reporting(self, update=None):
+        # A delayed callback must not move the next workload's clock or revive its telemetry.
+        active = True
+
+        def report(message: str) -> None:
+            if active and self._state == "running":
+                self._report(message)
+                if update:
+                    update(message)
 
         try:
-            return await workload.measure(worker, trial, trial.engine, context=length, parallel=parallel, progress=progress)
+            yield report
+        finally:
+            active = False
+
+    async def _checks(self, suite, worker, trial: Config) -> dict:
+        index = 0
+
+        def checking(message: str) -> None:
+            nonlocal index
+            # Both synthetic suites report once, immediately before each check.
+            index += 1
+            self._timing.enter("checks", index, len(suite.CHECKS))
+
+        self._timing.enter("checks")
+        with self._reporting(checking) as progress:
+            return await suite.evaluate(worker, trial, progress=progress)
+
+    async def _workload(self, worker, trial: Config, monitor: _Monitor, length: int | None, parallel: int,
+                        index: int = 1, total: int = 1) -> dict:
+        def streaming(message: str) -> None:
+            monitor.context_active = length is not None and message == workload.STREAMING
+            if monitor.context_active:
+                self._timing.enter("context")
+
+        if length is not None:
+            self._timing.enter("calibrating")
+        else:
+            self._timing.enter("speed", index, total)
+        try:
+            with self._reporting(streaming) as progress:
+                return await workload.measure(worker, trial, trial.engine, context=length, parallel=parallel,
+                                              progress=progress)
         finally:
             monitor.context_active = False
+            if self._state == "running":
+                self._timing.enter("preparing")
 
     async def _measure(self, worker, trial: Config, monitor: _Monitor, launch: bool) -> dict:
         startup = None
         if launch:
+            self._timing.enter("loading")
             started = perf_counter()
-            progress = self._report
-            if self._optimization:
-                # The cache loader can include local file names in its progress messages.
-                self._report("Starting and verifying the cached model.")
-                progress = lambda _: None
-            await worker.start(trial, trial.engine, accelerator=trial.accelerator, progress=progress,
-                               update=False, offline=True)
+            with self._reporting() as progress:
+                if self._optimization:
+                    # The cache loader can include local file names in its progress messages.
+                    self._report("Starting and verifying the cached model.")
+                    progress = lambda _: None
+                await worker.start(trial, trial.engine, accelerator=trial.accelerator, progress=progress,
+                                   update=False, offline=True)
             startup = (perf_counter() - started) * 1000
         if self._optimization:
             return await self._optimization.measure(worker, trial, monitor, startup)
@@ -359,7 +408,7 @@ class Benchmark:
 
             if worker is not self.service._worker or not trial.tools or self._extended:
                 raise _error("Check tools on the current verified managed server only.")
-            checks = await tool_checks.evaluate(worker, trial, progress=self._report)
+            checks = await self._checks(tool_checks, worker, trial)
             if (not worker.verified or not worker.running or worker.accelerator != trial.accelerator
                     or worker.version != self._current["version"] or worker.revision != self._current["revision"]):
                 raise _error("The managed model changed while checking tools.")
@@ -369,8 +418,9 @@ class Benchmark:
         # Host power counters cover the GPU, not the CPU or the entire system.
         monitor.measuring = trial.accelerator != "cpu"
         samples = []
-        for _ in range(3 if self._objective == "sustained" else 1):
-            sample = await self._workload(worker, trial, monitor, length, parallel)
+        repetitions = 3 if self._objective == "sustained" else 1
+        for index in range(1, repetitions + 1):
+            sample = await self._workload(worker, trial, monitor, length, parallel, index, repetitions)
             if (not worker.verified or not worker.running or not _number(sample.get("total_ms"))
                     or any(not _number(v) for k, v in sample.items() if k != "retained" and v is not None)):
                 raise _error("The local trial did not complete successfully.")
@@ -424,6 +474,7 @@ class Benchmark:
         return await self._save(row)
 
     async def _save(self, row: dict) -> dict:
+        self._timing.enter("saving")
         try:
             self._rows = await asyncio.to_thread(results.save, self._rows, row)
         except OSError:
@@ -457,13 +508,16 @@ class Benchmark:
             root = config_dir().absolute() / "local-inference" / config.engine
             if not await asyncio.to_thread(weights.cached, config, config.engine, root):
                 raise _error("Cannot restart offline. Check the cached weights before benchmarking.")
-        measured = False
+        measured = pace_variants = False
         for index, trial in enumerate(trials, 1):
             self._check()
-            self._progress = {"index": index, "total": len(trials), "context": trial.context, "message": ""}
+            self._progress = dict(index=index, total=len(trials), context=trial.context,
+                                  settings=results._runtime(trial), message="")
+            # The first worker is already loaded; later variants include a restart. Ladder windows all differ.
+            self._timing.begin(index, discovering=vary and index == 1, pace=pace_variants)
             if trial != config or index > 1:
                 if service._worker:
-                    await service._stop()
+                    await self._unload()
                 self._check()
                 if self._objective == "context":
                     machine = await self._machine()
@@ -471,15 +525,19 @@ class Benchmark:
                     if not option.get("eligible") or not option.get("installed") or option.get("code"):
                         raise _error("Stopped before the next context. Check available memory and engine compatibility.")
             row = await self._trial(trial, original, details)
+            self._timing.done(measured=pace_variants and row["validated"])
             if not row["validated"]:
                 raise _error("The context retention check failed. No longer contexts were attempted.")
             measured |= results.score(row) is not None
             if index == 1 and vary:
                 self._check()
-                await service._stop()
+                await self._unload()
                 # Free the original allocation before estimating headroom for alternatives.
                 machine = await self._machine()
                 trials.extend(await asyncio.to_thread(_variants, config, machine, self._objective))
+                self._progress["total"] = len(trials)
+                pace_variants = all(t.context == config.context for t in trials)
+                self._timing.discovering = False
         if self._objective == "mcp":
             return "Synthetic tool checks complete. No real tools ran. Saved settings are unchanged."
         if not measured:
@@ -501,13 +559,21 @@ class Benchmark:
             service._message = message or "Could not stop the managed server. Try Stop again."
             raise ProviderError("local_stop", service._message, 503)
 
+    async def _unload(self) -> None:
+        self._timing.enter("unloading")
+        await self.service._stop()
+        if self._state == "running":
+            self._timing.enter("preparing")
+
     async def _restore(self, engine: str) -> None:
         service = self.service
+        self._timing.pacing = False
         self._report("Checking host safety before restoring the original local server.")
         if service._worker:
-            await service._stop()
+            await self._unload()
         if service._closed:
             return
+        self._timing.enter("restoring")
         try:
             await self._monitor.recheck()
         except ProviderError as exc:
@@ -574,6 +640,7 @@ class Benchmark:
         except Exception:
             state, message = "error", "The local benchmark failed. Check the managed server."
         self._state, self._message = state, message
+        self._timing.finish(state)
         self._report("")
 
 
@@ -639,8 +706,8 @@ class _Optimization:
             if endpoint != (worker.url, worker.model, worker.api_key):
                 raise _error("The model endpoint changed during optimization.")
 
-        async def sample(length: int | None):
-            data = await self.bench._workload(worker, trial, monitor, length, 1)
+        async def sample(length: int | None, index: int = 1):
+            data = await self.bench._workload(worker, trial, monitor, length, 1, index, 3)
             verify()
             if (not _number(data.get("total_ms")) or any(not _number(value) for key, value in data.items()
                                                          if key != "retained" and value is not None)):
@@ -681,7 +748,7 @@ class _Optimization:
         if self.bench._progress["phase"] == "search" or not retained:
             return evidence
         try:
-            answers = await quality.evaluate(worker, trial, progress=self.bench._report)
+            answers = await self.bench._checks(quality, worker, trial)
         except ProviderError as exc:
             # An ungradable answer affects this trial only. Never retry a transport or safety failure here.
             if exc.code != "local_benchmark" or exc.http_status != 502:
@@ -689,7 +756,7 @@ class _Optimization:
             verify()
             return dict(evidence, generation_tps=None, quality_passed=None)
         verify()
-        samples = [await sample(None) for _ in range(3)]
+        samples = [await sample(None, index) for index in range(1, 4)]
         monitor.measuring = False
         if not all(s.get("generation_tps") and s.get("throughput_tps") and _number(s.get("ttft_ms")) for s in samples):
             return dict(evidence, **answers, generation_tps=None, repetitions=3)
@@ -728,7 +795,7 @@ class _Optimization:
     async def _release(self) -> None:
         service = self.bench.service
         if service._worker:
-            await service._stop()
+            await self.bench._unload()
             # Don't share a dashboard probe that started with the previous model still allocated.
             service._probe = service._scan = None
         self.bench._check()
@@ -741,6 +808,7 @@ class _Optimization:
         return machine
 
     def _progress(self, trial: Config, phase: str, index: int, total: int) -> None:
+        self.bench._timing.begin(index, limit=phase == "search", pace=phase != "search" and not self.previous)
         self.bench._progress = dict(model_index=self.index, model_total=1 + len(self.queue), model=self.identity["repo"],
                                     phase=phase, index=index, total=total, context=trial.context,
                                     settings=results._runtime(trial), message="Checking the offline installation and memory.")
@@ -774,6 +842,7 @@ class _Optimization:
         try:
             target = optimizer.target(model, self.target, find_fit=self.find_fit)
         except ProviderError:
+            self._progress(model, "search" if self.find_fit else "optimize", 0, 0)
             return "Not tested: the requested context isn't supported by this model."
         self._progress(target, "search" if self.find_fit else "optimize", 0, 0)
         machine = await self._fresh(model)
@@ -795,11 +864,14 @@ class _Optimization:
                 self._progress(trial, "search", count, fit_search.MAX_PROBES)
                 limit = await self._limit(model, trial)
                 if limit is None or limit < max(512, model.max_tokens):
+                    self.bench._timing.done()
                     raise ProviderError("local_trial_skipped", "No usable memory estimate for this model.", 409)
                 if trial.context > limit:
                     # A falling budget rules out this size, but says nothing about retrieval.
+                    self.bench._timing.done()
                     return False
                 metrics, reason = await self._launch(trial)
+                self.bench._timing.done()
                 if not metrics:
                     raise ProviderError("local_trial_skipped", reason, 409)
                 if metrics["retained"]:
@@ -838,6 +910,14 @@ class _Optimization:
             return "Only one setting validated. No speed comparison. Clear relevant tuning back to Auto to try more."
         return ""
 
+    def _may_reuse(self, remaining: list[Config]) -> bool:
+        # Don't forecast a full trial for a possible cache hit. Only match() can authorize reuse later.
+        if not self.previous:
+            return False
+        settings = [results._runtime(candidate) for candidate in remaining]
+        return any(row["validated"] and row["model_index"] == self.index and row["settings"] in settings
+                   for row in self.previous)
+
     async def _group(self, model: Config, summary: dict, target: Config, machine: dict, strix: bool,
                      total: int | None, *, screening: bool = False, finalists: list[Config] | None = None) -> tuple:
         def choices() -> list[Config]:
@@ -851,11 +931,15 @@ class _Optimization:
         # A Quick final is always baseline plus at most one eligible challenger, even after a placement report.
         trials = choices() if finalists is None else [target]
         prioritize = strix and target.context >= 32768
+        phase = "screen" if screening else "optimize"
+        self._progress(target, phase, 0, 0)
         details = await asyncio.to_thread(_weights, target, machine)
         ranked = []
         for index, trial in enumerate(trials, 1):
             count = 2 if finalists else len(trials)
-            self._progress(trial, "screen" if screening else "optimize", index, count)
+            self._progress(trial, phase, index, count)
+            timing = self.bench._timing
+            timing.limit = bool(finalists) and index == 1
             limit = await self._limit(model, trial, screening=screening)
             if limit is None or trial.context > limit:
                 metrics, reason = {}, "Not tested: the memory estimate is missing or exceeds the available budget."
@@ -866,6 +950,7 @@ class _Optimization:
                     self.bench._check()
                     reason = ""
                 else:
+                    timing.pacing = not self._may_reuse(trials[index:])
                     metrics, reason = await self._launch(trial)
             if metrics.get("retained"):
                 if not screening:
@@ -894,7 +979,10 @@ class _Optimization:
                                  {**metrics, **details}, not reason, optimization=metadata)
             if not reason and results.score(row, screening=screening) is None:
                 raise _error("Incomplete answer checks. No recommendation.")
+            if reason:
+                timing.pacing = False
             await self.bench._save(row)
+            timing.done(measured=not reason and "reused_at" not in metrics)
             self.ids.append(row["id"])
             if "reused_at" in metrics:
                 self.reused += 1
@@ -913,7 +1001,8 @@ class _Optimization:
                         if candidate in menu and target.context <= (await self._limit(model, candidate) or 0):
                             trials.append(candidate)
                             break
-                    self.bench._progress["total"] = len(trials)
+                    timing.limit = False
+                self.bench._progress["total"] = len(trials)
         # One missing timing switches the entire comparison back to short speed. First wins ties.
         use_input = all(r["metrics"]["context_priority"] for _, r in ranked)
         ranked.sort(key=lambda pair: (pair[1]["metrics"]["quality_passed"],
