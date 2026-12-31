@@ -465,6 +465,8 @@ Run **one Neura instance on each inference host**. Hardware detection, downloads
 
 Use the displayed `local/…` ID (for example `local/desk`) in Chat, your OpenAI client or MCP. Keep the prefix: a bare model name is not a local request. Each proxy manages one local target at a time. See [context limits, profiles and benchmarks](LOCAL.md) before increasing the limits: a native 1M window is not a measured retrieval result. See [connection and request examples](PROVIDERS.md#local-inference) and the [dashboard controls](DASHBOARD.md#local-models). **Providers** controls Qwen concurrency. **Settings → Models & answers → Local assistance** is a separate [repair and review helper](#local-assistance), not a chat route.
 
+On the host, **Load settings** fills a draft from [Saved model configurations](LOCAL.md#switch-managed-models) or a [validated benchmark trial](LOCAL.md#load-settings-from-a-trial), even a stale one. Review the plan and save before starting. Loading alone never switches the running model.
+
 ### Pair a Mac and a Z13
 
 To use a model on the Z13 from your Mac, open **Local models → Devices** in Neura on both computers. Use a trusted private IPv4 network. No terminal, reverse proxy or configuration file is needed.
@@ -473,7 +475,7 @@ To use a model on the Z13 from your Mac, open **Local models → Devices** in Ne
 2. **Mac:** Choose **Add device**, paste the code and choose **Connect device**. Share the code privately: anyone who redeems it first within five minutes keeps access until revoked.
 3. Check the Z13's graphs under **Devices**. Once its **Managed** model is verified and running, open **Chat → Local** on the Mac and choose the model under the Z13's **Remote** group. Each turn sends the conversation to the Z13.
 
-Pair once per direction for model access. To [share MCP tools](LOCAL.md#share-mcp-tools) from the Mac to a model on the Z13, keep this pairing. Neura reuses the link when both apps are running at the saved address. See [permissions, automatic startup, reconnecting and revocation](LOCAL.md#private-devices).
+Pair once per direction for model access. This same pairing lets you [copy an MCP server](LOCAL.md#copy-an-mcp-server) to the Z13 or [run tools on the Mac](LOCAL.md#share-mcp-tools). See [permissions, automatic startup, reconnecting and revocation](LOCAL.md#private-devices).
 
 ## Qwen Code route
 
@@ -1273,9 +1275,13 @@ Your agent gets three tools:
 
 Set `QWEN_PROXY_MCP_MODEL` on the proxy to change the default model and `QWEN_PROXY_MCP_TIMEOUT` to change how long it waits for each reply. When Qwen needs a captcha, the tool result tells the calling agent that a person must solve it in the Chrome window.
 
+### Copy an MCP server to another computer
+
+On the Mac, choose **MCP → Downstream servers → Share**, select the paired Z13, review and **Send copy**. On the Z13, open **MCP → Review & add** within 15 minutes. Check paths or URL, supply missing keys and choose **Add server**. This saves a [local configuration](LOCAL.md#copy-an-mcp-server), not software or approvals. Use the ordinary local server name, not a paired key.
+
 ### Use paired tools with a local model
 
-Keep both dashboards enabled. [Share the server's tools](LOCAL.md#share-mcp-tools) on the Mac. On the Z13, open **MCP → Use shared tools**, choose **Refresh tools**, check the Mac and server, enter a task and confirm **Run with tools**. No key needed.
+To leave the server on the Mac instead, keep both dashboards enabled. Choose [**Share tools**](LOCAL.md#share-mcp-tools) on the Mac. On the Z13, open **MCP → Use shared tools**, choose **Refresh tools**, check the Mac and server, enter a task and confirm **Run with tools**. No key needed.
 
 **For an MCP client instead**, expand **Server keys for qwen_agent** on the Z13 and copy the key. Call `qwen_agent` on the Z13's loopback `/mcp` endpoint with the full key and your exact local model ID:
 

@@ -6,7 +6,7 @@ import { field, openDialog } from "./dialog.js";
 import { badge, el, fill, fmtBytes, fmtInt, plural, setBadge, setText } from "./dom.js";
 import { stopOnly } from "./local_devices.js";
 import { addGuide } from "./local_options.js";
-import { createComparison, measure, rankingSummary, trialNotes, TRIAL_METRICS, trialMetric } from "./model_comparison.js";
+import { createComparison, measure, ranked, rankingSummary, trialNotes, TRIAL_METRICS, trialMetric } from "./model_comparison.js";
 import { createTrialOptions, optionSummary, sameTrials, supportsOptions, trialPlan } from "./trial_options.js";
 import { button, outcome } from "./setup_parts.js";
 
@@ -46,7 +46,7 @@ const note = (text) => el("p", { class: "panel-sub", text });
 const toolbar = (...items) => el("div", { class: "toolbar" }, items);
 const context = (value) => known(value) ? `${fmtInt(value)} tokens` : "";
 const runtime = ({ engine, accelerator, version }) => [ENGINES[engine] || engine, version,
-  accelerator === "auto" ? "Automatic accelerator" : accelerator?.toUpperCase()].filter(Boolean).join(" · ");
+  accelerator === "auto" ? "Automatic accelerator" : typeof accelerator === "string" && accelerator.toUpperCase()].filter(Boolean).join(" · ");
 const describe = (row) => [runtime(row), row.quant, context(row.context)].filter(Boolean).join(" · ");
 const OPTIMIZE = "Optimize for context";
 const goal = (name) => name === "optimize" ? OPTIMIZE : GOALS[name] || name;
@@ -61,6 +61,7 @@ function picker(label, options, onchange) {
 const SOURCES = { __proto__: null, managed: "Managed by Neura", huggingface: "Hugging Face cache", folder: "Local folder" };
 
 const validId = (value) => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+const validStamp = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const shortRevision = (value) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value) ? value.slice(0, 10) + "…" : value;
 
 function selectionLabel(item) {
@@ -439,7 +440,7 @@ function createOptimizer(start, changed, withTarget, remote) {
         : !fit.checked && native > 0 && size > native ? `The model maximum is ${context(native)}. Choose a smaller target or check Find a fit.` : "";
     target.set(settings.mode === "managed" ? error : "");
     const hold = settings.memory_override ? "Turn off memory override and save before optimizing."
-      : typeof config_stamp !== "string" || !/^[a-f0-9]{64}$/.test(config_stamp) ? "Refresh the saved setup before optimizing." : "";
+      : !validStamp(config_stamp) ? "Refresh the saved setup before optimizing." : "";
     setText(hint, `${ranking(data, size)} Find a fit tests smaller windows if needed. Review before applying.`);
     const invalid = options.sync(data, blocked, size);
     const device = [!remote && "This proxy", optimizerDevice(data, options.read().tune_kv)].filter(Boolean).join(" · ");
@@ -509,7 +510,32 @@ function question(action, data, objective, best, target) {
   if (action === "benchmark") return ["Run a local benchmark?", `${goal(objective)} · ${model}. Synthetic prompts will use the managed server offline. Trials interrupt local chat and may restart the server. Results are not applied automatically.${warning}`, "Run benchmark"];
 }
 
-export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, remote, withTarget = (text) => text, onUse }) {
+const draftHint = "“Load settings” copies the trial’s requested settings into a draft. Nothing is saved or started.";
+
+function testedTrial(row) {
+  const { settings, metrics, context, objective, engine, repo } = row;
+  if (!validStamp(row.id) || row.validated !== true || row.reason || !metrics || typeof metrics !== "object" || Array.isArray(metrics)
+    || metrics.screening !== undefined && metrics.screening !== false || metrics.miss_tokens != null) return false;
+  if (typeof objective !== "string" || objective === "mcp"
+    || settings?.mode !== "managed" || !["llama", "mlx", "vllm"].includes(engine) || engine !== settings.engine
+    || typeof repo !== "string" || !repo.trim() || settings.model && settings.model !== repo
+    || !["cpu", "cuda", "metal", "rocm", "vulkan"].includes(row.accelerator) || settings.accelerator !== row.accelerator
+    || !Number.isInteger(context) || context < 512 || context > 16777216 || settings.max_tokens > context
+    || settings.context !== context || !settings.tuning || typeof settings.tuning !== "object" || Array.isArray(settings.tuning)) return false;
+  if (objective === "optimize") {
+    return ranked(row) && !Array.isArray(metrics.quality_checks) && metrics.generation_tps < 1e15
+      && (row.workload === undefined || row.workload === 2) && (row.extended === undefined || row.extended === true)
+      && (metrics.context_prompt_tokens === undefined || metrics.context_prompt_tokens === metrics.verified_context)
+      && (metrics.repetitions === undefined || metrics.repetitions === 3) && (metrics.parallel === undefined || metrics.parallel === 1);
+  }
+  if (!Object.hasOwn(GOALS, objective) || row.workload !== undefined && row.workload !== 1
+    || ["quick_context", "tune_kv", "reused_at"].some((key) => Object.hasOwn(metrics, key))
+    || !known(metrics.total_ms) || metrics.total_ms <= 0 || metrics.total_ms >= 1e15) return false;
+  return objective === "context" ? metrics.retained === true && Number.isInteger(metrics.verified_context)
+    && metrics.verified_context > 0 && metrics.verified_context <= context : metrics.retained == null && metrics.verified_context == null;
+}
+
+export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, remote, withTarget = (text) => text, onUse, onLoadTrial }) {
   let data, best, previous, scope, revision = 0, busy = false, refreshing = false;
   const detect = button("Detect hardware", () => submit("detect"));
   const monitor = createMonitor(detect);
@@ -535,8 +561,10 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
   const cancel = button("Cancel benchmark", () => submit("benchmark/cancel"), "btn btn-danger");
   const apply = button("Apply recommendation", () => submit("benchmark/apply"));
   const live = createBenchmarkLive({ cancel, remote, withTarget, goal, runtime, settingsText, tuningText });
-  const comparison = createComparison();
-  const history = createHistory({ METRICS, reading, metricFacts, goal, describe, settingsText, tuningText, scoreText,
+  const drafts = { rows: new Map(), key: null, hint: draftHint, control: draftControl };
+  let draftScope, loading, failed, draftHold;
+  const comparison = createComparison(drafts);
+  const history = createHistory({ METRICS, reading, metricFacts, goal, describe, settingsText, tuningText, scoreText, drafts,
     compare: (ids) => comparison.compare(ids) });
   const offer = createOffer(apply, (ids) => comparison.compare(ids));
   const optimizer = createOptimizer(() => submit("benchmark", "optimize"), editTarget, withTarget, remote);
@@ -563,6 +591,67 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
   const node = el("section", { class: "card local-lab local-stack", "aria-label": "Models, host activity and benchmarks", hidden: true },
     inventory.node, removal.node, monitor.node, controls, told.node, trials);
   recovery.classList.add("bench-recovery");
+
+  function updateDrafts(rows, host) {
+    const supported = !remote && typeof onLoadTrial === "function" && Array.isArray(data?.model_configs) && validStamp(data.config_stamp);
+    const key = supported && JSON.stringify([host, data.config_stamp]);
+    if (key !== draftScope) loading = failed = null;
+    draftScope = key;
+    drafts.rows.clear();
+    if (supported) {
+      const seen = new Set();
+      for (const row of rows) {
+        if (seen.has(row.id)) drafts.rows.delete(row.id);
+        else if (testedTrial(row)) drafts.rows.set(row.id, row);
+        seen.add(row.id);
+      }
+    }
+    if (!drafts.rows.has(failed)) failed = null;
+    if (!drafts.rows.has(loading)) loading = null;
+    drafts.key = supported && JSON.stringify([key, ...drafts.rows.keys()]);
+  }
+
+  function syncDraft(group) {
+    const control = group.querySelector("button");
+    control.disabled = Boolean(draftHold);
+    control.title = draftHold || draftHint;
+    const status = group.querySelector("span");
+    const id = group.dataset.trial;
+    status.classList.toggle("inline-error", failed === id);
+    setText(status, loading === id ? "Loading draft…" : failed === id ? "Could not load settings. Refresh status and try again." : "");
+  }
+
+  function draftControl(row, label) {
+    if (!drafts.rows.has(row.id)) return null;
+    const id = row.id;
+    const control = button("Load settings", () => loadTrial(control, id), "btn btn-small");
+    control.setAttribute("aria-label", `Load settings: ${label} · ${row.repo} · ${row.id.slice(0, 8)}`);
+    const group = el("div", { class: "trial-load", "data-trial": row.id }, control, el("span", { role: "status" }));
+    syncDraft(group);
+    return group;
+  }
+
+  async function loadTrial(control, id) {
+    if (!data || busy || control.disabled || !control.isConnected || !trials.contains(control)) return;
+    sync();
+    // Unchanged polls keep the button but replace the snapshot. Always hand off the current row.
+    const row = drafts.rows.get(id);
+    if (draftHold || !row || !trials.contains(control) || row.id !== id || !testedTrial(row)) return;
+    busy = true;
+    loading = id;
+    failed = null;
+    sync();
+    try {
+      await onLoadTrial(row);
+    } catch {
+      if (loading === id) failed = id;
+    } finally {
+      busy = false;
+      loading = null;
+      sync();
+      if (failed === id && control.isConnected && document.activeElement === document.body) control.focus({ preventScroll: true });
+    }
+  }
 
   function removalHold(item) {
     if (remote || data.can_remove !== true) return "Remove models from the dashboard on the host computer.";
@@ -594,6 +683,11 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     const occupied = busy || refreshing || testing || waiting || ["starting", "stopping", "downloading"].includes(data.state);
     const restricted = stopOnly(remote, data.settings);
     const blocked = occupied || changed || restricted;
+    draftHold = changed ? "Save or discard changes before loading a draft."
+      : blocked || !["idle", "complete", "error", "cancelled", "interrupted"].includes(bench?.state)
+        || !["off", "external", "ready", "stopped", "error"].includes(data.state)
+        ? "Wait for the host to be idle before loading a draft." : "";
+    for (const group of trials.querySelectorAll(".trial-load")) syncDraft(group);
     inventory.sync(occupied, changed, modeOnly(), removalHold);
     detect.disabled = busy || refreshing || changed || testing;
     controls.hidden = !managed && !data.can_restore;
@@ -607,7 +701,7 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     const mcp = objective.value === "mcp";
     const mcpHold = !supportsOptions(bench, remote) ? "Update Neura on the host to check MCP readiness."
       : data.settings.tools !== true ? "Enable Allow tool calls in Advanced safety and save before checking MCP readiness."
-        : typeof data.config_stamp !== "string" || !/^[a-f0-9]{64}$/.test(data.config_stamp) ? "Refresh the saved setup before checking MCP readiness." : "";
+        : !validStamp(data.config_stamp) ? "Refresh the saved setup before checking MCP readiness." : "";
     setText(mcpHelp, mcp ? mcpHold || "Five synthetic checks. No real tools execute and there’s no recommendation to apply." : "");
     mcpHelp.hidden = !mcp;
     run.disabled = objective.disabled || mcp && Boolean(mcpHold);
@@ -753,12 +847,17 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     if (node.hidden) {
       live.update(null);
       data = scope = previous = historyHost = null;
+      if (draftScope) {
+        updateDrafts([]);
+        comparison.update([]);
+        history.update([], null, true);
+      }
       revision++;
       return;
     }
     data = snapshot;
     const bench = data.benchmark || {};
-    const results = Array.isArray(bench.results) ? bench.results : [];
+    const results = Array.isArray(bench.results) ? bench.results.filter(Boolean) : [];
     const rows = remote ? results.map((row) => row.reason ? { ...row, reason: "Check the host device for details." } : row) : results;
     best = rows.find((row) => row.id && row.id === bench.best_id && !row.stale && row.validated !== false
       && bench.objective !== "mcp" && row.objective !== "mcp" && !row.metrics?.screening);
@@ -818,6 +917,7 @@ export function createLocalLab({ refresh, dirty, modeOnly = () => false, post, r
     setText(recovery, advice.filter(Boolean).join(" "));
     recovery.hidden = !recovery.textContent;
     live.update(data);
+    updateDrafts(rows, host);
     comparison.update(rows, bench.run_ids, bench.run_id);
     history.update(rows, best, hostChanged, bench);
     sync();

@@ -8,7 +8,7 @@ Open **Local models** at `http://127.0.0.1:8090/ui#local` on the computer runnin
 
 1. To reuse the helper's runtime, choose **Turn off** (or **Stop** during startup) in Local assistance first. This keeps the files. Don't run two copies just to check whether a model is installed.
 2. In **Local models**, save or discard pending edits. Choose **Detect hardware** under **Host activity**. Check **Proxy host → Detection details** for software, then **Model inventory** for weights. Detection reads local files; it doesn't start the detected programs or test generation.
-3. Choose **Use model** on the desired revision and format. This loads a draft, resets accelerator, GPU layers and tuning to Auto, and turns off automation and memory override in the draft. Check **Runtime source** separately: select a trusted MLX-VLM installation for MLX weights or `llama-server` for GGUF. The selector appears when there are usable alternatives or a saved selection. **Neura-managed** can install a private runtime instead.
+3. Choose **Use model** on the desired revision and format. This loads a [draft for that model](#switch-managed-models). Check **Runtime source** separately: select a trusted MLX-VLM installation for MLX weights or `llama-server` for GGUF. The selector appears when there are usable alternatives or a saved selection. **Neura-managed** can install a private runtime instead.
 4. For a first try on a 64 GB M5 Pro, start with a small model, Auto accelerator, 8,192 context tokens, 1,024 reply tokens and one request at a time. **Preview plan**, review the memory estimate, software and downloads, then **Save changes** and start the server. Saving alone doesn't launch it. Wait for verified inference, then try **Chat → Local** or a [short request](PROVIDERS.md#local-requests).
 
 Runtime and weights are independent. Neura doesn't install or update a selected existing runtime. A **Hugging Face cache** or **Local folder** selection uses those files in place, rechecks them and available checksums offline, and fails rather than downloading replacements. A **Neura cache** selection can fetch missing files again. If files or software change, detect and select again. **Use repository instead** releases the file selection; check the repository before starting, especially if the old label came from a folder name.
@@ -77,6 +77,12 @@ Preview the intended engine and accelerator, then expand **Runtime options**. Le
 - **llama.cpp:** key and value cache (`f16`, `q8_0`, `q4_0`), flash attention, GPU KV offload, generation and prompt threads, decimal CPU affinity mask, logical and physical batch, memory mapping and locking, prompt cache and continuous batching. Physical batch cannot exceed logical. Quantized values need flash attention. Lower precision can reduce accuracy. Linux has NUMA options; CUDA graphs can be disabled on CUDA. On supported GPUs choose automatic placement with a free-memory target (MiB, not a hard cap) **or** CPU placement for expert layers on suitable models. Reasoning budget needs a compatible template; `ngram-simple` speculative decoding uses prompt repetitions, not a downloaded draft model.
 - **MLX:** prefix caching or 4/8-bit KV cache, not both. Qwen4 does not support quantized KV cache on MLX; leave `kv_bits` unset. Managed prefix caching does not enable disk persistence.
 - **vLLM:** prefix caching, GPU memory percentage and `auto` or `fp8` KV cache. FP8 requires compatible hardware.
+
+### Switch managed models
+
+On the host, wait for an idle server and save or discard pending edits. In **Local models → Managed**, choosing a built-in preset or **Use model** loads its saved settings if there's one match. Otherwise the draft starts with defaults, not the previous model's tuning. To pick a specific setup, choose it under **Saved model configurations** and select **Load settings**. Check the engine, revision, quantization and files. Changed installations may need [detection](#what-detection-covers) again.
+
+Loading changes only **Quick setup**, with autostart, automatic updates and memory override off. **Preview plan**, then **Save changes** to switch. Changing the saved setup stops the managed worker; choose **Start server** separately. Neura remembers each model's settings across restarts but manages one chat worker at a time. Reloading the page drops unsaved edits and shows the last saved setup.
 
 ## Large downloads and long requests
 
@@ -153,11 +159,19 @@ Check the [CPU and GPU averages and sample counts](DASHBOARD.md#local-inference-
 2. Tick two to four optimizer rows and choose **Compare selected**. Changing the filter keeps hidden selections; **Clear selection** removes them too. For a shortcut, use **Compare with baseline** on a recommendation or **Compare top vs baseline** in **Model comparison** when offered. **Use batch results** returns to the automatic comparison by model.
 3. Read the columns in selection order. For comparable trials, **Reference** marks the baseline if exactly one is selected, otherwise the first column. A minus sign means less, which is better for latency and memory use. Check **Configuration differences** against actual GPU layers and KV precision. Compare retained prompt, checks passed, speed, first-token time and memory peaks. **Best** marks one metric, not the recommendation.
 
-**Not directly comparable** explains why Neura omits relative changes, for example when tested windows differ. Earlier results are for reference. Preliminary screens, extra models and stale trials can't be applied.
+**Not directly comparable** explains why Neura omits relative changes, for example when tested windows differ. Preliminary screens, extra models and stale trials can't be applied as recommendations.
 
 Neura checks host resources before restoring the original worker. If conditions remain critical, the worker stays stopped. [Restart when safe](#cancel-and-recover). Saved settings stay unchanged.
 
 **Apply recommendation** is separate consent, only for a changed configuration of the active model from the current completed run. Keep the target and options as reviewed. Check the fitted window, cache precision and resolved engine and accelerator, which can replace Auto. Applying restarts offline and saves only after startup verification; it doesn't repeat the benchmark. To adopt another model, start it separately and optimize it as the active model. After restarting Neura, run again for an applicable recommendation.
+
+### Load settings from a trial
+
+1. On the computer that ran the test, open **Local models → Benchmarks**. Wait for the host to be idle and save or discard other edits. Use the direct loopback dashboard for both trial drafts and [saved model configurations](#switch-managed-models), not a WireGuard dashboard or a paired device's management view.
+2. Choose **Load settings** inside a **Trial history** row or at the top of a comparison column. A validated full trial can qualify even if stale or not the winner (**Draft only**). Failed trials, preliminary screens and MCP readiness don't qualify. If Neura can't identify the model or installation, refresh detection and review again.
+3. Check the model, revision, tested context and tuning in **Quick setup**. These are **requested** settings: for example, `q8_0/q8_0` doesn't prove the runtime used it. Check **Actual KV** for reported precision; missing means unknown. Recheck the fit on today's hardware.
+
+Loading doesn't save, restart or approve a recommendation. Choose **Preview plan**, **Save changes**, then **Start server** to use the draft. Check **Requested and effective settings** after launch.
 
 ### Measure one objective
 
@@ -204,7 +218,7 @@ Open Neura directly on both computers and go to **Local models → Devices**. No
 1. **Z13:** Choose **Pair with another Neura instance**. Check **Device name** and **Network address**. If Automatic picks the wrong adapter, choose the address the Mac can reach.
 2. Choose the minimum access below. Select **Create code**, review the confirmation and **Copy code** before leaving the tab. Transfer it privately. Anyone with this code can pair once within five minutes and keep access until revoked. **Cancel code** invalidates an unused code; leaving the tab only hides it.
 3. **Mac:** Choose **Add device**, paste the complete code into **One-time code**, check **Hub display name** and select **Connect device**. Only accept a code from a host you trust with your conversations.
-4. Check **Added to this hub** on the Mac and **Can access this computer** on the Z13. For model access in both directions, repeat with the roles reversed. [MCP tools](#share-mcp-tools) can go either way over one pairing.
+4. Check **Added to this hub** on the Mac and **Can access this computer** on the Z13. For model access in both directions, repeat with the roles reversed. You can [copy an MCP server](#copy-an-mcp-server) or [share tools](#share-mcp-tools) in either direction over one pairing.
 
 | Access on the host | What the hub can do |
 | --- | --- |
@@ -215,19 +229,29 @@ Open Neura directly on both computers and go to **Local models → Devices**. No
 
 Trust everyone with access to the hub to use these permissions. Neura listens on one selected private address, never a wildcard, and pins the host's TLS certificate. No cloud relay or network discovery. Don't forward ports or expose the dashboard, API, MCP or engine to the internet. Protect the `local-pairing` directory in Neura's settings: it can contain credentials and a private key.
 
+### Copy an MCP server
+
+**Share** copies the configuration so the Z13 can use the server independently. Open Neura directly on each computer. Use an existing [app pairing](#pair-in-the-app) or pair over the Z13's reachable private IP, for example its WireGuard address. **View only** is enough. You don't need to expose either dashboard over WireGuard.
+
+1. **Mac → MCP → Downstream servers.** Choose **Share** even if the server is disabled. The copy doesn't inherit that setting. Select the Z13 under **Send to**. Check the device ID and everything in the preview for private data before choosing **Send copy**. Neura sends environment variable and header **names**, not values.
+2. **Z13 → MCP.** Choose **Review & add** or **Dismiss**. Each device pair can have up to four pending offers. Finish within **15 minutes** of sending. If the connection drops, the review stays disabled until Neura can verify the offer again. Verify the sender and choose a name not already in use. For stdio, check the command, arguments and working directory. Replace Mac paths with Windows paths and install any missing programs or dependencies separately. For HTTP or SSE, verify the URL is reachable from the Z13 (`localhost` now means the Z13). Supply missing values locally only if you trust the target.
+3. Choose **Add server** in the review form. This creates the ordinary local entry; don't add it again. Copying doesn't install or start anything. **Show tools** starts the program or connects to the URL. As with a new server, **Allow** covers all tools and **Always allow** covers none. Review [permissions](GUIDE.md#let-qwen-use-tools) before using `qwen_agent`. The 256-tool remote grant limit doesn't apply.
+
+Neura can refuse secret-looking arguments, shell commands, URLs with credentials, queries or fragments, and [unsupported names or keys](DASHBOARD.md#mcp-server-copies). If the offer expires, send a fresh copy. After saving, the Mac can't update or revoke the copy. The Z13 needs no connection to Neura on the Mac, though an HTTP or SSE service must still be reachable.
+
 ### Share MCP tools
 
-**Share on the Mac mini; run on the Z13.** Keep Neura open locally on both. One [app pairing](#pair-in-the-app) with **View only** is enough. The Mac polls the Z13 over pinned TLS. Pairing doesn't share the dashboard or require [WireGuard](GUIDE.md#wireguard).
+Choose **Share tools** to run tools on the Mac for a task on the Z13 without copying the server. Keep Neura open locally on both. One [app pairing](#pair-in-the-app) with **View only** is enough. The Mac polls the Z13 over pinned TLS. Pairing doesn't share the dashboard or require [WireGuard](GUIDE.md#wireguard).
 
 No tools are shared by default, even with **Manage**, **Chat inference** or [Qwen sharing](#qwen-on-separate-computers). On the Mac, open **MCP → Share MCP tools** and select the Z13 under **Share with** to review its saved tools.
 
 **Trust both computers and their users.** The Z13 can read or change Mac data through tools without asking each time. Arguments may send task details to the Mac. Descriptions, schemas and results go to the Z13 and its model. Neura doesn't copy settings or relay server credentials. Keep secrets out of tool data.
 
-1. **Mac → MCP → Downstream servers.** Choose **Share** on an enabled server. Select the Z13 under **Share with** (automatic if it's the only device). Pick **Share all eligible** or **Choose tools** for a subset. Both start the server. Review the list and confirm **Save sharing**. Only that server's selection for the Z13 changes.
+1. **Mac → MCP → Downstream servers.** Choose **Share tools** on an enabled server. Select the Z13 under **Share with** (automatic if it's the only device). Pick **Share all eligible** or **Choose tools** for a subset. Both start the server. Review the list and confirm **Save sharing**. Only that server's selection for the Z13 changes.
 2. **Z13 → Local models → Managed.** Enable **Advanced safety → Allow tool calls**, save and start the model. Wait for **Inference verified**. You can [check MCP readiness](#check-mcp-readiness) without running real tools.
 3. **Z13 → MCP → Use shared tools.** Choose **Refresh tools**. Select the Mac and server if not already selected. Check the model, enter a **Task** (e.g. “Use the clock tool to tell me the time on the Mac”) and confirm **Run with tools**. Check **Calls** to see what ran.
 
-**No eligible tools?** On the Mac, choose **Set permissions**. Turn on [**Allow** and **Always allow**](GUIDE.md#let-qwen-use-tools) for a trusted read-only tool, then return to **Share**. This also lets local agents run it without asking. You can't reshare another device's tools.
+**No eligible tools?** On the Mac, choose **Set permissions**. Turn on [**Allow** and **Always allow**](GUIDE.md#let-qwen-use-tools) for a trusted read-only tool, then return to **Share tools**. This also lets local agents run it without asking. You can't reshare another device's tools.
 
 **Preview failed?** For a connection error, use **Show tools** to check that the server starts. For a list that's too large, configure the server to offer fewer tools. If Neura can't verify the server or share its tools safely, review the configuration, descriptions and input schemas. A preview can exclude incompatible tools and still offer the rest. Check the list before saving.
 
@@ -235,7 +259,7 @@ Ordinary **Chat** doesn't use shared tools. [Local MCP clients](GUIDE.md#use-pai
 
 **Stop sharing:** On the Mac, select the Z13 under **Share MCP tools** and confirm **Revoke** beside the server. Devices stay paired. Neither revocation nor **Cancel run** undoes calls already sent. Check **Tool activity** on both computers before retrying.
 
-**Saved but inactive?** Changing local permissions or server settings on the Mac can leave tools saved but unavailable to the Z13. Check the permissions, then use **Share** and confirm **Save sharing** again for that server and device. Review changed tool definitions the same way. On the Z13, choose **Refresh tools** and copy fresh keys for MCP clients. Sharing survives restarts; pending tasks and previews don't.
+**Saved but inactive?** Changing local permissions or server settings on the Mac can leave tools saved but unavailable to the Z13. Check the permissions, then use **Share tools** and confirm **Save sharing** again for that server and device. Review changed tool definitions the same way. On the Z13, choose **Refresh tools** and copy fresh keys for MCP clients. Sharing survives restarts; pending tasks and previews don't.
 
 ### Qwen on separate computers
 

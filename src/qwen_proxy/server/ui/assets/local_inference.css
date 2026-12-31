@@ -58,6 +58,10 @@
 #panel-local .setup-choice > span { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 var(--s-3); }
 #panel-local .setup-choice .setting-hint { margin: 0; }
 #panel-local .local-setup, #local-inventory { scroll-margin-top: 80px; }
+#panel-local .local-configs .toolbar { align-items: end; }
+#panel-local .local-configs .field { flex: 1 1 15rem; }
+#panel-local .local-configs .select { text-overflow: ellipsis; }
+#panel-local .local-configs .panel-sub { margin: var(--s-1) 0 0; }
 #panel-local .local-choices { flex: 1 1 210px; min-width: 0; }
 #panel-local .local-choices[open] { flex-basis: 100%; }
 #panel-local .local-choices > summary {
@@ -105,7 +109,7 @@
 @media (max-width: 480px) {
   #panel-local .local-stack.card { padding: var(--s-3); }
   #panel-local .lab-optimizer .field { flex-basis: 100%; }
-  #panel-local .lab-optimizer .btn { flex: 1 1 auto; }
+  #panel-local :is(.local-configs, .lab-optimizer) .btn { flex: 1 1 auto; min-height: 44px; }
   #panel-local .lab-optimizer :is(.check, .btn) { min-height: 44px; }
   #panel-local .segmented { width: 100%; }
   #panel-local .seg-btn { padding: 0 6px; }

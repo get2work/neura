@@ -7,6 +7,7 @@ import { onThisComputer } from "./offline.js";
 import { openServerForm, openServerDelete, openImport } from "./mcp_form.js";
 import { endpoint } from "./connections.js";
 import { createPairedMcp } from "./paired_mcp.js";
+import { createMcpTransfer } from "./mcp_transfer.js";
 
 const TOOLS_TIMEOUT = 45000;
 const revision = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -56,7 +57,9 @@ export function createMcp(panel) {
   const pathNote = el("p", { class: "muted small" });
   const list = el("div", { class: "servers" });
 
-  const paired = createPairedMcp({ onManage: manage });
+  const local = globalThis.location && onThisComputer();
+  const copies = createMcpTransfer(saved);
+  const paired = createPairedMcp({ onManage: manage, onPeers: copies.peers });
   const incoming = endpoint("Local MCP");
   const hint = el("p", { class: "panel-sub" });
   const offered = el("p", { class: "panel-sub" }, "Tools: ", el("code", { text: "ask_qwen" }), ", ",
@@ -70,12 +73,14 @@ export function createMcp(panel) {
   updateEndpoint();
   panel.append(
     el("div", { class: "panel-head" }, el("h2", { text: "MCP" })),
-    paired.node,
+    copies.node,
     el("div", { class: "panel-head" },
       el("div", { class: "panel-title" }, el("h3", { text: "Downstream servers" }),
-        el("p", { class: "panel-sub" }, "Only always-allowed tools can be shared or used by ", el("code", { text: "qwen_agent" }), ".")),
+        local ? el("p", { class: "panel-sub" }, el("strong", { text: "Share" }), " sends a copy with all tools. ",
+          el("strong", { text: "Share tools" }), " lets a paired device run always-allowed tools here.")
+          : el("p", { class: "panel-sub", text: "Open Neura directly on this computer to share a server." })),
       el("span", { class: "spacer" }), updated, el("div", { class: "toolbar" }, add, importButton, refresh)),
-    warning, pathNote, state.node, list,
+    warning, pathNote, state.node, list, paired.node,
     el("section", { class: "card mcp-incoming", "aria-labelledby": "mcp-incoming-title" },
       el("h3", { id: "mcp-incoming-title", text: "Incoming connections" }), hint,
       el("dl", { class: "endpoints" }, incoming.node), offered,
@@ -83,7 +88,7 @@ export function createMcp(panel) {
         el("a", { class: "btn-link", href: "#models", text: "Models" }), ", for example ", el("code", { text: "qwen3-max" }),
         ". For local inference, pass the exact model ID starting with ", el("code", { text: "local/" }), " to ",
         el("code", { text: "ask_qwen" }), " or ", el("code", { text: "qwen_agent" }),
-        " without a project, thinking or search flags. Tool results go to the selected model. Allow only tools you trust.")),
+        " without a project, thinking or search flags. Only always-allowed tools can be used by qwen_agent. Tool results go to the selected model. Allow only tools you trust.")),
   );
 
   const cards = new Map();
@@ -120,15 +125,23 @@ export function createMcp(panel) {
       class: "btn btn-small", type: "button", "aria-expanded": "false", "aria-controls": `${id}-tools`,
       text: "Show tools", onclick: () => toggleTools(c),
     });
-    c.share = globalThis.location && onThisComputer() && /^[A-Za-z0-9_.-]{1,64}$/.test(name)
-      ? el("button", { class: "btn btn-small", type: "button", text: "Share", "aria-label": `Share ${name}`,
-        onclick: () => paired.share(name) }) : null;
+    if (local && /^[A-Za-z0-9_.-]{1,64}$/.test(name)) {
+      c.share = el("button", { class: "btn btn-small btn-primary", type: "button", text: "Share", "aria-label": `Share ${name}`,
+        title: "Send a copy with all tools to a paired device", onclick() {
+          const before = generation;
+          const config = c.server;
+          copies.share(name, () => before === generation && cards.get(name) === c && c.server === config &&
+            !c.share.hidden && !c.share.disabled && !list.inert);
+        } });
+      c.shareTools = el("button", { class: "btn btn-small", type: "button", text: "Share tools", "aria-label": `Share tools from ${name}`,
+        title: "Allow a paired device to call tools on this computer", onclick: () => paired.share(name) });
+    }
     const edit = el("button", { class: "btn btn-small", type: "button", text: "Edit", "aria-label": `Edit ${name}`, onclick: () => openServerForm(c.server, () => forget(c)) });
     const remove = el("button", { class: "btn btn-small btn-danger", type: "button", text: "Delete", "aria-label": `Delete ${name}`, onclick: () => openServerDelete(c.server, () => forget(c)) });
     c.node = el("article", { class: "server", "aria-label": `MCP server ${name}` },
       el("div", { class: "group-head server-head" },
         el("div", { class: "server-title" }, c.title, c.badges),
-        el("div", { class: "server-side" }, el("label", { class: "check" }, c.enabled, c.enabledLabel), c.toolsButton, c.share, edit, remove),
+        el("div", { class: "server-side" }, el("label", { class: "check" }, c.enabled, c.enabledLabel), c.toolsButton, c.share, c.shareTools, edit, remove),
         el("div", { class: "server-meta" }, c.target, c.timeout, c.meta)),
       c.error, c.saving, c.body);
     show(c, server);
@@ -145,7 +158,10 @@ export function createMcp(panel) {
     setText(c.timeout, server.timeout ? `timeout ${server.timeout} s` : "");
     setText(c.meta, summary(server));
     c.enabled.checked = !server.disabled;
-    if (c.share) c.share.hidden = Boolean(server.disabled || server.is_self);
+    if (c.share) {
+      c.share.hidden = Boolean(server.is_self);
+      c.shareTools.hidden = Boolean(server.disabled || server.is_self);
+    }
     setText(c.enabledLabel, server.disabled ? "Off" : "On");
     c.node.classList.toggle("is-disabled", Boolean(server.disabled));
   }
@@ -218,7 +234,7 @@ export function createMcp(panel) {
 
   function manage(name) {
     const c = cards.get(name);
-    if (!active || list.inert || refresh.disabled || !c || c.share?.hidden) return;
+    if (!active || list.inert || refresh.disabled || !c || c.shareTools?.hidden) return;
     c.toolsButton.focus({ preventScroll: true });
     c.node.scrollIntoView({ block: "start" });
     if (c.body.hidden) toggleTools(c, true);
@@ -417,8 +433,8 @@ export function createMcp(panel) {
   }
 
   return {
-    show() { active = true; paired.show(); return load(); },
-    hide() { active = false; generation++; paired.hide(); },
+    show() { active = true; copies.show(); paired.show(); return load(); },
+    hide() { active = false; generation++; copies.hide(); paired.hide(); },
     unsaved: paired.unsaved, updateEndpoint,
   };
 }

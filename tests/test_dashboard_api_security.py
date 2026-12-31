@@ -105,8 +105,9 @@ def test_no_get_starts_calls_or_changes_anything(app, mcp_path, probes, isolated
     assert ("GET", "/ui/api/local/pairing") in routes
     assert ("GET", "/ui/api/paired-qwen") in routes
     assert ("GET", "/ui/api/paired-mcp") in routes
+    assert ("GET", "/ui/api/mcp-transfer") in routes
     private = ("/ui/api/live-check", "/ui/api/providers", "/ui/api/local", "/ui/api/local/devices",
-               "/ui/api/local/pairing", "/ui/api/paired-qwen", "/ui/api/paired-mcp")
+               "/ui/api/local/pairing", "/ui/api/paired-qwen", "/ui/api/paired-mcp", "/ui/api/mcp-transfer")
     for _, path in routes:
         for headers in ({}, {"Sec-Fetch-Site": "same-origin"}):
             # TestClient's peer is not loopback. Even progress is private to trusted callers.

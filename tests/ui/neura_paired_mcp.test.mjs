@@ -56,6 +56,7 @@ async function page(t, state = {}, options = {}) {
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url === "/ui/api/session") return data.session ?? Response.json({ token: "dashboard" });
     if (url === "/ui/api/mcp") return data.refresh ?? Response.json({ servers: data.servers });
+    if (url === "/ui/api/mcp-transfer" && init.method === "GET") return Response.json({ pending: [] });
     if (url === path && init.method === "GET") {
       data.reads++;
       return data.pending ?? Response.json(data.status);
@@ -112,6 +113,30 @@ async function selectTool({ owner, target, server }) {
   check(owner.querySelectorAll("input")[1]);
 }
 
+test("peer updates include unchanged polls, clear on failure and hide, and ignore late replies", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  globalThis.location = { hostname: "127.0.0.1" };
+  const status = { peers: [z13], sources: [], activity: [], model: null };
+  const pending = Promise.withResolvers();
+  const replies = [status, status, { ...status, sources: null }, status, pending.promise];
+  const seen = [];
+  const read = t.mock.method(globalThis, "fetch", async () => Response.json(await replies.shift()));
+  const tab = createPairedMcp({ onPeers: (rows) => seen.push(rows) });
+  t.after(() => { tab.hide(); delete globalThis.location; });
+  tab.show();
+  await idle();
+  for (const ms of [10000, 10000, 60000, 10000]) {
+    t.mock.timers.tick(ms);
+    await idle();
+  }
+  assert.equal(read.mock.callCount(), 5);
+  assert.deepEqual(seen, [[z13], [z13], [], [z13]]);
+  tab.hide();
+  pending.resolve(status);
+  await idle();
+  assert.deepEqual(seen, [[z13], [z13], [], [z13], []]);
+});
+
 test("a pairing links to MCP; an empty roster leaves downstream MCP available", async (t) => {
   const { card, data, tick } = await page(t, { peers: [], sources: [] });
   const pairing = createPairing({}).node;
@@ -120,7 +145,7 @@ test("a pairing links to MCP; an empty roster leaves downstream MCP available", 
   assert.match(card.textContent, /Sharing is off/);
   assert.equal(card.querySelector(".paired-mcp-panes").hidden, true);
   assert.equal(card.querySelector("a").href, "#local");
-  await click("Share", document.querySelector(".server"));
+  await click("Share tools", document.querySelector(".server"));
   assert.equal(document.activeElement, card.querySelector("a"));
   assert.equal(dialog(), null);
   await tick();
@@ -138,11 +163,11 @@ test("remote dashboards never read or change paired tools", async (t) => {
   assert.ok(button("Show tools"));
 });
 
-test("Share on a server focuses its editor; share all previews once and asks for the exact grant", async (t) => {
+test("Share tools on a server focuses its editor; share all previews once and asks for the exact grant", async (t) => {
   const kept = { server: "lab", tool: "find" };
   const { data, owner, server, target } = await page(t, { peers: [{ ...z13, tools: [kept], revision: mac.revision }] });
   const scroll = t.mock.method(owner, "scrollIntoView");
-  await click("Share", document.querySelector(".server"));
+  await click("Share tools", document.querySelector(".server"));
   assert.equal(server.value, "notes");
   assert.equal(target.value, z13.id);
   assert.equal(scroll.mock.callCount(), 1);
@@ -165,18 +190,18 @@ test("Share on a server focuses its editor; share all previews once and asks for
   assert.match(owner.textContent, /3 tools shared/);
 });
 
-test("Share while the devices are loading keeps the requested server, but never acts on a hidden tab", async (t) => {
+test("Share tools while the devices are loading keeps the requested server, but never acts on a hidden tab", async (t) => {
   const waiting = Promise.withResolvers();
   const { data, server, target, tab } = await page(t, {}, { pending: waiting.promise });
   const [notes, lab] = document.querySelectorAll(".server");
-  await click("Share", notes);
+  await click("Share tools", notes);
   waiting.resolve(Response.json(data.status));
   await idle();
   assert.equal(server.value, "notes");
   assert.equal(target.value, z13.id);
   assert.equal(document.activeElement, server);
   tab.hide();
-  button("Share", lab).click();
+  button("Share tools", lab).click();
   assert.equal(server.value, "notes");
   assert.deepEqual(data.writes, []);
 });
@@ -185,7 +210,7 @@ test("Set permissions opens the right server without auto-approving or sharing",
   const { data, server } = await page(t, {}, { servers: [{ name: "notes", auto_approve: [] }, servers[1]] });
   const [notes, lab] = document.querySelectorAll(".server");
   choose(server, "lab");
-  await click("Share", notes);
+  await click("Share tools", notes);
   assert.equal(server.value, "notes");
   assert.ok(button("Share all eligible").disabled);
   assert.ok(button("Choose tools").disabled);
@@ -199,7 +224,7 @@ test("Set permissions opens the right server without auto-approving or sharing",
   assert.equal(approve.checked, false);
   check(approve);
   await idle();
-  await click("Share", notes);
+  await click("Share tools", notes);
   assert.equal(data.writes.length, 2);
   assert.deepEqual(data.writes[1][2].auto_approve, { find: true });
   assert.equal(button("Set permissions").hidden, true);
@@ -400,7 +425,7 @@ test("local Always allow and enable switches retire a preview and update choices
 test("late share-all preview cannot follow a changed recipient or server into a grant", async (t) => {
   const other = { ...z13, name: "Desk", id: mac.id };
   const { data, owner, target, server, tick } = await page(t, { peers: [z13, other] });
-  await click("Share", document.querySelector(".server"));
+  await click("Share tools", document.querySelector(".server"));
   assert.equal(document.activeElement, target);
   assert.equal(target.value, "");
   assert.ok(button("Share all eligible").disabled);
@@ -416,7 +441,7 @@ test("late share-all preview cannot follow a changed recipient or server into a 
   assert.match(owner.textContent, /Preview expired/);
   assert.equal(target.value, "");
   data.reply = null;
-  await click("Share", document.querySelector(".server"));
+  await click("Share tools", document.querySelector(".server"));
   assert.equal(target.value, z13.id);
   assert.equal(server.value, "notes");
   const refresh = Promise.withResolvers();
@@ -532,7 +557,7 @@ test("a paired inbound provider with no live offer is waiting for sharing, not o
   const peer = { ...z13, id: mac.id, name: mac.name, direction: "inbound" };
   const { data, client, source, tick } = await page(t, { peers: [z13, peer], sources: [{ ...mac, online: false, revision: null, tools: [] }] });
   assert.equal(source.value, mac.id);
-  assert.match(client.textContent, /Mac mini.*Waiting for sharing.*On Mac mini.*MCP.*Share.*select this computer.*Share all eligible/);
+  assert.match(client.textContent, /Mac mini.*Waiting for sharing.*On Mac mini.*MCP.*Share tools.*select this computer.*Share all eligible/);
   assert.doesNotMatch(client.textContent, /Offline|Unavailable|unreachable/i);
   assert.equal(client.querySelector("input"), null);
   assert.ok(button("Run with tools").hidden);
@@ -704,7 +729,7 @@ test("Restart now warns about a task even after leaving MCP, but not once cleare
   const control = { id: "one", restart: { possible: true }, waiting: [{ label: "Port" }] };
   const calls = await loadDashboard(t, {
     session: { token: "stub" }, status: { server: {}, health: {} }, usage: { updated_at: new Date().toISOString() }, control,
-    "paired-mcp": { peers: [], sources: [mac], model, activity: [] }, mcp: { servers },
+    "paired-mcp": { peers: [], sources: [mac], model, activity: [] }, "mcp-transfer": { pending: [] }, mcp: { servers },
   }, "#mcp");
   const bar = document.getElementById("banner-restart");
   const posts = () => calls.filter(([method]) => method === "POST");

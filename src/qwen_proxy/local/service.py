@@ -209,7 +209,10 @@ def _save_settings(config: Config) -> None:
                 raise ProviderError("local_stale", "Refresh the inventory and select the installed model again.", 409)
         if config.mode == "managed":
             profiles.remember(config)
+        # Read the outgoing selection under the lease, including pre-history installs.
+        previous = Config.load()
         config.save()
+        profiles.record_models(previous, config)
 
 
 def _check_saved(plan: dict) -> None:

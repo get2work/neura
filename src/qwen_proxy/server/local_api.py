@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Sequence
+from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, Request
 
 from ..errors import InvalidRequest
+from ..local import profiles
+from ..local.config import Config
 from ..local.service import OPTIMIZE_OPTIONS, LocalService, valid_benchmark_target, valid_config_stamp
-from ..mcp.http import _local_request
+from ..mcp.http import _direct, _local_request
 from ..settings import get_settings
 from .provider_api import _trusted
 
@@ -77,8 +81,13 @@ def _add_verification(data: dict) -> None:
 
 async def _snapshot(request: Request, local: LocalService, **options: Any) -> dict[str, Any]:
     data = {**await local.snapshot(**options), "can_remove": _here(request)}
+    data.pop("model_configs", None)
     if _direct_dashboard(request):
         _add_verification(data)
+        config = getattr(local, "config", None)
+        if (_direct(request.scope, get_settings().port) and isinstance(config, Config)
+                and data.get("settings") == asdict(config) and valid_config_stamp(data.get("config_stamp"))):
+            data["model_configs"] = await asyncio.to_thread(profiles.model_configs, config)
     return data
 
 
@@ -200,6 +209,20 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
         await _body(request)
         await local.change("cancel")
         return await _snapshot(request, local)
+
+    @router.post("/ui/api/local/benchmark/draft", dependencies=writes)
+    async def local_benchmark_draft(request: Request) -> dict[str, Any]:
+        from ..local import trial_draft
+        from .dashboard import Forbidden
+
+        local = _trusted(request).local
+        if not _direct_dashboard(request) or not _direct(request.scope, get_settings().port):
+            raise Forbidden("Load benchmark settings on the computer that ran the test.")
+        body = await _body(request, "id", "config_stamp")
+        if not valid_config_stamp(body.get("id")) or "config_stamp" not in body:
+            raise InvalidRequest("Send the benchmark result ID and current settings stamp.")
+        settings = await trial_draft.load(local, body["id"], body["config_stamp"])
+        return {**body, "settings": settings}
 
     @router.post("/ui/api/local/benchmark/apply", dependencies=writes)
     async def local_benchmark_apply(request: Request) -> dict[str, Any]:

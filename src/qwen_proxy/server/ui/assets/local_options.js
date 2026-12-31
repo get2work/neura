@@ -287,7 +287,9 @@ export function createLocalOptions(inputs, edit, restore) {
   const rows = new Map();
   let target, schema, values, sourceEngine;
 
-  function setTuning(settings) {
+  function setTuning(settings, restored = false) {
+    // An earlier model's schema cannot rule out overrides in a newly loaded draft.
+    if (restored) sourceEngine = null;
     values = { ...settings };
     for (const [key, { input, sync }] of rows) {
       input.value = String(values[key] ?? "");
@@ -369,7 +371,7 @@ export function createLocalOptions(inputs, edit, restore) {
     reset.hidden = !Object.keys(values).length;
     const incompatible = missing.length > 0 && Boolean(plan || sourceEngine && config.engine !== "auto" && sourceEngine !== config.engine);
     setText(info, [rows.size ? "Leave values on Auto unless you need to tune this runtime." : plan ? "No runtime options available." : "Preview the plan to see supported options.",
-      missing.length && `Overrides not shown: ${missing.join(", ")}.`,
+      missing.length && `Overrides not shown: ${missing.map((key) => `${key}: ${values[key]}`).join(", ")}.`,
       incompatible && "Reset the options to Auto or return to the previous runtime before continuing."].filter(Boolean).join(" "));
     info.className = incompatible ? "inline-error" : "panel-sub";
     let invalid = incompatible;

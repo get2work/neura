@@ -14,6 +14,7 @@ Supports MCP SDK v1 (>= 1.27, camelCase fields) and v2 (snake_case fields).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -47,6 +48,11 @@ ConnectFn = Callable[[ServerEntry, TextIO], AbstractAsyncContextManager[Any]]
 CONNECT_TIMEOUT = 30.0
 CLOSE_TIMEOUT = 10.0
 MAX_NAME = 64
+# Preserve the old 51-page capacity. Bound additional definitions and cursor history,
+# charging overhead even for tiny tools and pages filtered empty by the SDK.
+_LEGACY_PAGES = 51
+_EXTRA_CATALOG_BYTES = 32 * 1024 * 1024
+_ENTRY_OVERHEAD = 512
 
 
 @dataclass
@@ -189,21 +195,74 @@ async def _streamable_http(entry: ServerEntry, stack: AsyncExitStack) -> Abstrac
     return sh.streamablehttp_client(entry.url, headers=dict(entry.headers) or None)  # SDK v1
 
 
-async def _list_all_tools(session: Any) -> list[Any]:
-    result = await session.list_tools()
-    tools = list(_field(result, "tools", default=[]) or [])
-    for _ in range(50):
-        cursor = _field(result, "next_cursor", "nextCursor")
-        if not cursor:
-            break
-        try:
-            from mcp.types import PaginatedRequestParams
+def _listing_field(obj: Any, snake: str, camel: str, default: Any = None) -> Any:
+    missing = object()
+    value = _field(obj, snake, default=missing)
+    if value is missing:
+        return _field(obj, camel, default=default)
+    if _field(obj, camel, default=missing) is not missing:
+        raise ValueError
+    return value
 
-            result = await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
-        except (ImportError, TypeError):
-            result = await session.list_tools(cursor=cursor)  # SDK v1
-        tools.extend(_field(result, "tools", default=[]) or [])
-    return tools
+
+def _page_reader(session: Any) -> Callable[[str], Any]:
+    # _CheckedSession forwards **kwargs only when awaited. Inspect the SDK, but keep
+    # every request on the checked session and never retry an error from inside it.
+    listing = getattr(getattr(session, "session", None), "list_tools", session.list_tools)
+    try:
+        from mcp.types import PaginatedRequestParams
+
+        inspect.signature(listing).bind(params=None)
+    except (ImportError, TypeError, ValueError):
+        return lambda cursor: session.list_tools(cursor=cursor)  # SDK v1
+    return lambda cursor: session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+
+
+async def _list_all_tools(session: Any) -> list[dict]:
+    """Validate the complete listing before publishing tools or issuing a permission revision."""
+    tools: list[dict] = []
+    names: set[str] = set()
+    cursors: set[bytes] = set()
+    remaining = _EXTRA_CATALOG_BYTES
+    next_page = None
+    result = await session.list_tools()
+    while True:
+        page = _field(result, "tools")
+        cursor = _listing_field(result, "next_cursor", "nextCursor")
+        if not isinstance(page, list) or cursor is not None and (not isinstance(cursor, str) or not cursor):
+            raise ValueError
+        for raw in page:
+            name = _field(raw, "name")
+            schema = _listing_field(raw, "input_schema", "inputSchema", default={})
+            description = _field(raw, "description")
+            if (not isinstance(name, str) or not name or name in names or not isinstance(schema, dict)
+                    or description is not None and not isinstance(description, str)):
+                raise ValueError
+            definition = dict(name=name, description=description or "", input_schema=schema)
+            if len(cursors) >= _LEGACY_PAGES:
+                remaining -= _ENTRY_OVERHEAD + len(json.dumps(definition, ensure_ascii=False, allow_nan=False).encode())
+                if remaining < 0:
+                    raise ValueError
+            names.add(name)
+            tools.append(definition)
+            if len(tools) % 256 == 0:
+                await asyncio.sleep(0)
+        if cursor is None:
+            return tools
+        encoded = cursor.encode()
+        key = hashlib.sha256(encoded).digest()
+        if key in cursors:
+            raise ValueError
+        cursors.add(key)
+        if len(cursors) >= _LEGACY_PAGES:
+            remaining -= _ENTRY_OVERHEAD + len(encoded)
+            if remaining < 0:
+                raise ValueError
+        # Even a transport that returns immediately must yield to the owner's timeout.
+        await asyncio.sleep(0)
+        if next_page is None:
+            next_page = _page_reader(session)
+        result = await next_page(cursor)
 
 
 @dataclass
@@ -316,15 +375,13 @@ class McpManager:
             server.session = None
             server.ready.set()
 
-    def _tool_infos(self, entry: ServerEntry, raw_tools: Sequence[Any]) -> list[ToolInfo]:
+    def _tool_infos(self, entry: ServerEntry, raw_tools: Sequence[dict]) -> list[ToolInfo]:
         taken = {t.name for s in self._servers.values() for t in s.tools}
         allowed = None if entry.allowed_tools is None else set(entry.allowed_tools)
         auto = set(entry.auto_approve)
         infos = []
         for raw in raw_tools:
-            tool = str(_field(raw, "name", default=""))
-            if not tool:
-                continue
+            tool = raw["name"]
             name = tool_name(entry.name, tool)
             if name in taken:
                 for n in range(2, 100):
@@ -334,13 +391,12 @@ class McpManager:
                         name = candidate
                         break
             taken.add(name)
-            schema = _field(raw, "input_schema", "inputSchema", default=None)
             infos.append(ToolInfo(
                 name=name,
                 server=entry.name,
                 tool=tool,
-                description=str(_field(raw, "description", default="") or ""),
-                schema=dict(schema) if isinstance(schema, dict) else {},
+                description=raw["description"],
+                schema=dict(raw["input_schema"]),
                 auto_approve=tool in auto or name in auto,
                 allowed=allowed is None or tool in allowed or name in allowed,
             ))

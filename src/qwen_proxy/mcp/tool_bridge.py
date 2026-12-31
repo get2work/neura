@@ -158,6 +158,9 @@ class _Job:
 
 class ToolBridge:
     def __init__(self, local_ready=None, *, turn=None) -> None:
+        from .transfer import Transfers
+
+        self.transfers = Transfers(self._open)
         self.local_ready = local_ready or (lambda model: False)
         self.turn = turn or (lambda *, agent=False: nullcontext())
         self._watcher: asyncio.Task | None = None
@@ -178,6 +181,7 @@ class ToolBridge:
             self._watcher = asyncio.create_task(self._watch())
 
     async def close(self) -> None:
+        self.transfers.clear()
         if self._watcher is None:
             return
         tasks = [self._watcher, *self._running, *(task for _, task in self._workers.values())]

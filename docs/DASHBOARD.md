@@ -234,13 +234,17 @@ After failure, review the reason for each attempt. **Review alternative** shows 
 
 **Benchmarks · Running** jumps to [live stages and timing](LOCAL.md#follow-a-run). The visible tab normally polls every 1.5 seconds during a run or cancellation. **Host now** charts recent whole-host CPU and GPU readings, not trial averages. In **Trial history**, filter and sort the saved rows, then use **Compare selected** to [inspect optimizer trials side by side](LOCAL.md#compare-before-applying). This doesn't start a run or change the recommendation.
 
+On the host, **Load settings** fills **Quick setup** from [Saved model configurations](LOCAL.md#switch-managed-models) or [a trial in history or comparison](LOCAL.md#load-settings-from-a-trial). Review the draft before saving. Reloading discards unsaved changes.
+
 Under **Devices**, [pair the apps](LOCAL.md#pair-in-the-app) directly on each computer. Device cards show host readings by refresh and model performance by request. With **Manage** access, check **Setup and server actions** before changing a model. Switching targets reloads the dashboard and loses unsaved drafts. **Device chat** has a separate one-prompt destination and authorization, not a global route.
 
 **Recent performance** groups the last 120 local samples in memory by public model ID, not by engine or settings. The graphs show up to 30 recent requests for the selected ID, oldest first, with median and peak. Total time and time to first token (TTFT) are measured at the proxy from the upstream send, including failed attempts when measured. TTFT can include reasoning and does not measure when you first saw text; non-streamed requests have no TTFT measurement. Output speed is reported completion tokens divided by total seconds for successful turns, including the wait. **Request details** shows individual times, results and input and output token counts. Gaps mean missing measurements, not zero.
 
 ### Share MCP tools
 
-Open **MCP** (`/ui#mcp`) locally on both computers. Choose **Share** on a server, select a trusted device and use **Share all eligible** or **Choose tools**. Review the [preapproved tools](GUIDE.md#let-qwen-use-tools) before confirming. On the recipient, open **Use shared tools**. **Run with tools** uses the selected servers for one local task, not **Chat**. [Walkthrough](LOCAL.md#share-mcp-tools) · [Paired MCP API](#paired-mcp-api)
+Open **MCP** (`/ui#mcp`) locally on both computers. **Share** sends a [configuration copy](LOCAL.md#copy-an-mcp-server) for local review and import, not a grant. The recipient can edit it in **Review & add**.
+
+To run tools on the original computer instead, choose **Share tools** on an enabled server, select a trusted device and use **Share all eligible** or **Choose tools**. Review the [preapproved tools](GUIDE.md#let-qwen-use-tools) before confirming. On the recipient, open **Use shared tools**. **Run with tools** uses the selected servers for one local task, not **Chat**. [Walkthrough](LOCAL.md#share-mcp-tools) · [Paired MCP API](#paired-mcp-api)
 
 ### The Chat tab
 
@@ -318,7 +322,7 @@ go back into the box; later turns are removed).
 | The page's copy of the conversation and attachments | page memory | until starting over, a reload or closing the tab |
 | Setup device ID | `sessionStorage` (`qwen-proxy.local-device`) | this tab, across reloads |
 | Managed profiles, last verified configuration and benchmark results | `local-profiles/`, `local_last_working.json`, `local_benchmarks.json` in the proxy configuration directory | across restarts; up to 64 benchmark records |
-| Local inference settings | `local_inference.json` in the proxy configuration directory | across restarts |
+| Active local inference settings and saved managed configurations | `local_inference.json` and `local_model_settings.json` in the proxy configuration directory | across restarts; up to 64 managed configurations |
 | The chat's API key | this page's memory only | until Clear, a reload or closing the tab (New chat keeps it) |
 | The dashboard token (`/ui/api/session`) | `api.js` module memory | until a reload |
 
@@ -362,6 +366,22 @@ from making changes by accident. Reading local status can run short hardware pro
 
 The token is `secrets.token_urlsafe(32)`, made when the app is built and kept only in memory.
 
+### MCP server copies
+
+Direct loopback dashboard only on each [paired computer](LOCAL.md#copy-an-mcp-server). POSTs require the [dashboard write checks](#tokens-and-origins), JSON and `confirm: true`. No tool discovery or execution. Each device pair can have up to four pending offers in memory. Offers expire after 15 minutes; saved copies are independent of the pairing.
+
+| Route | What it does |
+|---|---|
+| `POST /ui/api/mcp-transfer/preview` | Send `device` and `server`. Review the returned `entry` before sending. |
+| `POST /ui/api/mcp-transfer/send` | Repeat both fields with the preview `stamp`. Returns `ok` and `id`, not proof of import. |
+| `GET /ui/api/mcp-transfer` | Lists `pending` offers with sender `device` and `name`, `id`, `entry` and a review `stamp`. The optional `unavailable` list names device IDs whose pending reviews Neura couldn't revalidate because of a temporary connection issue. Keep those reviews disabled while polling until revalidated. |
+| `POST /ui/api/mcp-transfer/accept` | Send the offer's `device`, `id`, `stamp` and reviewed local `config`. Adds a new server, never overwrites. Returns `ok` and `name`. |
+| `POST /ui/api/mcp-transfer/dismiss` | Send `device`, `id` and review `stamp` to discard the offer. |
+
+`entry` (up to 32 KiB) contains `name` (1–64 ASCII letters, digits, dots, dashes or underscores), `transport`, `timeout` (positive, up to 86,400 seconds), `command`, `args`, `cwd`, `url`, `env_keys` and `header_keys`. Use simple stdio arguments or an HTTP(S) URL without user info, query or fragment. Key names must be unique ignoring case within each list: `[A-Za-z_][A-Za-z0-9_]*` for environment variables, `[A-Za-z0-9][A-Za-z0-9_-]*` for headers. Private-looking values and recursive targets can block the copy.
+
+For `config`, replace the two key lists with local `env` and `headers` objects and add `disabled` (boolean). Use `null` for unused command, working directory or URL and `[]` for unused arguments. You can copy a disabled server. Neither its `disabled` setting nor its permissions are copied. On an uncertain result, check pending offers and [local servers](#mcp-servers) before retrying.
+
 ### Paired MCP API
 
 Direct loopback dashboard only. Use the [app pairing](LOCAL.md#pair-in-the-app), not a manually provisioned peer. POSTs require the [dashboard write checks](#tokens-and-origins), JSON and `confirm: true`.
@@ -397,11 +417,11 @@ Each message has only `role` and nonempty `content`. Alternate `user` and `assis
 
 ### Local inference API
 
-All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POSTs also require the [dashboard write checks](#tokens-and-origins) and JSON. These controls can install and run programs on the proxy computer. Successful calls return a status snapshot except for plan and removal previews, pairing, the device list and relayed responses. Don't put credentials in settings, URLs, model IDs or diagnostic reports.
+All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POSTs also require the [dashboard write checks](#tokens-and-origins) and JSON. These controls can install and run programs on the proxy computer. Successful calls return a status snapshot except for plan and removal previews, benchmark drafts, pairing, the device list and relayed responses. Don't put credentials in settings, URLs, model IDs or diagnostic reports.
 
 | Method and path | Body and effect |
 |---|---|
-| `GET /ui/api/local` | Read `settings`, `config_stamp`, `presets`, `hardware`, `plan`, `state`, `engine`, `accelerator`, `verified`, `model_id`, `version`, `message`, `error_code`, `failures`, `fallback`, `active`, `queued`, `samples`, `models`, `telemetry`, `inventory`, `assistant`, `can_remove`, `profiles`, `can_restore`, `requested`, `effective`, `revision` and `benchmark`. No model server contact. |
+| `GET /ui/api/local` | Read `settings`, `config_stamp`, `presets`, `hardware`, `plan`, `state`, `engine`, `accelerator`, `verified`, `model_id`, `version`, `message`, `error_code`, `failures`, `fallback`, `active`, `queued`, `samples`, `models`, `telemetry`, `inventory`, `assistant`, `can_remove`, `profiles`, `can_restore`, `requested`, `effective`, `revision` and `benchmark`. Direct host snapshots also provide `model_configs`, a list of saved managed settings. No model server contact. |
 | `POST /ui/api/local/plan` | `{"settings":{"mode":"managed","context":4096}}` previews a merge with saved settings. Returns `hardware` and `plan` (`candidates`, `breakdown`, `suggested`, `warnings`, `profile`, `context`, `tuning_schema`). No save, install, download or launch. |
 | `POST /ui/api/local/check` | `{"url":"http://127.0.0.1:1234/v1"}` lists server IDs in `models` without saving. `{}` checks the current target. |
 | `POST /ui/api/local` | `{"settings":{"mode":"external","preset":"custom","alias":"desk","url":"http://127.0.0.1:1234/v1","model":"example-id"}}` merges settings. Substitute the discovered ID. Changes stop the managed worker; saving alone does not launch one. Add top-level `"confirm":true` after consent for managed settings, enabling automation or enabling `memory_override`. |
@@ -417,11 +437,14 @@ All `/ui/api/local` routes require a local caller or trusted WireGuard peer. POS
 | `POST /ui/api/local/restore` | `{"confirm":true}` replaces settings and starts the last verified setup with automation and memory override off. |
 | `POST /ui/api/local/benchmark` | `{"confirm":true,"objective":"generation","extended":false}` schedules trials. Objectives: `generation`, `prompt`, `throughput`, `quality`, `model`, `context`, `sustained`, `power`, `mcp`, `optimize`. `sustained` and `optimize` require `extended:true`. `mcp` requires `extended:false`. Both `mcp` and `optimize` require `config_stamp`. |
 | `POST /ui/api/local/benchmark/cancel` | `{}` requests cancellation. Check `benchmark.busy` and worker state after cleanup. |
+| `POST /ui/api/local/benchmark/draft` | Direct loopback only. Send `{"id":"<result id>","config_stamp":"<current host stamp>"}`. Returns `id`, `config_stamp` and `settings` for review, not a status snapshot. No save or launch. |
 | `POST /ui/api/local/benchmark/apply` | `{"confirm":true,"id":"<best_id>"}` with the reviewed `benchmark.best_id`. For optimization also include `config_stamp`. Poll for startup and check saved settings; a failed apply can restore the previous worker. |
 | `GET /ui/api/local/pairing` | Direct loopback only. Sharing status, private addresses, invitation expiry and inbound/outbound lists. No code or credentials. Outbound flags are ceilings, not actual access. Use `GET /ui/api/local/devices` to check live grants. |
 | `POST /ui/api/local/pairing/{action}` | Direct loopback only. `invite` (name, address, grants) returns the one-time code and expiry. `cancel` takes `{}`. `join` (code, name), `permissions` (id, grants, expected), `revoke` (inbound id) and `forget` (outbound id) update the link. Use all three boolean fields in `grants`: `allow_inference`, `allow_management`, `allow_automatic`. For `permissions`, send the exact prior values of all three grants reviewed on the host for this hub in `expected`. If they are stale (409), refresh and review the grants again before retrying. |
 | `GET /ui/api/local/devices` | Poll configured private peers for `devices` (identity, address, grants, availability, latency and filtered snapshot). |
 | `POST /ui/api/local/device` | `{"device":"studio","method":"GET","path":"/local","body":{}}` reads the selected management target. Include its `binding` alongside `device` to reject a changed destination. For a permitted POST use the corresponding `/local…` path and body above. No `/local/check`, removal, nonempty `runtime_id` or `weights_id`, external URLs or nested device actions. For settings or preview specify `mode` as `managed` or `off`. |
+
+**Drafts.** Neither `model_configs` nor `/benchmark/draft` is available over WireGuard or the device relay. Both load managed settings with automation and memory override off. A [trial draft](LOCAL.md#load-settings-from-a-trial) uses the result ID, not necessarily `best_id`. Neura rechecks the full validated measurement and model selection, pins the measured revision and returns requested tuning, not observed KV values. A stale measurement may qualify; a stale `config_stamp` does not. Refresh and review again on 409.
 
 **[MCP readiness](LOCAL.md#check-mcp-readiness).** Send `{"confirm":true,"objective":"mcp","extended":false,"config_stamp":"<reviewed host stamp>"}` to `POST /ui/api/local/benchmark`. Use an idle, verified managed worker with `settings.tools:true`. Don't send optimizer options. This standalone model check never executes tools and offers no recommendation (`best_id:null`). A completed row's `metrics` include `mcp_checks` (pass/fail by name), `mcp_passed`, `mcp_total` and `mcp_version`. An interrupted check has no partial score.
 

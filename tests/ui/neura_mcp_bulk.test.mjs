@@ -40,6 +40,7 @@ async function page(t, options = {}) {
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url === "/ui/api/session") return state.token ?? Response.json({ token: "test" });
     if (url === "/ui/api/paired-mcp") return state.pending ?? Response.json({ peers: state.peers ?? [], sources: [], activity: [], model: null });
+    if (url === "/ui/api/mcp-transfer") return Response.json({ pending: [] });
     if (url === "/ui/api/mcp") {
       state.reads++;
       return Response.json({ servers: [state.server] });
@@ -143,11 +144,11 @@ test("approving an unrelated tool rechecks sharing after an older poll, without 
   assert.deepEqual(state.writes, [write({ revision: rev, auto_approve: { notes_read: true, ping: true } })]);
 });
 
-test("Share to Set permissions focuses the allowed subset; a category grant never includes blocked or unrelated tools", async (t) => {
+test("Share tools to Set permissions focuses the allowed subset; a category grant never includes blocked or unrelated tools", async (t) => {
   const peer = { id: `d-${"1".repeat(32)}`, name: "Studio", direction: "inbound", revision: null, tools: [] };
   const { state } = await page(t, { peers: [peer], server: { name: "desk", allowed_tools: ["notes_read", "ping"], auto_approve: [] } });
   await click("Hide tools");
-  await click("Share");
+  await click("Share tools", document.querySelector(".server"));
   await click("Set permissions");
   assert.equal(document.activeElement, input("Always allow all on desk"));
   assert.deepEqual(state.writes, []);
@@ -306,6 +307,8 @@ test("the MCP entry point exposes Show tools but no Share on remote dashboards",
     tools: { ok: true, revision: rev, tools: [{ name: "ping", allowed: true, auto: false }] },
   }, "#mcp");
   assert.equal(button("Share"), undefined);
+  assert.equal(button("Share tools"), undefined);
+  assert.ok(!calls.some(([, url]) => url.startsWith("/ui/api/mcp-transfer")));
   await click("Show tools");
   assert.equal(input("Allow all on desk").checked, true);
   assert.deepEqual(calls.filter(([method]) => method === "POST"), [["POST", `${path}/tools`]]);

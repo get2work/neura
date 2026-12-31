@@ -14,13 +14,13 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import ClientDisconnect
 from starlette.types import Message, Receive, Scope, Send
 
-from ..errors import InvalidRequest, QwenError, UnsupportedMediaType
+from ..errors import InvalidRequest, QwenError, UnsupportedMediaType, classify
 from ..local import devices, transport
 from ..mcp.sharing import PREVIEW_ERRORS
 from ..providers.errors import ProviderError
 from ..settings import get_settings
 from ..tools import _DIRECT_DECODER, _valid_strings
-from . import device_api, paired_mcp, paired_qwen
+from . import device_api, mcp_transfer, paired_mcp, paired_qwen
 from .dashboard import Forbidden
 from .local_api import _direct_dashboard
 
@@ -62,7 +62,8 @@ def _decode(data: bytearray, length: str | None) -> dict:
         body = _DIRECT_DECODER.decode(data.decode("utf-8"))
         if (length is None or int(length) == len(data)) and isinstance(body, dict) and _valid_strings(body):
             if ("qwen" in body and len(data) > paired_qwen.MAX_BODY
-                    or "mcp" in body and len(data) > paired_mcp.MAX_BODY):
+                    or "mcp" in body and len(data) > paired_mcp.MAX_BODY
+                    or "mcp_copy" in body and len(data) > mcp_transfer.MAX_BODY):
                 raise ProviderError("too_large", "Request too large.", 413)
             return body
     except (ValueError, RecursionError):
@@ -164,6 +165,44 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
             raise ProviderError(code, message, status) from None
         return paired
 
+    copies = mcp_transfer.Copies()
+
+    def copy_endpoint(action: str):
+        async def transfer(request: Request) -> Response:
+            if not _direct_dashboard(request):
+                raise Forbidden("Copy MCP servers only on this computer.")
+            try:
+                body = None
+                if action != "status":
+                    limit = mcp_transfer.MAX_BODY if action == "accept" else _SMALL
+                    body = await asyncio.wait_for(_body(request, limit), 15)
+                work = copies.dashboard(request, action, body)
+                if body is not None:
+                    return JSONResponse(await _while_connected(request, work))
+                return JSONResponse(await work)
+            except mcp_transfer.CopyIssue as exc:
+                return JSONResponse(classify(exc).body(), status_code=exc.http_status)
+            except QwenError as exc:
+                status = exc.http_status
+                if type(status) is not int or not 400 <= status <= 599:
+                    status = 503
+            except asyncio.TimeoutError:
+                status = 504
+            except Exception:
+                status = 503
+            if status == 400:
+                message = "Check the MCP server name, transport, paths and credentials."
+            else:
+                message = "MCP copy failed. Refresh and review the copy. If missing, ask the sender to share again."
+            error = ProviderError("mcp_copy", message, status)
+            return JSONResponse(classify(error).body(), status_code=status)
+        return transfer
+
+    path = "/ui/api/mcp-transfer"
+    router.get(path, name="mcp_transfer_status")(copy_endpoint("status"))
+    for action in ("preview", "send", "dismiss", "accept"):
+        router.post(f"{path}/{action}", name="mcp_transfer_" + action, dependencies=writes)(copy_endpoint(action))
+
     path = "/ui/api/paired-mcp"
     router.get(path, name="paired_mcp_status")(mcp_endpoint("status"))
     for action in ("preview", "share", "run"):
@@ -210,6 +249,12 @@ async def _peer(app: FastAPI, request: Request) -> Response:
     body = await _body(request, transport._MAX_REQUEST)
     # A slow upload must not outlive a revocation or gain new permissions.
     scopes &= await asyncio.to_thread(_authorize, pairing, token)
+    if "mcp_copy" in body:
+        with paired_mcp.turn(app.state):
+            work = app.state.tool_bridge.transfers.peer(token, body)
+            result = await _while_connected(request, work)
+            await asyncio.to_thread(_authorize, pairing, token)
+            return JSONResponse(result)
     if "mcp" in body:
         work = app.state.tool_bridge.peer(token, body)
         return JSONResponse(await _while_connected(request, work))

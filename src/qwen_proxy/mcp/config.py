@@ -464,31 +464,6 @@ def _revision(stamp: str, tools: Sequence[ToolInfo]) -> str:
     return stamp + _stamp([stamp, [(t.tool, t.name, t.description, t.schema) for t in tools]])
 
 
-class _PermissionSession:
-    """Detect partial or malformed pages before the manager coerces names and schemas."""
-
-    def __init__(self, session: Any) -> None:
-        self.session = session
-        self.pages = 0
-
-    async def list_tools(self, **kwargs):
-        from .manager import _field
-
-        page = await self.session.list_tools(**kwargs)
-        self.pages += 1
-        if self.pages >= 51 and _field(page, "next_cursor", "nextCursor"):
-            raise ValueError
-        for raw in _field(page, "tools"):
-            name = _field(raw, "name")
-            schema = _field(raw, "input_schema", "inputSchema", default={})
-            description = _field(raw, "description")
-            if (not isinstance(name, str) or not name or not isinstance(schema, dict)
-                    or isinstance(raw, dict) and {"input_schema", "inputSchema"} <= raw.keys()
-                    or description is not None and not isinstance(description, str)):
-                raise ValueError
-        return page
-
-
 async def permission_tools(name: str, timeout: float, expected: str | None = None
                            ) -> tuple[list[ToolInfo], str | None, str | None]:
     """Probe for a versioned edit. Success without a revision would enable legacy edits."""
@@ -505,7 +480,7 @@ async def permission_tools(name: str, timeout: float, expected: str | None = Non
                 or _permission_config(path, name)[2] != stamp):
             raise ValueError
         async with manager.sdk_connect(expanded, errlog) as session:
-            yield _PermissionSession(session)
+            yield session
 
     client = manager.McpManager([replace(entry, disabled=False)], connect=connect,
                                 log_path=log_path_for(path), connect_timeout=timeout)

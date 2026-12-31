@@ -166,7 +166,7 @@ function checks({ metrics }) {
     ? `${passed}/${total}` : "Not measured";
 }
 
-function ranked({ metrics, validated, context, reason }) {
+export function ranked({ metrics, validated, context, reason }) {
   const { quality_checks, quality_version, quality_total, quality_passed, retained, verified_context, generation_tps } = metrics;
   const values = Object.values(quality_checks ?? {});
   return !metrics.screening && validated === true && !reason && retained === true && Number.isInteger(verified_context) && verified_context > 0 && verified_context <= context
@@ -269,10 +269,10 @@ export function trialName(row, batch) {
   return join(index ? `${unit} ${index}` : join(unit, validId(row.id) && row.id.slice(0, 8)), row.baseline && "Baseline");
 }
 
-function trialLabel(row, batch, compareOnly) {
+function trialLabel(row, batch, compareOnly, draft) {
   const title = join(row.repo, row.settings?.model_file, row.revision, tuning(row), trialNotes(row.metrics));
   return [el("span", { title, text: join(trialName(row, batch), cache(row),
-    compareOnly || row.metrics.screening ? "Compare only" : row.stale && "Stale",
+    compareOnly && draft ? "Draft only" : compareOnly || row.metrics.screening ? "Compare only" : row.stale && "Stale",
     !row.metrics.screening && !ranked(row) && unverifiedLabel(row)) }),
     el("small", { text: join(row.model_index > 1 && `Model ${row.model_index}`, modelName(row), row.quant,
       row.revision && queueRevision(row.revision, [])) }),
@@ -320,7 +320,7 @@ function configChanges(rows) {
 
 const column = (i) => "ABCD"[i];
 
-function comparisonTable(rows, batch, compareOnly, reference, highlight) {
+function comparisonTable(rows, batch, compareOnly, reference, highlight, drafts) {
   function line(label, render) {
     return el("tr", {}, el("th", { scope: "row", text: label }), rows.map((row, i) => el("td", {}, render(row, i))));
   }
@@ -341,13 +341,15 @@ function comparisonTable(rows, batch, compareOnly, reference, highlight) {
   const columns = rows.map((row, i) => {
     const detail = multiple ? join(modelName(row), row.quant) : join(weights && row.quant,
       revisions && row.revision && queueRevision(row.revision, rows), difference && `${difference[0]}: ${difference[1][i]}`);
+    const load = drafts?.control(row, `${column(i)} · ${trialName(row, batch)}`);
     return el("th", { scope: "col", "data-id": row.id, title: join(row.repo, fmtFull(row.at), tuning(row)) },
       el("span", { class: "trial-letter", text: column(i) }), trialName(row, batch),
       cache(row) && el("small", { class: "trial-kv", text: cache(row) }),
       (queued || detail) && el("small", { text: join(queued && row.model_index && `Model ${row.model_index}`, detail) }),
       el("small", { text: join(!batch.has(row.id) && "Earlier trial", i === reference && "Reference") }),
-      compareOnly.has(row.id) || row.metrics.screening ? badge("Compare only", "outline") : row.stale && badge("Stale · compare only", "warn"),
-      !row.metrics.screening && !ranked(row) && badge(unverifiedLabel(row), "warn"));
+      compareOnly.has(row.id) || row.metrics.screening ? badge(load ? "Draft only" : "Compare only", "outline")
+        : row.stale && badge(load ? "Stale · draft only" : "Stale · compare only", "warn"),
+      !row.metrics.screening && !ranked(row) && badge(unverifiedLabel(row), "warn"), load);
   });
   return el("table", { class: "num", "aria-label": "Model comparison" }, el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Metric" }), columns)),
     el("tbody", {}, metric("quality_passed", "Checks passed"), optional("context_input_tps"), optional("context_ttft_ms"),
@@ -416,7 +418,7 @@ function baselinePair(current, automatic) {
   return base && challenger ? [base.id, challenger.id] : [];
 }
 
-export function createComparison() {
+export function createComparison(drafts) {
   let previous, batchKey, scope, manual, rows = new Map(), batch = new Map(), compareOnly = new Set(), automatic = [], pair = [];
   const queue = createQueue();
   const title = el("strong", { tabindex: "-1" });
@@ -460,14 +462,20 @@ export function createComparison() {
           : manual ? "Trials shown in selection order." : showOrder ? rankingSummary(selected) : "";
     const model = count > 0 && selected.every((row) => row.repo === selected[0].repo) && selected[0].repo;
     hint.classList.toggle("mismatch", count > 1 && Boolean(reason));
-    const caution = count && !fresh && "Earlier or stale results are for reference only.";
+    const draft = drafts && selected.some((row) => drafts.rows.has(row.id));
+    const caution = count && !fresh && (draft ? "Review earlier or stale settings before saving." : "Earlier or stale results are for reference only.");
     fill(hint, model && el("strong", { text: model }),
-      el("span", { text: [explanation, caution].filter(Boolean).join(" ") }),
+      el("span", { text: [explanation, caution, draft && drafts.hint].filter(Boolean).join(" ") }),
       reference >= 0 && el("strong", { text: `Changes vs ${relative} (${column(reference)})` }));
     const showUsage = selected.some(({ metrics }) => hasSamples(metrics));
     setText(footnote, [count && "These fixed checks do not measure overall quality. Speed is the median of 3 short runs.",
       showUsage && sampleNote].filter(Boolean).join(" "));
-    fill(table, count > 0 && comparisonTable(selected, batch, compareOnly, reference, fresh));
+    const focused = table.contains(document.activeElement) && document.activeElement.closest(".trial-load")?.dataset.trial;
+    fill(table, count > 0 && comparisonTable(selected, batch, compareOnly, reference, fresh, drafts));
+    if (focused) {
+      const group = [...table.querySelectorAll(".trial-load")].find((item) => item.dataset.trial === focused);
+      (group?.querySelector("button") || table).focus({ preventScroll: true });
+    }
   }
 
   function compare(ids) {
@@ -504,7 +512,7 @@ export function createComparison() {
     const numbers = trialNumbers(results, runs);
     // The first completed trial can arrive after a manual selection during the same run.
     const next = validId(runId) ? runId : JSON.stringify([runs[0], trials.get(runs[0])?.run_id]);
-    const key = JSON.stringify([[...trials.values()], runs, [...numbers], next]);
+    const key = JSON.stringify([[...trials.values()], runs, [...numbers], next, drafts?.key]);
     if (key === previous) return;
     previous = key;
     rows = trials;
@@ -522,7 +530,7 @@ export function createComparison() {
     if (!mismatch(automatic)) sortTrials(automatic);
     automatic = automatic.slice(0, 4);
     pair = baselinePair(current, automatic);
-    list.update([...rows.values()], (row) => trialLabel(row, batch, compareOnly.has(row.id)));
+    list.update([...rows.values()], (row) => trialLabel(row, batch, compareOnly.has(row.id), drafts?.rows.has(row.id)));
     draw(manual?.filter((id) => rows.has(id)));
   }
   return { ...queue, node, update, configure, compare };

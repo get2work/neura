@@ -74,7 +74,7 @@ function metricGroup(key) {
   return "Performance";
 }
 
-export function createHistory({ METRICS, reading, metricFacts, goal, describe, settingsText, tuningText, scoreText, compare }) {
+export function createHistory({ METRICS, reading, metricFacts, goal, describe, settingsText, tuningText, scoreText, compare, drafts }) {
   const fields = {};
   for (const [key, value] of Object.entries(METRICS)) (fields[metricGroup(key)] ??= {})[key] = value;
   const metric = picker("Compare benchmark results by", Object.entries(METRICS).map(([key, [label]]) => [key, label]), draw);
@@ -136,9 +136,10 @@ export function createHistory({ METRICS, reading, metricFacts, goal, describe, s
     const score = el("span", { class: "lab-score num" },
       el("span", { class: "visually-hidden", text: name + ": " }), el("strong", { text: measure(value, unit) }),
       known(value) && el("meter", { class: "usage-meter", max: peak || 1, value, "aria-hidden": "true" }));
+    const load = drafts?.control(row, optimized(row) ? trialName(row, numbers) : goal(row.objective));
     const summary = el("summary", {}, el("span", { class: "history-title" }, el("strong", { text: title, title: row.repo }),
       config && el("span", { class: "num", text: config })),
-      el("span", { class: "history-status" }, status, compareOnly && el("span", { text: "Compare only" })),
+      el("span", { class: "history-status" }, status, compareOnly && el("span", { text: load ? "Draft only" : "Compare only" })),
       el("span", { class: "history-date num", text: date || "Date unavailable" }), score);
     const usage = (row.objective === "context" || optimized(row)) && contextUsage(metrics);
     const groups = Object.entries(fields).map(([label, entries]) => {
@@ -157,7 +158,7 @@ export function createHistory({ METRICS, reading, metricFacts, goal, describe, s
         !groups.some(Boolean) && !facts.length && note("No measurements reported.")));
     const pick = candidates.has(id) && el("label", { class: "check" }, el("input", { type: "checkbox", autocomplete: "off",
       value: id, "aria-label": "Compare: " + join(title, row.repo, config, date), onchange: toggle }));
-    return el("li", { class: "lab-trial" }, pick, details);
+    return el("li", { class: "lab-trial" }, pick, details, load);
   }
 
   function draw(event) {
@@ -195,7 +196,8 @@ export function createHistory({ METRICS, reading, metricFacts, goal, describe, s
     const multiple = new Set(visible.map((row) => row.repo)).size > 1 || visible.some((row) => row.model_index > 1);
     const shared = !multiple && visible.some(optimized) && visible[0].repo;
     setText(hint, !visible.length ? "No results match this filter." : join(shared, METRICS[metric.value][0],
-      values.length ? direction : "No readings in these results", windows(visible), order.value === "metric" && "Sort order is not a recommendation."));
+      values.length ? direction : "No readings in these results", windows(visible), order.value === "metric" && "Sort order is not a recommendation.",
+      drafts && visible.some((row) => drafts.rows.has(row.id)) && drafts.hint));
     const top = event ? 0 : list.scrollTop;
     fill(list, visible.map((row) => resultRow(row, peak, multiple)));
     sync();
@@ -203,12 +205,13 @@ export function createHistory({ METRICS, reading, metricFacts, goal, describe, s
     if (focusId) {
       const item = [...list.querySelectorAll("details")].find((item) => item.dataset.id === focusId);
       const input = focused.type === "checkbox" && item?.closest(".lab-trial").querySelector("input");
-      (input || item?.querySelector("summary") || filter).focus({ preventScroll: true });
+      const load = focused.type === "button" && item?.closest(".lab-trial").querySelector(".trial-load button");
+      (input || load || item?.querySelector("summary") || filter).focus({ preventScroll: true });
     }
   }
 
   function update(results, recommendation, reset, bench = {}) {
-    const key = JSON.stringify([results, recommendation?.id, bench.run_id, bench.run_ids]);
+    const key = JSON.stringify([results, recommendation?.id, bench.run_id, bench.run_ids, drafts?.key]);
     if (!reset && previous === key) return;
     previous = key;
     const first = !rows.length;

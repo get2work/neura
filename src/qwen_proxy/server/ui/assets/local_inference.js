@@ -2,12 +2,13 @@
 import { get as dashboardGet, post as dashboardPost } from "./api.js";
 import { ask } from "./asking.js";
 import { field } from "./dialog.js";
-import { el, fill, fmtTime, poller, setBadge, setText, stateBox } from "./dom.js";
+import { el, fill, fmtInt, fmtTime, poller, setBadge, setText, stateBox } from "./dom.js";
 import { icon } from "./icons.js";
 import { createLocalDevices, stopOnly } from "./local_devices.js";
 import { ASSISTANCE, CONTROL_TIMEOUT, createLocalLab } from "./local_lab.js";
 import { addGuide, contextDetails, createLocalOptions, createRuntimeDetails, same, suggestions } from "./local_options.js";
 import { createLocalPerformance } from "./local_performance.js";
+import { createModelSettings, freshModel, managedConfig } from "./model_settings.js";
 import { choiceList, outcome } from "./setup_parts.js";
 
 const MODES = { off: "Off", external: "Connect", managed: "Managed" };
@@ -307,9 +308,17 @@ export function createLocalInference(panel) {
     if (!here()) throw new Error("The setup device changed. Reload before making changes.");
     return devices.post(path, body, { ...options, retryToken: false, shouldSend: () => here() && (!options.shouldSend || options.shouldSend()) });
   }
-  const modeOnly = (config = draft()) => !busy && !stale && data.settings.mode === "off" && config.mode === "managed"
-    && same(config, { ...data.settings, mode: "managed" });
-  const lab = createLocalLab({ refresh: refreshStatus, dirty: () => busy || stale || hasDraft(), modeOnly, post, remote, withTarget, onUse: useModel });
+  let choosingModel = false;
+  let pendingTrial;
+  const perModel = () => !remote && Array.isArray(data?.model_configs);
+  const modeOnly = (config = draft()) => !busy && !stale && config.mode === "managed"
+    && (choosingModel && !same(config, data.settings) || data.settings.mode === "off" && same(config, { ...data.settings, mode: "managed" }));
+  const occupied = () => busy || stale || data.active > 0 || data.queued > 0 || data.benchmark?.busy
+    || ["stopping", "downloading"].includes(data.state) || ["running", "cancelling"].includes(data.benchmark?.state);
+  const canSwitch = () => perModel() && watch.active && host === destination() && !occupied() && data.state !== "starting"
+    && (!hasDraft() || modeOnly());
+  const lab = createLocalLab({ refresh: refreshStatus, dirty: () => busy || stale || hasDraft(), modeOnly, post, remote, withTarget,
+    onUse: useModel, onLoadTrial: loadTrial });
   let labBlocked;
   const actual = createRuntimeDetails();
   const performance = createLocalPerformance();
@@ -357,7 +366,11 @@ export function createLocalInference(panel) {
   const discovery = outcome();
   const modes = Object.entries(MODES).map(([id, label]) => el("button", { class: "seg-btn", id: `local-${id}`, type: "button", text: label,
     hidden: remote && id === "external", disabled: remote && id === "external",
-    onclick() { mode = id; edit(); } }));
+    onclick() {
+      if (id === "managed" && mode === "external" && perModel() && data.settings.mode === "external") return pickPreset("custom");
+      mode = id;
+      edit();
+    } }));
   const help = note();
   const inventory = button("inventory-jump", "Use a local model", () => {
     const section = lab.node.querySelector("#local-inventory");
@@ -367,7 +380,23 @@ export function createLocalInference(panel) {
   });
   inventory.className = "btn-link";
   const selection = el("summary");
-  const picker = choiceList("local-preset", "Model", (id) => {
+  const loaded = outcome();
+  loaded.node.tabIndex = -1;
+  const configs = createModelSettings((settings) => {
+    if (canSwitch()) loadSettings(settings, "Saved settings loaded into the draft.");
+  });
+  const picker = choiceList("local-preset", "Model", pickPreset);
+  function pickPreset(id) {
+    if (perModel()) {
+      if (!canSwitch()) {
+        sync();
+        loaded.say("Save or discard edits and wait for the server to be idle before switching models.", "error");
+        return;
+      }
+      const matches = configs.matches((row) => id !== "custom" && row.preset === id && !row.model && !row.weights_id);
+      switchModel(matches, freshModel(id));
+      return;
+    }
     mode = "managed";
     if (preset !== id || selectedFiles) {
       preset = id;
@@ -377,7 +406,7 @@ export function createLocalInference(panel) {
       inputs.vision.checked = inputs.memory_override.checked = false;
     }
     edit();
-  });
+  }
   const choices = el("details", { class: "local-choices" }, selection, picker.node);
   const guides = [];
   const inputs = {};
@@ -475,17 +504,77 @@ export function createLocalInference(panel) {
   const setup = el("section", { class: "card local-stack local-setup" },
     el("div", { class: "toolbar" }, el("h3", { text: "Quick setup" }), el("span", { class: "spacer" }),
       el("div", { class: "segmented", role: "group", "aria-label": "Local server mode" }, modes)),
-    help, recommendationBox, external, el("div", { class: "toolbar" }, choices, inventory), fileStatus, runtime, repository, budget, tuning, footer, changes.node);
+    help, loaded.node, recommendationBox, external, el("div", { class: "toolbar" }, choices, inventory), configs.node,
+    fileStatus, runtime, repository, budget, tuning, footer, changes.node);
   const planning = createPlan(applySuggestion);
   const content = el("div", { class: "local-layout", hidden: true }, server, setup, hardware, planning.node, lab.node, performance.node);
   panel.append(el("div", { class: "panel-head" }, el("h2", { text: "Local models" }), benchmarks, jump, el("span", { class: "spacer" }), updated, refresh), devices.node, state.node, content);
 
   const hardwareNow = () => previewHardware || data.hardware;
-  const selectedRuntime = () => installed(hardwareNow()).find((item) => item.id === runtimeId);
+  const unique = (rows, id) => rows.filter((item) => item.id === id).length === 1;
+  const detectedRuntimes = () => installed(hardwareNow()).filter((item) => !perModel() || unique(hardwareNow().runtimes, item.id));
+  const selectedRuntime = () => detectedRuntimes().find((item) => item.id === runtimeId);
+  const matchesFiles = (config, files) => MODEL_KEYS.every((key) => config[key] === files[key]
+    || key === "alias" && perModel() && !config.weights_id && config.preset !== "custom");
   function selectedWeights(config) {
+    if (perModel() && !unique(data.inventory ?? [], selectedFiles?.id)) return null;
     return data.inventory?.find((item) => item.id === selectedFiles?.id && item.complete && item.usable && item.settings
       && item.settings.mode === config.mode && item.settings.weights_id === config.weights_id
-      && MODEL_KEYS.every((key) => config[key] === item.settings[key]));
+      && matchesFiles(config, item.settings));
+  }
+
+  function loadSettings(config, message, item, trial = false) {
+    restore(config);
+    if (item) selectedFiles = item;
+    choices.open = false;
+    edit(null, !trial);
+    const missing = selectedFiles && !selectedWeights(config) || runtimeId && (!selectedRuntime()?.usable || selectedRuntime().engine !== config.engine);
+    const tuning = Object.entries(config.tuning).map(([key, value]) => `${key.replaceAll("_", " ")}: ${value}`);
+    const summary = [`${fmtInt(config.context)} tokens`, ...tuning].join(" · ");
+    const review = missing ? "Selected installation unavailable. Check the runtime and files before saving."
+      : hasDraft() ? "Preview the plan to check compatibility. Use Save changes separately." : "These settings already match the saved setup.";
+    loaded.say(`${message} ${summary}. ${review} Nothing was saved or started.`, missing ? "error" : "note");
+    if (trial) lengths.open = true;
+    loaded.node.focus({ preventScroll: true });
+    setup.scrollIntoView({ block: "start" });
+  }
+
+  function switchModel(matches, defaults, item) {
+    const one = matches.length === 1;
+    const message = one ? "Saved settings loaded into the draft." : matches.length
+      ? "Several configurations match. Using defaults. Choose one under Saved model configurations."
+      : "New draft with default settings.";
+    loadSettings(one ? matches[0] : defaults, message, item);
+  }
+
+  async function loadTrial(row) {
+    const { id } = row;
+    const stamp = data.config_stamp;
+    const before = revision;
+    const saved = data.settings;
+    const current = () => {
+      const rows = data.benchmark?.results;
+      return pendingTrial === current && before === revision && canSwitch() && !hasDraft()
+        && stamp === data.config_stamp && same(saved, data.settings) && data.benchmark?.state !== "unavailable"
+        && Array.isArray(rows) && unique(rows, id) && same(row, rows.find((entry) => entry.id === id));
+    };
+    const invalid = new Error("Review the benchmark and saved settings again.");
+    if (pendingTrial || !/^[a-f0-9]{64}$/.test(id) || !/^[a-f0-9]{64}$/.test(stamp)) throw invalid;
+    pendingTrial = current;
+    try {
+      if (!current()) throw invalid;
+      const response = await post("/local/benchmark/draft", { id, config_stamp: stamp }, { shouldSend: current });
+      if (!current() || response.id !== id || response.config_stamp !== stamp) throw invalid;
+      const config = managedConfig(response.settings, data);
+      if (!config || config.context !== row.context || config.engine !== row.engine || config.accelerator !== row.accelerator
+          || config.revision !== row.revision || !same(config.tuning, row.settings.tuning)
+          || ["preset", "model", "quant", "model_file", "vision", "projector", "runtime_id", "weights_id"].some((key) =>
+            Object.hasOwn(row.settings, key) && row.settings[key] !== config[key])) throw invalid;
+      const source = row.stale ? "Stale benchmark" : "Benchmark";
+      loadSettings(config, `${source}: requested settings loaded into the draft, not verified for this setup. Validate again.`, null, true);
+    } finally {
+      if (pendingTrial === current) pendingTrial = null;
+    }
   }
 
   function useModel(item) {
@@ -494,6 +583,19 @@ export function createLocalInference(panel) {
     if (!item.complete || !item.usable || !item.id || config?.mode !== "managed" || config.engine === "auto"
         || config.weights_id !== (item.source === "managed" ? "" : item.id)
         || !data.presets.some((entry) => entry.id === config.preset)) return;
+    if (perModel()) {
+      if (!canSwitch()) return;
+      if (!unique(data.inventory, item.id)) {
+        loaded.say("Multiple installations share this ID. Detect hardware again before selecting these files.", "error");
+        loaded.node.focus();
+        return;
+      }
+      const matches = configs.matches((row) => row.weights_id === config.weights_id && matchesFiles(row, config));
+      const next = freshModel(config.preset);
+      for (const key of [...MODEL_KEYS, "weights_id"]) next[key] = config[key];
+      switchModel(matches, next, item);
+      return;
+    }
     const next = { ...data.settings, mode: "managed", weights_id: config.weights_id,
       accelerator: "auto", gpu_layers: -1, tuning: {}, memory_override: false, auto_update: false, autostart: false,
       runtime_id: data.settings.engine === config.engine ? runtimeId : "" };
@@ -509,7 +611,7 @@ export function createLocalInference(panel) {
 
   let sourceList;
   function showSources(config) {
-    const rows = remote ? [] : installed(hardwareNow()).filter((item) => item.usable);
+    const rows = remote ? [] : detectedRuntimes().filter((item) => item.usable);
     const selected = rows.find((item) => item.id === runtimeId && item.engine === config.engine);
     const missing = runtimeId && !selected;
     const choices = [["", "Neura-managed"], ...rows.map((item) => [item.id, runtimeLabel(item, hardwareNow().runtimes)])];
@@ -585,8 +687,10 @@ export function createLocalInference(panel) {
     runtimeId = saved.runtime_id || "";
     weightsId = saved.weights_id || "";
     selectedFiles = weightsId ? { id: weightsId, settings: saved, source: data.inventory?.find((item) => item.id === weightsId)?.source } : data.inventory?.find((item) => item.source === "managed"
-      && saved.mode === "managed" && item.settings && MODEL_KEYS.every((key) => saved[key] === item.settings[key]));
-    options.setTuning(saved.tuning);
+      && saved.mode === "managed" && item.settings && matchesFiles(saved, item.settings));
+    choosingModel = false;
+    loaded.say("");
+    options.setTuning(saved.tuning, perModel());
     mode = saved.mode;
     preset = saved.preset;
     for (const [key, input] of Object.entries(inputs)) {
@@ -612,7 +716,7 @@ export function createLocalInference(panel) {
     const managed = mode === "managed";
     const config = { ...saved, ...ids, mode, preset: managed ? preset : saved.mode === "external" ? saved.preset : "custom",
       model: (managed ? inputs.repository : inputs.model).value.trim(), vision: inputs.vision.checked };
-    if (config.preset === "custom" || managed && selectedFiles) config.alias = inputs.alias.value.trim();
+    if (config.preset === "custom" || managed && (selectedFiles || perModel())) config.alias = inputs.alias.value.trim();
     config.profile = inputs.profile.value;
     config.tools = inputs.tools.checked;
     config.structured = inputs.structured.checked;
@@ -625,7 +729,7 @@ export function createLocalInference(panel) {
       const gguf = config.engine === "llama" || config.engine === "auto";
       config.model_file = gguf ? inputs.model_file.value.trim() : "";
       config.projector = gguf && config.vision ? inputs.projector.value : "auto";
-      config.quant = gguf ? inputs.quant.value.trim() : config.engine === saved.engine ? saved.quant : "";
+      config.quant = gguf || perModel() ? inputs.quant.value.trim() : config.engine === saved.engine ? saved.quant : "";
       config.auto_update = !runtimeId && inputs.auto_update.checked;
       config.autostart = inputs.autostart.checked;
     } else {
@@ -642,11 +746,11 @@ export function createLocalInference(panel) {
     }
     for (const key of Object.keys(LIMITS)) {
       if (!managed && (key === "gpu_layers" || MANAGED_TIMERS.includes(key))) continue;
-      if (key === "gpu_layers" && config.engine !== "llama" && config.engine !== "auto") {
+      if (key === "gpu_layers" && config.engine !== "llama" && config.engine !== "auto" && !(managed && perModel())) {
         config.gpu_layers = config.engine === saved.engine ? saved.gpu_layers : -1;
         continue;
       }
-      if (runtimeId && ["install_timeout", "upgrade_timeout"].includes(key) || weightsId && key === "download_timeout") continue;
+      if (!perModel() && (runtimeId && ["install_timeout", "upgrade_timeout"].includes(key) || weightsId && key === "download_timeout")) continue;
       config[key] = inputs[key].value === "" ? NaN : Number(inputs[key].value);
     }
     return config;
@@ -681,7 +785,10 @@ export function createLocalInference(panel) {
     }
   }
 
-  function edit(event) {
+  function edit(event, switching = false) {
+    choosingModel = switching;
+    pendingTrial = null;
+    loaded.say("");
     previewed = null;
     previewHardware = null;
     if (event?.target === inputs.url) clearDiscovery();
@@ -693,7 +800,7 @@ export function createLocalInference(panel) {
     changes.say("");
     if (selectedFiles && mode === "managed") {
       const config = draft();
-      if (MODEL_KEYS.some((key) => selectedFiles.settings[key] !== config[key])) {
+      if (!matchesFiles(config, selectedFiles.settings)) {
         releaseFiles();
         changes.say("Model changed. Local files deselected. Starting may download model files.");
       }
@@ -847,8 +954,8 @@ export function createLocalInference(panel) {
     planning.node.inert = busy || stale;
     setText(start, !config.runtime_id && launchAction(choice) || "Start server");
     const restricted = stopOnly(remote, data.settings);
-    const blocked = busy || stale || data.active > 0 || data.queued > 0 || data.benchmark?.busy || ["stopping", "downloading"].includes(data.state)
-      || ["running", "cancelling"].includes(data.benchmark?.state);
+    const blocked = occupied();
+    configs.update(perModel() ? data : null, managed && perModel(), blocked || data.state === "starting" || dirty && !choosing);
     const running = data.state === "ready" || data.state === "starting";
     actions.hidden = data.settings.mode !== "managed";
     start.hidden = running;
@@ -879,6 +986,9 @@ export function createLocalInference(panel) {
     }
     host ??= destination();
     if (!host || host !== destination()) throw new Error("The setup device changed. Reload to review its settings.");
+    if (perModel() && ["host", "device", "host_id", "device_id"].some((key) => !same(data[key], snapshot[key]))) {
+      throw new Error("The setup device changed. Reload to review its settings.");
+    }
     const changed = data && !same(settings, data.settings);
     const keep = changed && !saved && !same(draft(), data.settings);
     data = snapshot;
@@ -921,6 +1031,7 @@ export function createLocalInference(panel) {
     state.hide();
     setText(updated, `Updated ${fmtTime(new Date())}`);
     sync(true);
+    if (pendingTrial && !pendingTrial()) pendingTrial = null;
   }
 
   async function load() {
@@ -932,6 +1043,7 @@ export function createLocalInference(panel) {
       if (before === revision) render(snapshot);
     } catch (error) {
       if (before !== revision) return;
+      pendingTrial = null;
       server.hidden = stale = true;
       if (!remote) devices.update(null);
       state.error(error.status === 404 ? "Update the proxy to use Local models." : error.message, () => watch.now());

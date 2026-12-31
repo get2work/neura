@@ -378,7 +378,7 @@ function receiving(active, refresh) {
       if (row && !row.online && !row.waiting) {
         fill(catalogue, note("This device may be unreachable or running an older version. Open Neura there, check for updates and refresh."));
       } else if (row && (row.waiting || !row.revision || !row.tools.length)) {
-        fill(catalogue, note(`No shared tools. On ${row.name}, open MCP, click Share on a server, select this computer, then click Share all eligible and confirm.`));
+        fill(catalogue, note(`No shared tools. On ${row.name}, open MCP, click Share tools on a server, select this computer, then click Share all eligible and confirm.`));
       } else if (row) {
         const grouped = groups(row.tools);
         const servers = grouped.map(([server, names]) => {
@@ -489,11 +489,11 @@ function activity(rows) {
     el("span", { class: "spacer" }), fmtDuration(row.duration_ms), row.status === "ok" ? badge("OK", "ok") : badge("Error", "bad")));
 }
 
-export function createPairedMcp({ onManage } = {}) {
+export function createPairedMcp({ onManage, onPeers } = {}) {
   const node = el("section", { class: "card paired-mcp", "aria-label": "Paired MCP tools" });
   if (!globalThis.location || !onThisComputer()) {
     node.append(el("h3", { text: "Share MCP tools" }), note(LOCAL));
-    return { node, show() {}, hide() {}, servers() {}, changed() {}, share() {}, unsaved: () => false };
+    return { node, show() {}, hide() { onPeers?.([]); }, servers() {}, changed() {}, share() {}, unsaved: () => false };
   }
   let revision = 1;
   let ready = false;
@@ -552,6 +552,7 @@ export function createPairedMcp({ onManage } = {}) {
       }
       pendingServer = null;
       setText(state, "");
+      onPeers?.(data.peers);
     } catch (error) {
       if (attempt !== revision) return;
       revision++;
@@ -560,6 +561,7 @@ export function createPairedMcp({ onManage } = {}) {
       showPanes(false);
       empty.hidden = log.hidden = true;
       setText(state, failure(error, "Could not check sharing. Refresh tools to try again."));
+      onPeers?.([]);
     } finally {
       reload.disabled = false;
     }
@@ -587,6 +589,7 @@ export function createPairedMcp({ onManage } = {}) {
       revision++;
       ready = false;
       showPanes(false);
+      onPeers?.([]);
     },
   };
 }
