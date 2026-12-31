@@ -7,6 +7,7 @@ import { icon } from "./icons.js";
 import { sparkline } from "./charts.js";
 import { rowLimit, limitName } from "./limits.js";
 import { movesOf, movesDetail, learnFor, nameOf, requestAccount } from "./rotation.js";
+import { createTokenTotals } from "./token_totals.js";
 
 // [label, class, sort key]: a sort key makes the header a button that sorts by it.
 const COLUMNS = [
@@ -236,11 +237,14 @@ export function createRequests(panel) {
     panel.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   } });
 
+  const totals = createTokenTotals();
+
   panel.append(
     el("div", { class: "panel-head" },
       el("div", { class: "panel-title" }, el("h2", { text: "Requests" }),
         el("p", { class: "panel-sub", text: "The newest 200 requests from your agents. Prompts and replies are never kept." })),
       el("span", { class: "spacer" }), updated),
+    totals.node,
     el("div", { class: "toolbar toolbar-panel" }, el("div", { class: "search-box" }, icon("search", { size: 16 }), search), views),
     state.node, summary, wrap, filteredEmpty, foot, fresh,
   );
@@ -621,6 +625,7 @@ export function createRequests(panel) {
           .then((learned) => learned && render(latest));
       }
       setText(updated, `Updated ${fmtTime(new Date())}`);
+      totals.refresh(); // not awaited: the next read of the requests must not wait for it
     } catch (error) {
       if (hasData) setText(updated, `Not updated: ${error.message}`);
       else state.error(error.message, () => {

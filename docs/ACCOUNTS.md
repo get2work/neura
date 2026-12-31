@@ -283,7 +283,7 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
 
 - **`wait`** (the one to pick): requests behind the same captcha share one wait, at most 3 minutes from when it appeared. If you solve it in time they go on in their chats. If not they move, and later requests move at once until it is solved.
 - **`now`**: requests move at once.
-- **The captcha is always yours to solve.** It stays open in its account's Chrome, and `/health` and the dashboard show it until it is solved, also after the 3 minutes. The alert on your phone opens that account's page. For the same captcha it goes out once in 3 minutes, however often clients ask again; one that did not get through is sent again. The sound stops after the 3 minutes.
+- **A person solves every captcha**, at the computer where it appears. It stays open in its account's Chrome, and `/health` and the dashboard show it until it is solved, also after the 3 minutes. The alert on your phone opens that account's page. For the same captcha it goes out once in 3 minutes, however often clients ask again; one that did not get through is sent again. The sound stops after the 3 minutes.
 - **Nobody else can take a later request** (the other account is at its limit, say): it waits for you at that captcha, and you are led there again: its window comes forward, the sound goes on while somebody waits, and one more alert goes to your phone, for all requests that wait together. When clients give up and come back, the sound goes on again; the window and the alert come again after another 3 minutes, and the window also when another account's came forward meanwhile.
 - If two accounts need you, the second window comes to the front once the first is done or its 3 minutes are over; a click on the dashboard brings either one at once.
 - With no other account to go to, a request waits for you in both settings. So does one that may not move (`X-Qwen-Account`, a group with one account, no group); its captcha is no longer shown once it gave up.
@@ -388,7 +388,7 @@ Removing does not delete anything at Qwen. Chats, and projects that a move creat
 
 ### Per account
 
-Each account has its own Chrome (started at its sign-in or first request; when the proxy ends, it closes the ones it started), limits, captchas and blocks, automatic log-in, model list, projects, chat reuse, sending pace, and its own record of refused Qwen Code cache markers. A captcha or limit on one does not stop another.
+Each account has its own Chrome (started at its sign-in or first request; when the proxy ends, it closes the ones it started), limits, captchas and blocks, automatic log-in, model list, projects, chat reuse, sending pace, and its own record of refused Qwen Code cache markers. A captcha or limit on one does not stop another. Neura [simulates mouse movement](GUIDE.md#running-unattended) in the Qwen tab of each account it uses, on by default (`QWEN_PROXY_ACTIVITY=0` switches it off for all).
 
 `QWEN_PROXY_MAX_CONCURRENT`, `QWEN_PROXY_MIN_INTERVAL`, `QWEN_PROXY_NEWCHAT_JITTER` and `QWEN_PROXY_MAX_PER_MINUTE` count per account. `QWEN_PROXY_ACCOUNT_GAP` (0.5 s) is the least time between web chats of two different accounts.
 

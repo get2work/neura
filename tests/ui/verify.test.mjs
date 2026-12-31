@@ -76,7 +76,7 @@ test("#verify shares the heartbeat and manual banner controls, without dashboard
   assert.deepEqual(buttons(), ["Refresh status"]);
   focus.click();
   recheck.click();
-  health.captcha = { pending: true, remaining: 99 };
+  health.captcha = { pending: true, remaining: 99, solver: { solving: true } }; // an older server's solver is ignored
   await tick();
   assert.match(heading(), /Waiting for you/);
   assert.ok(visible(alerts));

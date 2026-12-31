@@ -1,4 +1,4 @@
-"""This computer's optional ntfy title and opt-in verification status. No browser or ntfy server."""
+"""This computer's label in ntfy alerts and opt-in verification status. No browser or ntfy server."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,7 +58,7 @@ async def test_manual_handoff_and_scheduled_login_use_only_this_computers_label(
     assert [post["headers"] for _, post in publisher.posts] == [
         {"Title": "CAPTCHA needed - Flow Z13"}, {"Title": "Login needed - Flow Z13"}]
     assert [post["data"] for _, post in publisher.posts] == [
-        "Please complete verification in Chrome.", "Please log in to Qwen in Chrome."]
+        "Solve it on Flow Z13, in Chrome.", "Log in to Qwen on Flow Z13, in Chrome."]
     assert "Private" not in str(publisher.posts)
 
 
@@ -84,6 +84,16 @@ def test_live_updates_confirm_before_sharing_and_reset_independently(page, publi
     assert here.post(ALERTS + "/off").json()["share_verification"] is True
     assert here.save(SHARE, "false").json()["applied"]
     assert here.get(ALERTS)["share_verification"] is False and not get_settings().ntfy_device
+
+
+def test_the_page_shows_the_name_that_alerts_use_and_can_turn_it_off(page, publisher, monkeypatch):
+    monkeypatch.setattr(phone_alert, "computer_name", lambda: "Desk-7")
+    here = page(Settings(ntfy_url=TOPIC))
+    for save, device in ((None, "Desk-7"), ("Flow Z13", "Flow Z13"), ("", ""), (None, "Desk-7")):
+        assert here.save(DEVICE, save, confirm=True).json()["applied"]
+        assert here.get(ALERTS)["device"] == device and here.post(ALERTS + "/test").json()["ok"]
+        assert publisher.posts[-1][1]["headers"] == {"Title": f"CAPTCHA test - {device}" if device else "CAPTCHA test"}
+    assert page(Settings(ntfy_url=TOPIC), "stranger").get(ALERTS)["device"] is None
 
 
 def test_alert_controls_report_only_the_overridden_fields(page, monkeypatch):

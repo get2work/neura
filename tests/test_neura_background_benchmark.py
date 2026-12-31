@@ -157,7 +157,7 @@ async def test_background_optimization_leaves_cloud_and_selected_peer_available(
                   quality_version=quality.VERSION)
     monkeypatch.setattr(quality, "evaluate", AsyncMock(return_value=scores))
     monkeypatch.setattr(hardware, "detect", host.copy)
-    monkeypatch.setattr(telemetry, "sample", lambda: {"pressure": "normal"})
+    monkeypatch.setattr(telemetry, "sample", lambda benchmark=False: {"pressure": "normal"})
     monkeypatch.setattr(service, "_inventory", list)
     monkeypatch.setattr(weights, "cached", lambda config, engine, root: True)
     monkeypatch.setattr(managed, "Managed", Engine)

@@ -7,7 +7,6 @@ import asyncio
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -415,23 +414,21 @@ async def test_what_a_loop_that_is_gone_left_behind_stops_nothing(windows):
     await until(lambda: w.raised == ["a", "b"])
 
 
-async def test_what_needs_no_person_brings_no_tab_over_the_window_in_use(windows, monkeypatch):
-    """The solver, and the end of a login the proxy did itself."""
+async def test_what_needs_no_person_brings_no_tab_over_the_window_in_use(windows):
+    """The end of a login the proxy did itself."""
     w = windows
-    monkeypatch.setattr(captcha, "_find_widget", AsyncMock(return_value={"state": "none"}))
 
-    async def both(window) -> int:
+    async def ends(window) -> int:
         window.sent.clear()
-        await captcha._solve(window, 1)
         popups = relogin._Popups(window)
         popups._ids = ["popup"]
         await popups.close(targets=True)
         return window.sent.count("Page.bringToFront")
 
-    assert await both(w.b) == 2
+    assert await ends(w.b) == 1
     w.a.wait()
     await until(lambda: w.raised == ["a"])
-    assert await both(w.b) == 0 and await both(w.a) == 2
+    assert await ends(w.b) == 0 and await ends(w.a) == 1
     w.a.kind = None
     await until(lambda: not captcha._state(w.a).pending)
-    assert await both(w.b) == 2
+    assert await ends(w.b) == 1

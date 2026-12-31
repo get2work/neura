@@ -108,9 +108,8 @@ _GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
      ("QWEN_PROXY_MLX_MODE", "QWEN_PROXY_MLX_MODEL", "QWEN_PROXY_MLX_PORT", "QWEN_PROXY_MLX_URL",
       "QWEN_PROXY_MLX_MODEL_ID", "QWEN_PROXY_MLX_TIMEOUT", "QWEN_PROXY_MLX_AUTO_UPDATE", "QWEN_PROXY_MLX_REVIEW")),
     ("Captchas", "What happens when Qwen shows a captcha or blocks, and how the Qwen tab is kept looking active.",
-     ("QWEN_PROXY_CAPTCHA_SOLVE", "QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS", "QWEN_PROXY_CAPTCHA_SOUND",
-      "QWEN_PROXY_CAPTCHA_FOCUS", "QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET", "QWEN_PROXY_NTFY_DEVICE",
-      "QWEN_PROXY_SHARE_VERIFICATION", "QWEN_PROXY_BACKOFF", "QWEN_PROXY_BLOCK_BACKOFF", "QWEN_PROXY_ACTIVITY")),
+     ("QWEN_PROXY_CAPTCHA_SOUND", "QWEN_PROXY_CAPTCHA_FOCUS", "QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET",
+      "QWEN_PROXY_NTFY_DEVICE", "QWEN_PROXY_SHARE_VERIFICATION", "QWEN_PROXY_BACKOFF", "QWEN_PROXY_BLOCK_BACKOFF", "QWEN_PROXY_ACTIVITY")),
     ("Pacing", "How many requests go to Qwen at once and how quickly, to stay clear of its limits.",
      ("QWEN_PROXY_MAX_CONCURRENT", "QWEN_PROXY_MIN_INTERVAL", "QWEN_PROXY_NEWCHAT_JITTER",
       "QWEN_PROXY_MAX_PER_MINUTE", "QWEN_PROXY_ACCOUNT_GAP")),
@@ -958,6 +957,15 @@ def install_dashboard(
         if not _trusted_caller(request, reads=True):  # like the other routes: the added accounts are not named
             report["accounts"] = [account for account in report["accounts"] if account["account"] == DEFAULT]
         return report
+
+    @router.get("/ui/api/usage/tokens")
+    async def usage_tokens(request: Request) -> dict[str, Any]:
+        from ..send_log import SENDS
+        from .app import _trusted_caller
+
+        if not _trusted_caller(request, reads=True):  # one sum over all accounts: it cannot be cut down to the default one
+            raise Forbidden("The token totals are only shown to this computer or a trusted WireGuard peer.")
+        return await asyncio.to_thread(SENDS.tokens)
 
     @router.get("/ui/api/update")
     async def update() -> dict[str, Any]:

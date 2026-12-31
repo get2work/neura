@@ -64,8 +64,7 @@ class StallWatch:
         if self.last is None:
             return
         now = timings.clock()
-        captcha = self.account.captcha
-        if captcha.pending or captcha.solving:
+        if self.account.captcha.pending:
             self.last = now
             return
         quiet = now - self.last

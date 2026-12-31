@@ -49,7 +49,6 @@ async def office(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(phone_alert, "schedule", lambda *about: world.alerts.append(1))
     minutes(monkeypatch, SECONDS)
     monkeypatch.setattr(captcha, "_KEEP_POLL", 0.005)
-    monkeypatch.setattr(captcha, "solve_attempts", lambda: 0)
     use(rotate=True, rotate_captcha="now")
     for config in world.configs:
         RUNTIMES.web(config)                                                          # so that their state can be watched

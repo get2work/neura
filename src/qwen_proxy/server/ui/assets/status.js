@@ -24,7 +24,6 @@ const TILES = [
   ["context", "Largest model context"],
   ["project", "Last project"],
   ["captcha", "Captcha"],
-  ["solver", "Captcha auto-solve"],
   ["timing", "Typical chat turn"],
 ];
 
@@ -365,14 +364,7 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
       [lastProject?.source ? `from ${lastProject.source}` : null, project.name ? `default ${project.name}` : "no default"].filter(Boolean).join(", "),
       null);
 
-    const captcha = health.captcha ?? {};
-    const solver = captcha.solver ?? {};
-    showCaptcha(captcha);
-    if (!solver.enabled && !solver.attempts) tile("solver", "Off", "QWEN_PROXY_CAPTCHA_SOLVE is off; every captcha waits for you");
-    else tile("solver", `${fmtInt(solver.solved ?? 0)} solved, ${fmtInt(solver.failed ?? 0)} failed`,
-      [`${fmtInt(solver.attempts ?? 0)} drags`, `${fmtInt(solver.handed_to_human ?? 0)} left to you`,
-        solver.last ? `last: ${solver.last}` : null, solver.enabled ? null : "now off"].filter(Boolean).join(", "),
-      solver.failed ? "warn" : null);
+    showCaptcha(health.captcha ?? {});
 
     // /health.timing: medians over the latest 50 chat requests with a timing; null fields before the first.
     const timing = health.timing ?? {};
@@ -400,8 +392,8 @@ export function createStatus(panel, { refresh, onChecks, openSettings, hero = nu
         else tile("captcha", "Web cooldown", `${left ? `Retry in ${left}` : "Web sends paused"} · ${history}`, "bad");
       });
     } else {
-      tile("captcha", captcha.pending ? (captcha.solver?.solving ? "Solving the slider" : "Waiting for you") : "None pending",
-        history, captcha.pending ? "warn" : null);
+      tile("captcha", captcha.pending ? "Waiting for you" : "None pending", history,
+        captcha.pending ? "warn" : null);
     }
   }
 

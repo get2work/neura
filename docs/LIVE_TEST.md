@@ -166,7 +166,7 @@ Neura has no pretend limit. This check starts a conversation on account 2 and th
 neura live-check alerts
 ```
 
-Without phone alerts it only tests the sound. **You should see** `CAPTCHA test` on the phone. That test alert opens no page of an account, so the check shows you the address that a real one would open.
+Without phone alerts it only tests the sound. **You should see** `CAPTCHA test` on the phone, with the name of this computer unless you switched it off. That test alert opens no page of an account, so the check shows you the address that a real one would open.
 
 ### Step 7: Qwen Code with two logins
 

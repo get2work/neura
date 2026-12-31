@@ -1133,7 +1133,7 @@ async def test_the_log_is_only_for_the_person(world, caplog):
 async def test_the_person_is_asked_about_a_captcha_that_was_left_to_them(world, monkeypatch):
     state = world.account.captcha
     real = state.snapshot
-    monkeypatch.setattr(state, "snapshot", lambda: {**real(), "count": 1, "last_outcome": "solved", "solver": {"handed_to_human": 1}})
+    monkeypatch.setattr(state, "snapshot", lambda: {**real(), "count": 1, "last_outcome": "solved", "handed_to_human": 1})
     done = await with_person(world, "happened", did_the_RIGHT_Chrome="n")
     assert "account 2 met 1 captcha(s)" in done.to_send and "Left to you: 1" in done.to_send
     assert done.checks["happened"].result == "FAILED" and done.checks["happened"].signs == "i-++"

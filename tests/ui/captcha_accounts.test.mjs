@@ -6,7 +6,7 @@ import { loadDashboard } from "./assets.mjs";
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 const NOBODY = { pending: false };
 const WAITING = { pending: true, waited: 3, remaining: 170 };
-const SOLVING = { pending: true, solver: { solving: true } };
+const OLDER = { pending: true, solver: { solving: true } }; // from a server that still dragged the slider itself
 const BLOCKED = { pending: false, blocks: 1, blocked: { since: 100, remaining: 120 } };
 
 test("one banner names the account that waits, lists the others and acts on the one it names", async (t) => {
@@ -68,16 +68,17 @@ test("one banner names the account that waits, lists the others and acts on the 
     assert.deepEqual(sent("focus").at(-1), {});
   });
 
-  await t.test("who needs the person comes before a block and before the solver", async () => {
+  await t.test("a captcha that waits comes before a block, also one an older server says it is solving", async () => {
     work.captcha = BLOCKED;
-    await poll({ captcha: SOLVING });
+    await poll({ captcha: OLDER });
+    assert.match(slot.textContent, /^Account default: Qwen wants a captcha.*Also waiting for you: workShow the browser/);
+    await poll({ captcha: NOBODY });
     assert.match(slot.textContent, /^Account work: Verification blocked.*Retry in 2:00/);
-    assert.doesNotMatch(slot.textContent, /Also waiting/, "the solver needs nobody yet");
     home.captcha = WAITING;
     await poll();
     assert.match(slot.textContent, /^Account home: .*Also waiting for you: workShow the browser/);
     home.captcha = NOBODY;
-    await poll({ captcha: NOBODY });
+    await poll();
   });
 
   await t.test("the recheck is of the named account and leaves the default one's tile alone", async () => {

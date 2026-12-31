@@ -5,7 +5,7 @@ from dataclasses import asdict
 
 import pytest
 
-from qwen_proxy.local import optimizer, quality, results, tool_checks, workload
+from qwen_proxy.local import benchmark, optimizer, quality, results, tool_checks, workload
 from qwen_proxy.local.workload import measure as measure_stream
 from qwen_proxy.providers.errors import ProviderError
 from test_local_benchmark import rig  # noqa: F401
@@ -16,8 +16,13 @@ def context_load(fields):
     return {k: v for k, v in fields.items() if k.startswith(("context_cpu_", "context_gpu_"))}
 
 
+@pytest.fixture
+def own_polls(monkeypatch):
+    monkeypatch.setattr(benchmark, "_POLL", 3600)  # A stalled host must not add the benchmark's own sample.
+
+
 @pytest.mark.parametrize("gpu", [None, 0])
-async def test_context_load_only_during_stream(rig, monkeypatch, gpu):
+async def test_context_load_only_during_stream(rig, monkeypatch, own_polls, gpu):
     bench = await rig.ready("cpu")
     worker, = rig.live
     worker.url, worker.model, worker.api_key = "http://127.0.0.1/v1", "fixture", "fake"
@@ -58,7 +63,7 @@ async def test_context_load_only_during_stream(rig, monkeypatch, gpu):
 
 
 @pytest.mark.parametrize("short", [True, False])
-async def test_context_load_needs_a_full_counter_interval(rig, monkeypatch, short):
+async def test_context_load_needs_a_full_counter_interval(rig, monkeypatch, own_polls, short):
     bench = await rig.ready()
     measure = workload.measure
     live = []
@@ -83,7 +88,7 @@ async def test_context_load_needs_a_full_counter_interval(rig, monkeypatch, shor
     assert metrics["mean_power_w"] == (120 if short else 70)
 
 
-async def test_optimization_load_excludes_crossing_polls_quality_and_speed(rig, monkeypatch):
+async def test_optimization_load_excludes_crossing_polls_quality_and_speed(rig, monkeypatch, own_polls):
     bench = await rig.ready()
     measure, evaluate = workload.measure, quality.evaluate
     late, outside = [], []

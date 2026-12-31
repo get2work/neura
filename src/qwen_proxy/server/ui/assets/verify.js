@@ -77,8 +77,6 @@ export function createVerify(panel, { focusButton, recheckButton, note, refresh 
     setText(updated, `Updated ${fmtTime(new Date())}`);
     if (captcha?.blocked) {
       render("cooldown", "Web cooldown", `${who}The proxy paused web requests. Check Chrome for a verification prompt.`);
-    } else if (captcha?.solver?.solving) {
-      render("checking", "Check in progress", `${who}Wait for the proxy to finish. This page will tell you if it needs your help.`);
     } else if (captcha?.pending === true) {
       render("waiting", "Waiting for you", `${who}${captcha.login ? "Qwen needs you to log in. " : ""}Show Chrome on your Mac, then open Jump Desktop.`);
     } else if (solved) {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -31,6 +32,19 @@ def is_neura() -> bool:
             or (name == "__main__.py" and package == "neura")
             or (name == "tray.py" and package == "qwen_proxy")
             or os.environ.get("NEURA_ENTRY") == "neura")
+
+
+def system_name() -> str:
+    """This computer's whole name, which can go on with that of its network; "" when it has none."""
+    try:
+        return socket.gethostname()
+    except (OSError, ValueError):
+        return ""
+
+
+def computer_name() -> str:
+    """This computer's own name, as pairing offers it; "" when it has none."""
+    return system_name().split(".", 1)[0]
 
 
 def _has_data(root: Path) -> bool:

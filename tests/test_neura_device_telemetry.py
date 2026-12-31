@@ -85,7 +85,8 @@ def pdh(host, monkeypatch):
     hardware.platform.machine = lambda: "AMD64"
     monkeypatch.setattr(telemetry, "_kernel", Windows)
     monkeypatch.setattr(telemetry, "_pagefile", lambda: None)
-    monkeypatch.setattr(telemetry, "_windows_gpu", telemetry._WindowsGpu())
+    for gpu in ("_windows_gpu", "_benchmark_gpu"):
+        monkeypatch.setattr(telemetry, gpu, telemetry._WindowsGpu())
     api = Pdh()
 
     def load(name, winmode):

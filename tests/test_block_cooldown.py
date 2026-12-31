@@ -10,6 +10,7 @@ import pytest
 
 from fakes import FakeBackend
 from qwen_proxy import captcha
+from qwen_proxy.chat_cache import CACHE
 from qwen_proxy.contracts import ContentEvent, ErrorEvent
 from qwen_proxy.errors import CaptchaRequired, QwenBlocked
 from qwen_proxy.server.app import create_app
@@ -22,7 +23,9 @@ def clock(monkeypatch):
     clock = Clock()
     clock.now = 1_800_000_000.25
     monkeypatch.setattr(captcha, "CAPTCHA", captcha.CaptchaState(clock))
-    return clock
+    CACHE.clear()
+    yield clock
+    CACHE.clear()  # the request that succeeds leaves its chat for a follow-up
 
 
 def check_block(body, seconds, until):

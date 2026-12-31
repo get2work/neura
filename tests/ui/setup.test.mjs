@@ -355,19 +355,21 @@ const SHARE = "QWEN_PROXY_SHARE_VERIFICATION";
 test("a trusted host can label alerts and share a yes/no status independently while phone alerts are off", async (t) => {
   const body = settings();
   body.groups[2].settings.push(setting(DEVICE), setting(SHARE, { kind: "bool", input: "toggle", value: "false" }));
-  const alerts = { ...alertsOff(), device: "", share_verification: false };
+  const own = "DESKTOP-7"; // what the server names while no label is set
+  const alerts = { ...alertsOff(), device: own, share_verification: false };
   const p = await open(t, { "/settings": body, "/alerts": alerts }, "phone");
   const card = p.card("Phone alerts");
   for (const key of [DEVICE, SHARE]) assert.ok(card.contains(p.row(key)));
   const label = p.id("alert-device");
   const share = p.id("alert-share");
   assert.ok(label && share && p.shown(label) && p.shown(share));
-  assert.deepEqual([label.value, share.checked, p.posts()], ["", false, []]);
-  assert.match(card.textContent, /ntfy.*titles.*nonpersonal/i);
+  assert.deepEqual([label.value, share.checked, p.posts()], [own, false, []]);
+  assert.match(card.textContent, /ntfy.*titles and texts.*own name until you change it.*nonpersonal.*clear it to send none/i);
+  assert.doesNotMatch(card.textContent, /hostname/i);
   assert.match(card.textContent, /Share Qwen verification status.*all paired hubs.*yes or no/i);
   p.answers["/settings"] = ({ key, value }) => {
     if (key === SHARE) alerts.share_verification = value === "true";
-    if (key === DEVICE) alerts.device = value ?? "";
+    if (key === DEVICE) alerts.device = value ?? own;
     return { ok: true, applied: true };
   };
   p.type(label, "Flow Z13_2.0-A");
@@ -381,6 +383,9 @@ test("a trusted host can label alerts and share a yes/no status independently wh
   p.type(label, "");
   await p.press("Save label", card);
   assert.match(card.textContent, /Device label cleared/);
+  p.page.show();
+  await settle();
+  assert.deepEqual([label.value, p.page.unsaved()], ["", []], "no name is a choice, not the computer's own again");
   p.type(share, false);
   await settle();
   assert.match(card.textContent, /Verification sharing is off/);
@@ -390,8 +395,93 @@ test("a trusted host can label alerts and share a yes/no status independently wh
   await settle();
   assert.deepEqual([share.checked, label.value], [true, "Workstation"]);
   assert.doesNotMatch(card.textContent, /Verification sharing is off|Device label cleared/);
-  assert.deepEqual(p.posts(), [[SHARE, "true"], [DEVICE, "Flow Z13_2.0-A"], [DEVICE, null], [SHARE, "false"]]
+  assert.deepEqual(p.posts(), [[SHARE, "true"], [DEVICE, "Flow Z13_2.0-A"], [DEVICE, ""], [SHARE, "false"]]
     .map(([key, value]) => ["/settings", { key, value }]));
+});
+
+test("a cleared label is no name, not the default: card and row say so after a reload, and one button brings the computer's name back", async (t) => {
+  const body = settings();
+  const stored = setting(DEVICE, { placeholder: "Flow Z13" });
+  body.groups[2].settings.push(stored);
+  const alerts = alertsOn({ device: "DESKTOP-7", share_verification: false });
+  const server = { "/settings": body, "/alerts": alerts };
+  const answer = ({ value }) => {
+    Object.assign(stored, { value: value ?? "", source: value === null ? "default" : "config" });
+    alerts.device = value ?? "DESKTOP-7";
+    return { ok: true, applied: true };
+  };
+  const OWN = "Use this computer’s name";
+  /** What the card and the row of the same setting say. */
+  const said = (p) => {
+    const row = p.row(DEVICE);
+    const field = row.querySelector("input");
+    return { card: p.id("alert-device").value, button: p.buttons(p.card("Phone alerts")).includes(OWN), row: [field.value, field.getAttribute("placeholder") ?? field.placeholder],
+      line: row.querySelector(".setting-default").textContent, changed: !row.querySelector(".setting-changed").hidden, reset: !row.querySelector(".setting-reset").hidden };
+  };
+  const line = "default: this computer’s own name";
+  const byDefault = { card: "DESKTOP-7", button: false, row: ["", "This computer’s own name"], line, changed: false, reset: false };
+  const cleared = { card: "", button: true, row: ["", "No name"], line, changed: true, reset: true };
+
+  const p = await open(t, server, "phone");
+  p.answers["/settings"] = answer;
+  assert.deepEqual(said(p), byDefault);
+  p.type(p.id("alert-device"), "");
+  await p.press("Save label", p.card("Phone alerts"));
+  assert.deepEqual(said(p), cleared);
+
+  p.page.hide();
+  document.body.replaceChildren();
+  const again = await open(t, server, "phone"); // the page loaded anew
+  again.answers["/settings"] = answer;
+  assert.deepEqual(said(again), cleared);
+  again.type(again.id("alert-device"), "half typed");
+  await again.press(OWN);
+  assert.deepEqual(again.posts(), [["/settings", { key: DEVICE, value: null }]]);
+  assert.deepEqual(said(again), byDefault);
+  assert.match(again.card("Phone alerts").textContent, /Alerts use this computer’s own name again\./);
+  assert.deepEqual(again.page.unsaved(), []);
+  assert.equal(document.activeElement, again.id("alert-device"), "the button is gone, the focus is not");
+});
+
+test("the way back to the computer's name is not offered where the label is fixed, and a refusal keeps it", async (t) => {
+  const body = settings();
+  const stored = setting(DEVICE, { value: "", source: "env", overridden: true });
+  body.groups[2].settings.push(stored);
+  const alerts = alertsOn({ device: "", share_verification: false, overridden: { device: "in the environment" } });
+  const p = await open(t, { "/settings": body, "/alerts": alerts }, "phone");
+  const offered = () => p.buttons(p.card("Phone alerts")).includes("Use this computer’s name");
+  assert.equal(offered(), false);
+  Object.assign(stored, { source: "config", overridden: false });
+  alerts.overridden = {};
+  p.page.show();
+  await settle();
+  assert.equal(offered(), true);
+  p.answers["/settings"] = () => refusal(403, "not_allowed", "Not from here.");
+  await p.press("Use this computer’s name");
+  assert.match(p.card("Phone alerts").textContent, /Not saved: Not from here/);
+  assert.deepEqual([p.id("alert-device").value, offered()], ["", true]);
+  // A visitor who may not change it is not told whether one is set.
+  Object.assign(stored, { value: null, source: null, locked: true, locked_why: "not_allowed" });
+  Object.assign(alerts, { device: null, share_verification: null });
+  p.page.show();
+  await settle();
+  assert.deepEqual([offered(), p.row(DEVICE).querySelector(".setting-changed").hidden], [false, true]);
+});
+
+test("the label's row back to its default shows the computer's own name again", async (t) => {
+  const body = settings();
+  body.groups[2].settings.push(setting(DEVICE, { value: "Desk", source: "config" }));
+  const alerts = alertsOn({ device: "Desk", share_verification: false });
+  const p = await open(t, { "/settings": body, "/alerts": alerts }, "phone");
+  assert.equal(p.id("alert-device").value, "Desk");
+  p.answers["/settings"] = ({ value }) => {
+    alerts.device = value ?? "DESKTOP-7";
+    return { ok: true, applied: true };
+  };
+  p.row(DEVICE).querySelector(".setting-reset").click();
+  await settle();
+  assert.deepEqual(p.posts(), [["/settings", { key: DEVICE, value: null }]]);
+  assert.deepEqual([p.id("alert-device").value, p.page.unsaved()], ["DESKTOP-7", []]);
 });
 
 test("an invalid or refused label stays editable; an unsuccessful switch returns to the server state", async (t) => {

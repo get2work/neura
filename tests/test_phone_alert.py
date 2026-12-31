@@ -6,16 +6,16 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
 
 from fakes import FakeBackend
-from qwen_proxy import captcha, phone_alert
+from qwen_proxy import captcha, identity, phone_alert, settings_store
 from qwen_proxy.errors import QwenBlocked
+from qwen_proxy.ntfy_config import clean_device, validate_device
 from qwen_proxy.server.app import create_app
-from qwen_proxy.settings import Settings, set_settings
+from qwen_proxy.settings import Settings, load_settings, set_settings
 from test_b_captcha import FakePage
 
 TOPIC = "https://notify.example.org/SECRETunpredictabletopic"
@@ -68,6 +68,113 @@ def settings():
     return settings
 
 
+@pytest.fixture
+def computer(monkeypatch):
+    """``computer(name)``: what the system says this computer is called."""
+    monkeypatch.setattr(phone_alert, "computer_name", identity.system_name)
+    return lambda name: monkeypatch.setattr(identity.socket, "gethostname", lambda: name)
+
+
+async def alerts(settings, publisher) -> list[tuple[str, str]]:
+    """Title and text of a captcha, a login and a test alert, each sent the way it is in use."""
+    set_settings(settings)
+    before = len(publisher.posts)
+    await captcha.wait_for_human(FakePage(["puzzle", None]))
+    account = SimpleNamespace(id="browser-0123456789ab", label="SECRETlabel")
+    assert await phone_alert.schedule(settings, account, login=True)
+    assert (await phone_alert.send_test(settings))[0]
+    assert "SECRET" not in str([post for _, post in publisher.posts])
+    return [(post["headers"]["Title"], post["data"]) for _, post in publisher.posts[before:]]
+
+
+UNNAMED = [("CAPTCHA needed", "Please complete verification in Chrome."), ("Login needed", "Please log in to Qwen in Chrome."),
+           ("CAPTCHA test", "Test notification. No action needed.")]
+
+
+def named(device: str) -> list[tuple[str, str]]:
+    return [(f"CAPTCHA needed - {device}", f"Solve it on {device}, in Chrome."),
+            (f"Login needed - {device}", f"Log in to Qwen on {device}, in Chrome."),
+            (f"CAPTCHA test - {device}", f"Test notification from {device}. No action needed.")]
+
+
+async def test_without_a_label_every_alert_names_this_computer(settings, publisher, computer):
+    computer("FLOW-Z13.fritz.box")
+    assert await alerts(settings, publisher) == named("FLOW-Z13")
+
+
+async def test_a_label_wins_over_the_computers_name(settings, publisher, computer):
+    computer("Private")
+    settings.ntfy_device = "Flow Z13"
+    assert await alerts(settings, publisher) == named("Flow Z13")
+
+
+@pytest.mark.parametrize("label", ["", "Private@label"])
+@pytest.mark.parametrize("source", ["env", ".env", "config", "flag"])
+async def test_a_label_set_to_nothing_or_refused_never_gives_the_computers_name(publisher, computer, tmp_path, source, label):
+    computer("Private")
+    key, line = "QWEN_PROXY_NTFY_DEVICE", f"NEURA_NTFY_DEVICE='{label}'\n"
+    (tmp_path / (".env" if source == ".env" else "config.env")).write_text(line if source in (".env", "config") else "", encoding="utf-8")
+    settings = load_settings({key: label} if source == "flag" else {}, environ={key: label} if source == "env" else {},
+                             cwd=tmp_path, config_path=tmp_path / "config.env")
+    settings.ntfy_url, settings.captcha_sound, settings.captcha_focus = TOPIC, False, False
+    assert await alerts(settings, publisher) == UNNAMED
+
+
+async def test_config_set_turns_the_name_off_and_unset_brings_it_back(publisher, computer):
+    computer("Desk")
+    more = {"QWEN_PROXY_NTFY_URL": TOPIC, "QWEN_PROXY_CAPTCHA_SOUND": "0", "QWEN_PROXY_CAPTCHA_FOCUS": "0"}
+    settings_store.set_value("NEURA_NTFY_DEVICE", "")
+    assert await alerts(load_settings(more), publisher) == UNNAMED
+    assert settings_store.unset_value("NEURA_NTFY_DEVICE")
+    assert await alerts(load_settings(more), publisher) == named("Desk")
+
+
+@pytest.mark.parametrize("name, label", [
+    ("Jos\u00e9\u2019s MacBook Pro", "Joses MacBook Pro"), ("B\u00fcro/3\r\nClick: x", "Buro3Click x"), ("-_desk_-", "desk"),
+    ("x" * 63, "x" * 32), ("x" * 31 + "-y", "x" * 31),
+    ("", ""), ("---", ""), ("\u96fb\u8166", ""), ("\u96fb\u8166-1", ""), ("192", ""), ("ip-10-0-0-5", ""), ("\udcff", ""),
+])
+async def test_the_computers_name_is_cleaned_to_what_a_label_may_be(settings, publisher, computer, name, label):
+    assert clean_device(name) == validate_device(label) == label
+    computer(name)
+    assert await alerts(settings, publisher) == (named(label) if label else UNNAMED)
+
+
+@pytest.mark.parametrize("name", [
+    "host-192.168.1.20", "desk.192-168-1-20.lan", "192.168.1.20", "PC 10 0 0 5", "pc\uff11\uff10-0-0-5", "192/168/1/20-desk",
+    "ip-0a000005", "IP0A000005", "ip-0a-00-00-05", "0xC0A80114",
+    "2001-db8--1", "2001:db8::1", "fe80--1.ipv6-literal.net", "host-2001-db8-0-0-0-0-0-1", "2001-db8-a-b-c-d-e-f", "2001-db8--", "20010db8000000000000000000000001",
+    "MAC-00-1A-2B-3C-4D-5E", "mac001a2b3c4d5e", "desk-001a.2b3c.4d5e", "001A2B-3C4D5E", "00:1a:2b:3c:4d:5e", "x" * 40 + "-10-0-0-5",
+])
+async def test_a_name_that_carries_an_address_is_no_name(settings, publisher, computer, name):
+    computer(name)
+    assert await alerts(settings, publisher) == UNNAMED
+
+
+@pytest.mark.parametrize("name", [
+    "FLOW-Z13", "DESKTOP-1A2B3C4", "LAPTOP-1A2B3C4D", "WIN-4F2A9C1BDQ7", "MacBook-Pro-2", "mac-mini-3", "MacBook-Air--2", "PC-20261231",
+    "ubuntu-22-04-1", "iMac-2019-12-25", "Lab_7_3", "cafe",
+])
+async def test_an_ordinary_name_with_numbers_stays(settings, publisher, computer, name):
+    computer(name + ".fritz.box")
+    assert await alerts(settings, publisher) == named(name)
+
+
+async def test_a_label_the_user_typed_is_sent_as_it_is(settings, publisher, computer):
+    computer("Private")
+    settings.ntfy_device = "ip-10-0-0-5"
+    assert await alerts(settings, publisher) == named("ip-10-0-0-5")
+
+
+async def test_a_computer_that_cannot_tell_its_name_still_alerts(settings, publisher, computer, monkeypatch):
+    def unknown():
+        raise OSError("SECRET")
+
+    computer("")
+    monkeypatch.setattr(identity.socket, "gethostname", unknown)
+    assert await alerts(settings, publisher) == UNNAMED
+
+
 async def test_only_first_handoff_per_episode(settings, publisher, monkeypatch):
     monkeypatch.setattr(FakePage, "target_id", "tab", raising=False)      # the same one for every page object
 
@@ -89,12 +196,7 @@ async def test_only_first_handoff_per_episode(settings, publisher, monkeypatch):
     assert "User-Agent" in options["skip_auto_headers"]
 
 
-async def test_no_alert_for_automatic_success_or_block(monkeypatch, settings, publisher):
-    settings.captcha_solve = True
-    monkeypatch.setattr(captcha, "_probe", AsyncMock(return_value={}))
-    monkeypatch.setattr(captcha, "_auto_solve", AsyncMock(return_value=True))
-    await captcha.wait_for_human(FakePage(["slider", None]))
-    assert captcha.CAPTCHA.last_outcome == "auto-solved"
+async def test_no_alert_for_a_block(settings, publisher):
     with pytest.raises(QwenBlocked):
         await captcha.wait_for_human(FakePage(["block"]))
     assert captcha.CAPTCHA.blocked

@@ -829,7 +829,7 @@ async def test_dashboard_apply_rechecks_memory_without_saving_the_trial(monkeypa
     worker.revision = "e" * 40
     monkeypatch.setattr(hardware, "detect", lambda: host.copy())
     monkeypatch.setattr(planning, "plan", _real_plan)
-    monkeypatch.setattr(telemetry, "sample", lambda: {"pressure": "normal"})
+    monkeypatch.setattr(telemetry, "sample", lambda benchmark=False: {"pressure": "normal"})
     monkeypatch.setattr(workload, "measure", AsyncMock(return_value={"total_ms": 900, "prompt_tps": 30}))
     async with page() as (http, headers, local):
         await local.change("save", settings=MANAGED, confirm=True)
@@ -855,7 +855,7 @@ async def test_real_benchmark_result_reaches_planner_and_stale_measurement_canno
     worker.revision = "e" * 40
     monkeypatch.setattr(hardware, "detect", lambda: host)
     monkeypatch.setattr(planning, "plan", _real_plan)
-    monkeypatch.setattr(telemetry, "sample", lambda: {"pressure": "normal"})
+    monkeypatch.setattr(telemetry, "sample", lambda benchmark=False: {"pressure": "normal"})
     monkeypatch.setattr(workload, "measure", AsyncMock(return_value={"total_ms": 900, "generation_tps": 30}))
     async with page() as (http, headers, local):
         await local.change("save", settings=MANAGED, confirm=True)

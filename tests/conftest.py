@@ -136,6 +136,15 @@ def no_disk_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(send_log, "_SYNCHRONOUS", "OFF")
 
 
+@pytest.fixture(autouse=True)
+def no_computer_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Phone alerts name the computer they come from, and the one that runs the tests must not show in what they compare;
+    tests of the name give it one."""
+    from qwen_proxy import phone_alert
+
+    monkeypatch.setattr(phone_alert, "computer_name", lambda: "")
+
+
 @pytest.fixture
 def fake_transport() -> FakeTransport:
     return FakeTransport()

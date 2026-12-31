@@ -311,7 +311,7 @@ def _alerts(request: Request) -> dict[str, Any]:
         "changeable": allowed and _overridden(settings, TOPIC) is None,
         "message": _overridden(settings, TOPIC) if allowed else
         "Only this computer or a trusted WireGuard peer can change the phone alerts.",
-        "device": settings.ntfy_device if allowed else None,
+        "device": phone_alert.device_name(settings) if allowed else None,
         "share_verification": settings.share_verification if allowed else None,
         "overridden": {name: where for name, key in (("device", DEVICE), ("share_verification", SHARE))
                        if allowed and (where := _SOURCES.get(settings.winning_source(key)))},

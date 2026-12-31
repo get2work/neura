@@ -40,6 +40,7 @@ export function createAlerts({ changed, goTo }) {
   let requests = 0;
   let target = null; // the choice being saved
   let draft = null;
+  let labelled = false; // a label is set, if only to nothing: then alerts do not use the computer's own name
 
   const state = el("span", { class: "badge" });
   const says = el("span", { tabindex: "-1" });
@@ -58,7 +59,7 @@ export function createAlerts({ changed, goTo }) {
   const labelResult = outcome();
   labelResult.node.id = "alert-device-result";
   const shareResult = outcome();
-  const label = el("input", { id: "alert-device", class: "input", type: "text", placeholder: "Flow Z13", autocomplete: "off", spellcheck: "false",
+  const label = el("input", { id: "alert-device", class: "input", type: "text", placeholder: "No name", autocomplete: "off", spellcheck: "false",
     "aria-describedby": "alert-device-hint alert-device-result", oninput() {
       draft = label.value === data.device ? null : label.value;
       saveLabel.disabled = draft === null;
@@ -66,9 +67,10 @@ export function createAlerts({ changed, goTo }) {
       labelResult.say("");
     } });
   const saveLabel = el("button", { class: "btn", type: "submit", text: "Save label" });
+  const ownName = button("Use this computer’s name", () => saveOption(DEVICE, null));
   const labelForm = el("form", { class: "field", hidden: true, onsubmit: submitLabel },
-    el("label", { for: label.id, text: "Device label" }), el("div", { class: "setting-row" }, label, saveLabel),
-    el("p", { class: "inline-note", id: "alert-device-hint", text: "The ntfy server and all subscribers see this label in alert titles. Use a nonpersonal name or leave it blank. Neura won’t add your hostname." }), labelResult.node);
+    el("label", { for: label.id, text: "Device label" }), el("div", { class: "setting-row" }, label, saveLabel, ownName),
+    el("p", { class: "inline-note", id: "alert-device-hint", text: "The ntfy server and all subscribers see this label in alert titles and texts. It is this computer’s own name until you change it. Use a nonpersonal name, or clear it to send none." }), labelResult.node);
   const share = el("input", { id: "alert-share", type: "checkbox", role: "switch", class: "switch", autocomplete: "off",
     "aria-describedby": "alert-share-hint", onchange: () => saveOption(SHARE, String(share.checked)) });
   const shareLine = el("div", { class: "field", hidden: true }, el("label", { class: "check", for: share.id }, share, "Share Qwen verification status"),
@@ -107,7 +109,9 @@ export function createAlerts({ changed, goTo }) {
     draw();
   }
 
-  async function load() {
+  /** `settings`: the rows of GET /settings by key, when they were just read. */
+  async function load(settings) {
+    if (settings) labelled = (settings.get(DEVICE)?.source ?? "default") !== "default";
     if (absent || busy()) return;
     const own = ++reads;
     try {
@@ -201,6 +205,7 @@ export function createAlerts({ changed, goTo }) {
     const overrides = data.overridden ?? {};
     label.disabled = labelForm.hidden || Boolean(overrides.device);
     saveLabel.disabled = label.disabled || draft === null;
+    ownName.hidden = label.disabled || !labelled;
     share.checked = !shareLine.hidden && data.share_verification;
     share.disabled = shareLine.hidden || Boolean(overrides.share_verification);
     setText(elsewhere, [!labelForm.hidden && overrides.device && `Device label is set ${overrides.device}.`,
@@ -216,7 +221,7 @@ export function createAlerts({ changed, goTo }) {
       label.focus();
       return;
     }
-    saveOption(DEVICE, label.value || null);
+    saveOption(DEVICE, label.value);
   }
 
   function saveOption(key, value) {
@@ -236,8 +241,16 @@ export function createAlerts({ changed, goTo }) {
           if (answer.applied === false || answer.restart) {
             const note = answer.note ?? (answer.restart ? "restart required." : "another source of this setting wins.");
             result.say(`Saved, but not in use: ${note}`);
+          } else if (naming && value === null) {
+            labelled = false;
+            draft = null;
+            label.removeAttribute("aria-invalid");
+            const fresh = await get("/alerts").catch(() => null); // only the server knows that name
+            if (fresh) take(fresh);
+            result.say("Alerts use this computer’s own name again.", "ok");
           } else if (naming) {
-            data.device = value ?? "";
+            labelled = true;
+            data.device = value;
             if (label.value === data.device) result.say(value ? "Device label saved." : "Device label cleared.", "ok");
           } else {
             data.share_verification = value === "true";

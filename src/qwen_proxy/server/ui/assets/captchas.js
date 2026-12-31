@@ -1,10 +1,8 @@
 // Which account the captcha banner and the verification page are about. Each account has its own Chrome, captcha and login:
 // one account is shown, the others that need the person are listed with it. Only app.js draws and acts.
 
-const SOLVED = ["solved", "auto-solved"];
 const KEEP_MS = 12_000; // a status without the accounts, while accounts.json is just being replaced, changes nothing
 const isOpen = (captcha) => Boolean(captcha?.pending || captcha?.blocked);
-const needsPerson = (captcha) => Boolean(captcha?.blocked || (captcha?.pending && !captcha.solver?.solving));
 
 /** One account. A login that the proxy leaves to the person is shown like a captcha that waits. */
 function rowOf(id, label, own, login) {
@@ -26,8 +24,8 @@ export function createCaptchas() {
   const waited = new Map(); // id -> what was open there at the last look
   const solved = new Set(); // ids whose last one was solved while this page was open
 
-  // A captcha waits minutes at most, a block runs out by itself, and the solver may still not need anybody.
-  const rank = ({ id, captcha }) => (!needsPerson(captcha) ? 3 : id === chosen ? 0 : captcha.pending ? 1 : 2);
+  // A captcha waits minutes at most, and a block runs out by itself.
+  const rank = ({ id, captcha }) => (id === chosen ? 0 : captcha.pending ? 1 : 2);
 
   let added = []; // the accounts of the last status that had them
   let seen = 0;
@@ -45,7 +43,7 @@ export function createCaptchas() {
       if (isOpen(captcha)) {
         waited.set(id, captcha);
         solved.delete(id);
-      } else if (waited.delete(id) && (before.login ? login?.last === "by_person" : SOLVED.includes(captcha?.last_outcome))) {
+      } else if (waited.delete(id) && (before.login ? login?.last === "by_person" : captcha?.last_outcome === "solved")) {
         solved.add(id);
       }
     }
@@ -60,7 +58,7 @@ export function createCaptchas() {
     const rows = rowsOf(health, addedOf(health));
     look(rows);
     const page = opened ? rows.find(({ id }) => id === opened) : undefined;
-    if (!rows.some(({ id, captcha }) => id === chosen && needsPerson(captcha))) chosen = undefined;
+    if (!rows.some(({ id, captcha }) => id === chosen && isOpen(captcha))) chosen = undefined;
     const open = rows.filter(({ captcha }) => isOpen(captcha));
     // The one shown stays; else who has waited longest, whose Chrome is the one in front.
     open.sort((a, b) => rank(a) - rank(b) || (b.id === shown) - (a.id === shown) || since(a) - since(b));
@@ -71,7 +69,7 @@ export function createCaptchas() {
     shown = first.id;
     return {
       id: first.id, captcha: first.captcha, label: page || isOpen(first.captcha) || done(first) ? first.label : null,
-      solved: done(first), left, own: rows[0].own, others: open.filter((row) => row !== first && needsPerson(row.captcha)),
+      solved: done(first), left, own: rows[0].own, others: open.filter((row) => row !== first),
     };
   }
 

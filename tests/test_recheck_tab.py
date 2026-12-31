@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-
 import httpx
 import pytest
 
@@ -27,7 +25,7 @@ def forbidden(*args, **kwargs):
 
 @pytest.fixture
 async def web(chrome, monkeypatch):
-    set_settings(Settings(activity=0, backoff=0, captcha_solve=False))
+    set_settings(Settings(activity=0, backoff=0))
     clock = Clock()
     state = captcha.CaptchaState(clock)
     monkeypatch.setattr(captcha, "CAPTCHA", state)
@@ -164,15 +162,13 @@ async def test_no_clear_without_a_matching_block_record(web, blocked, change):
     assert state.blocked and len(blocked.started) == 1
 
 
-@pytest.mark.parametrize("change", ["waiting", "solving", "human", "detached", "closed", "replaced"])
+@pytest.mark.parametrize("change", ["waiting", "human", "detached", "closed", "replaced"])
 async def test_do_not_inspect_a_busy_missing_or_different_page(web, blocked, change, monkeypatch):
     transport, _ = web
     state = captcha.CAPTCHA
     seen = commands(blocked)
     if change == "waiting":
         state.begin()
-    elif change == "solving":
-        state._solve = asyncio.get_running_loop().create_future()
     elif change == "human":
         transport._humans = 1
     with monkeypatch.context() as patch:
@@ -184,7 +180,7 @@ async def test_do_not_inspect_a_busy_missing_or_different_page(web, blocked, cha
                 page.closed = False
                 page.send = forbidden
             patch.setattr(transport, "_page", page)
-        await check("verification" if change in ("waiting", "solving", "human") else "unavailable")
+        await check("verification" if change in ("waiting", "human") else "unavailable")
     assert not seen and state.blocked
 
 

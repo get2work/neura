@@ -11,13 +11,14 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from . import wireguard
-from .ntfy_config import validate_device, validate_topic
+from .identity import system_name as computer_name  # whole: clean_device has to see an address before it is cut
+from .ntfy_config import clean_device, validate_device, validate_topic
 from .settings import Settings
 
 if TYPE_CHECKING:
     from .account_runtime import WebAccount
 
-__all__ = ["send", "send_test", "schedule", "close"]
+__all__ = ["device_name", "send", "send_test", "schedule", "close"]
 
 log = logging.getLogger(__name__)
 _TIMEOUT = 4.0
@@ -41,23 +42,33 @@ def _click(settings: Settings, account: WebAccount | None = None) -> str | None:
     return f"http://{tunnel.ip}:{port}/ui#{page}" if tunnel else None
 
 
+def device_name(settings: Settings) -> str:
+    """The computer that alerts name: its label, or its own name while no label is set. "": they name none."""
+    try:
+        label = validate_device(settings.ntfy_device)
+    except ValueError:
+        return ""  # A bad label must not cost the person the alert.
+    # A label set to nothing is how a person keeps the computer's name off the ntfy server.
+    if label or settings.source_of("QWEN_PROXY_NTFY_DEVICE") != "default":
+        return label
+    return clean_device(computer_name())
+
+
 async def _publish(settings: Settings, account: WebAccount | None = None, *, test: bool = False, login: bool = False) -> int:
     """Publish once: the HTTP status of the ntfy server. Neither its reply nor what this raises is safe to log or show."""
     topic = validate_topic(settings.ntfy_url)
     if not topic:
         raise ValueError
     headers = {"Title": "CAPTCHA test" if test else "Login needed" if login else "CAPTCHA needed"}
-    try:
-        device = validate_device(settings.ntfy_device)
-    except ValueError:
-        device = ""  # A bad label must not cost the person the alert.
-    if device:
+    body = ("Test notification. No action needed." if test else "Please log in to Qwen in Chrome." if login
+            else "Please complete verification in Chrome.")
+    if device := device_name(settings):
         headers["Title"] += f" - {device}"
+        body = (f"Test notification from {device}. No action needed." if test else f"Log in to Qwen on {device}, in Chrome." if login
+                else f"Solve it on {device}, in Chrome.")
     click = _click(settings, account)
     if click:
         headers["Click"] = click
-    body = ("Test notification. No action needed." if test else "Please log in to Qwen in Chrome." if login
-            else "Please complete verification in Chrome.")
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_TIMEOUT), trust_env=False,
                                      cookie_jar=aiohttp.DummyCookieJar(), auto_decompress=False,
                                      skip_auto_headers={"User-Agent", "Accept-Encoding"}) as http:

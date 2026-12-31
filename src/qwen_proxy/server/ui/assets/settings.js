@@ -37,6 +37,10 @@ const OVERRIDE = {
   ".env": ["from .env", "Set in a .env file, which wins over the config file. The dashboard cannot change it."],
 };
 
+// Settings that, while not set, have a value the server works out: set to nothing is a choice of its own, not the default.
+// [the default in words, the empty field when not set, the empty field when set to nothing]
+const UNSET = { __proto__: null, QWEN_PROXY_NTFY_DEVICE: ["this computer’s own name", "This computer’s own name", "No name"] };
+
 const TRUE = new Set(["true", "1", "yes", "on"]);
 const INPUTS = new Set(["toggle", "select", "number", "text", "secret", "list"]);
 // settings.parse_value: a list splits on commas, a map's DIR=NAME pairs on semicolons. Pattern lists (regexes, which
@@ -357,7 +361,8 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
     row.waits = row.pending !== undefined || (s.pending ?? null) !== null && !s.overridden;
     syncRestart(row);
     const current = row.pending !== undefined ? row.pending ?? s.default : s.value;
-    const differs = row.input === "secret" ? Boolean(s.value) : !same(s, current, s.default) && (s.source !== "default" || row.pending !== undefined);
+    const unset = UNSET[s.key];
+    const differs = row.input === "secret" ? Boolean(s.value) : unset ? (s.source ?? "default") !== "default" || row.pending !== undefined : !same(s, current, s.default) && (s.source !== "default" || row.pending !== undefined);
     // Searched as the page shows it; nothing of a secret, not even that it is set.
     const now = s.kind === "secret" || row.input === "secret" ? "" : current ?? s.default ?? "";
     row.value = now === "" ? "" : display(s, now).toLowerCase();
@@ -365,7 +370,7 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
     row.changedMark.hidden = !differs;
     row.node.classList.toggle("is-changed", differs);
 
-    if (row.input !== "secret") setText(row.defaultText, `default: ${display(s, s.default)}`);
+    if (row.input !== "secret") setText(row.defaultText, `default: ${unset?.[0] ?? display(s, s.default)}`);
     row.reset.hidden = Boolean(s.locked || s.overridden) || row.input === "secret" || !differs
       || (s.source !== "config" && row.pending === undefined);
 
@@ -399,7 +404,7 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
     if (row.input === "select") ensureOption(row, value);
     row.original = value;
     if (!wasDirty) row.field.value = value;
-    if (row.input !== "select") row.field.placeholder = s.placeholder ?? "";
+    if (row.input !== "select") row.field.placeholder = unset?.[s.source === "default" ? 1 : 2] ?? s.placeholder ?? "";
     row.choices?.sync();
     showHint(row);
     syncSave(row);

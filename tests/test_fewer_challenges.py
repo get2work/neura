@@ -281,6 +281,54 @@ async def test_zero_turns_the_tick_off(chrome):
         await t.close()
 
 
+async def opened_tab(activity: dict) -> tuple[list, list[int], int, list[str]]:
+    """A Chrome without a Qwen tab: one is opened, a request runs, and ten minutes pass. The inputs of the opening alone,
+    then what the tab got in all."""
+    async with FakeChrome() as chrome:
+        ok(chrome)
+        t = transport_for(chrome, **activity)
+        clock = FakeTime(0.0)
+        t._sleep = clock.sleep
+        try:
+            assert await t.fetch_json("/api/v2/x") == {"success": True}
+            tab = chrome.tab()
+            opening, scrolls = list(tab.inputs), list(tab.scrolls)
+            await clock.reach(600)
+            assert tab.navigations == ["https://chat.qwen.ai/"] and len(tab.started) == 1 and tab.scrolls == scrolls
+            return opening, scrolls, tab.focuses, [method for method, _ in tab.inputs[len(opening):]]
+        finally:
+            await t.close()
+
+
+async def test_zero_sends_no_simulated_input_at_all_also_not_to_a_new_tab():
+    assert await opened_tab({"activity": 0}) == ([], [], 0, [])
+
+
+@pytest.mark.parametrize("activity", [{}, {"activity": 1}])
+async def test_any_other_value_warms_a_new_tab_up_as_ever(activity):
+    opening, scrolls, focuses, later = await opened_tab(activity)
+    assert [method for method, _ in opening] == ["Input.dispatchMouseEvent"] * 10 and scrolls == [260, -260]
+    for _, params in opening:
+        assert params.keys() == {"type", "x", "y"} and params["type"] == "mouseMoved"
+        assert 80 <= params["x"] <= 900 and 80 <= params["y"] <= 600
+    assert focuses and set(later) == {"Input.dispatchMouseEvent"}
+
+
+async def test_a_tick_that_waited_for_a_request_sends_nothing_once_it_is_switched_off(chrome):
+    t, clock, seen = await run_ticks(chrome, {"activity": 6}, 1)
+    try:
+        t._busy = 1
+        await clock.reach(clock.now + 60)                             # a tick is due and waits
+        tab = chrome.tab()
+        before = len(seen), len(tab.inputs), tab.focuses
+        t._cfg().activity = 0
+        t._busy = 0
+        await clock.reach(clock.now + 120)
+        assert (len(seen), len(tab.inputs), tab.focuses) == before
+    finally:
+        await t.close()
+
+
 async def test_the_tick_stops_on_close(chrome):
     t, clock, seen = await run_ticks(chrome, {"activity": 60}, 1)
     task = t._activity
@@ -355,28 +403,24 @@ async def test_the_tick_skips_a_captcha_on_the_page(chrome):
         await t.close()
 
 
-async def test_the_tick_waits_while_a_captcha_is_pending_or_being_solved(chrome):
+async def test_the_tick_waits_while_a_captcha_is_pending(chrome):
     t, clock, seen = await run_ticks(chrome, {"activity": 6}, 1)
-    solving = asyncio.get_running_loop().create_future()
     try:
-        for start, stop in ((lambda: CAPTCHA.begin(), lambda: CAPTCHA.end("solved")),
-                            (lambda: setattr(CAPTCHA, "_solve", solving), lambda: solving.set_result(None))):
-            start()
-            before = len(seen)
-            await clock.reach(clock.now + 120)
-            assert len(seen) == before
-            stop()
-            await clock.reach(clock.now + 60)
-            assert len(seen) > before
+        CAPTCHA.begin()
+        before = len(seen)
+        await clock.reach(clock.now + 120)
+        assert len(seen) == before
+        CAPTCHA.end("solved")
+        await clock.reach(clock.now + 60)
+        assert len(seen) > before
     finally:
         CAPTCHA.__init__()
         await t.close()
 
 
-async def test_a_movement_stops_when_the_auto_solver_starts(chrome):
+async def test_a_movement_stops_when_a_captcha_wait_starts(chrome):
     t, clock, seen = await run_ticks(chrome, {"activity": 6}, 1)
     tab = chrome.tab()
-    solving = asyncio.get_running_loop().create_future()
     real = tab.command
     first: list[int] = []
 
@@ -384,7 +428,7 @@ async def test_a_movement_stops_when_the_auto_solver_starts(chrome):
         out = real(conn, method, params)
         if method == "Input.dispatchMouseEvent" and not first:
             first.append(len(tab.inputs))
-            CAPTCHA._solve = solving                                  # the solver starts right after one step
+            CAPTCHA.begin()                                           # it appears right after one step
         return out
 
     tab.command = command
@@ -393,7 +437,6 @@ async def test_a_movement_stops_when_the_auto_solver_starts(chrome):
         await clock.reach(clock.now + 120)
         assert first and len(seen) <= before + 1 and len(tab.inputs) == first[0]  # one step went out, then nothing
     finally:
-        solving.cancel()
         CAPTCHA.__init__()
         await t.close()
 

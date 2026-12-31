@@ -17,7 +17,7 @@ Neura is independent of Qwen. Review the [disclaimer](#disclaimer) and [security
 - **[Dashboard](#dashboard)** at `http://127.0.0.1:8090/ui`: limits and health, requests with a timing breakdown, logs, projects, chats, MCP servers, models and settings, in light or dark mode, with a built-in chat.
 - **[File attachments](#file-attachments)** in chat requests: PDF, Word, Excel, PowerPoint, text and code files and images, uploaded to Qwen for you.
 - **[Qwen Projects](#qwen-projects).** File chats under a project, chosen per request by header, `model@project` or the system prompt's project folder.
-- **[Captcha handling](#captchas).** The Chrome window comes forward and beeps for you; an opt-in solver can drag Qwen's slider; [unattended mode](#running-unattended) makes captchas rarer.
+- **[Captcha handling](#captchas).** You solve every captcha, at the computer where it appears: its Chrome window comes forward and beeps for you. [Running unattended](#running-unattended) can make captchas rarer, among other things with simulated mouse movement in the Qwen tab.
 - **[MCP](#mcp) both ways.** Local agents can ask Qwen over Streamable HTTP at `/mcp`, and Qwen can use approved tools from your MCP servers.
 - **[Images, video and speech](#images-video-and-speech)** on OpenAI-style endpoints: text-to-image, image edits, text-to-video and text-to-speech.
 
@@ -119,7 +119,9 @@ flowchart LR
 
 **Your account, your responsibility.** Neura works with your own Qwen account and acts on your behalf. You alone are responsible for following Qwen's Terms of Service and usage policies. Automated or high-volume use can lead to rate limiting, restrictions, or suspension of your account.
 
-**Captchas go to you.** When Qwen shows a captcha, Neura brings the browser window forward and waits for a person to complete it. Only if you turn on `QWEN_PROXY_CAPTCHA_SOLVE` (off by default) does it first drag Qwen's slider captcha once itself, in your own browser tab; any other captcha, and a slider it does not pass, still goes to you. It never sends a captcha to an outside solving service. Whether solving a captcha automatically is allowed is yours to check against Qwen's terms.
+**Captchas go to you.** A person solves every captcha, in Chrome at the computer where it appears. When Qwen shows one, Neura brings that browser window forward and waits. It does not press, drag or type anything in a captcha, and it sends none to a solving service.
+
+**Simulated mouse movement.** While it runs, Neura simulates mouse movement in the Qwen tab, so that Qwen's anti-bot check sees activity while nobody is at the computer. This is on by default; `QWEN_PROXY_ACTIVITY=0` switches it off ([details](#running-unattended)). Whether this is allowed is for you to check against Qwen's terms.
 
 **No warranty.** The software is provided "AS IS", without warranty of any kind (see [LICENSE](../LICENSE)). The authors accept no liability for any loss or damage arising from its use, including lost or suspended accounts and lost or exposed data.
 
@@ -386,7 +388,7 @@ A rail on the left groups the tabs:
 |---|---|
 | **Overview** | The API and MCP addresses, local assistance, your limits, the latest chat requests (typical total and first-byte time, errors), the account checks with *Re-read the account*, health tiles, the [Qwen Code](#qwen-code-route) card with its login, the update notice, reset cards and credits |
 | **Chat** | A chat with the proxy's own models, with file and image attachments ([below](#the-chat-tab)) |
-| **Requests** | The last 200 requests: model, project, chat, route, status and a timing bar split into its phases; filters for errors, running, web chat and Qwen Code; click a row for the details |
+| **Requests** | The last 200 requests: model, project, chat, route, status and a timing bar split into its phases; the [tokens](#what-neura-sent) sent and received in the last 24 hours, 30 days and all time; filters for errors, running, web chat and Qwen Code; click a row for the details |
 | **Logs** | The last 2000 log lines, live, with keys and tokens masked; *Copy* or *Download* what is shown |
 | **Providers** | [Qwen concurrency and recent usage](DASHBOARD.md#providers) |
 | **Local models** | [Set up local chat](#local-models), tune limits, compare benchmark trials and manage authorized devices |
@@ -582,6 +584,15 @@ Every use is logged at WARNING.
 
 Qwen has no usage meter for ordinary chat, so Neura keeps its own record in `~/.neura/sends.db` (next to `config.env`). **History** on the dashboard's Overview shows it per account and model, for up to the last 180 days, and `neura usage history` prints it: how much was sent, and how much went out between one limit and the next. It asks Qwen nothing, and it knows only what went through this proxy: chats in Qwen's own page or app count toward the same limits and are not in it. It says `not enough data yet` where a percentage of the chat limit would be, because Qwen does not publish that limit.
 
+**Token totals.** The dashboard's **Requests** tab adds up the tokens sent and received in the last 24 hours, the last 30 days and all time, as Qwen reported them:
+
+- Counted are Qwen web chat and Qwen Code, for all accounts together. The tokens of retries, of moves to another account, of backup models and of summaries are included.
+- Local models are not counted.
+- When a paired device uses a Qwen account of another computer, that use is counted on the computer whose account it is.
+- *Cached* is a part of *Sent*, not extra. It is shown only when Qwen reports it.
+- When Qwen did not report the tokens of some requests, the totals are too low, and the page says for how many.
+- *All time* begins with the oldest send still in the record when you updated to this version. Rows deleted before that are not in it. Rows dropped later still count.
+
 For each web chat model it also estimates how much of the limit is used: `about 41-73 % (low confidence)`. Qwen has no meter for this, so it is learned from your own limits: what was sent between the end of one and the start of the next. It stays "not enough data yet" until three such periods are recorded that are within a factor of two of each other. The confidence is never above low.
 
 - It is a range on purpose. Nobody knows how long Qwen counts, or whether it counts turns or tokens.
@@ -600,7 +611,7 @@ For each web chat model it also estimates how much of the limit is used: `about 
 - **Uploads**: the size of each file Qwen was asked to take, and whether it took it.
 - **Never**: message text, chat titles, file names, URLs, emails, tokens, API keys or a hash of one, and error messages. A model name that does not look like one is recorded as `(other)`. Requests with an API key of the caller's own are kept together under `api-key`, apart from your accounts, and without their limits: the record does not know which of these logins met one.
 
-Rows are kept for 180 days, and the oldest quarter is dropped sooner when the file is over 100 MB (a limit that still holds stays). A file that is damaged or in an older format is renamed to `sends.db.corrupt-<time>` and a new one is started. If it only lacks its last byte, which an earlier version could cut off on Windows, the byte is put back and nothing is lost; the file as it was stays under that name. If the file cannot be written, requests go on, one warning is logged, and what is sent meanwhile is missing from the record.
+Rows are kept for 180 days, and the oldest quarter is dropped sooner when the file is over 100 MB (a limit that still holds stays). The token totals of the dropped rows are kept, one row of sums per hour. A file that is damaged or in an older format is renamed to `sends.db.corrupt-<time>` and a new one is started. If it only lacks its last byte, which an earlier version could cut off on Windows, the byte is put back and nothing is lost; the file as it was stays under that name. If the file cannot be written, requests go on, one warning is logged, and what is sent meanwhile is missing from the record.
 
 `neura config set QWEN_PROXY_SEND_LOG 0` turns it off; then nothing is written. Delete `sends.db` to drop what is there.
 
@@ -645,7 +656,7 @@ neura config set QWEN_PROXY_BROWSER_PATH "C:\Program Files\BraveSoftware\Brave-B
 
 ### Captchas
 
-By default Neura leaves every captcha to you. When Qwen shows one in the tab, Neura brings the browser window to the front, beeps every 30 s, and waits up to 3 minutes for you to solve it. Then it continues the request.
+A person solves every captcha, at the computer where it appears. Neura does not press, drag or type anything in it. When Qwen shows one in the tab, Neura brings the browser window to the front, beeps every 30 s, and waits up to 3 minutes for you to solve it. Then it continues the request.
 
 A client that gives up and asks again meets the same captcha. The beep then goes on, but the window comes forward and your phone is alerted only once in 3 minutes. What did not get through is tried again when a client comes back, and every 15 s while one waits. A new captcha, or one on another account, does both at once.
 
@@ -656,11 +667,9 @@ With [several accounts](ACCOUNTS.md) it raises the Chrome of the account that ne
 | `QWEN_PROXY_CAPTCHA_FOCUS` | `1` | Bring the browser window to the front (`--no-captcha-focus` turns it off for one run) |
 | `QWEN_PROXY_CAPTCHA_SOUND` | `1` | Beep, and repeat the beep every 30 s (`--no-captcha-sound` turns it off for one run). On a Mac without a terminal, as in the menu bar app, it is the system sound *Glass* |
 | `QWEN_PROXY_NTFY_URL` | empty (off) | Send a [mobile alert with ntfy](#mobile-alerts-with-ntfy) when web verification needs you |
-| `QWEN_PROXY_NTFY_DEVICE` | empty | Optional device label in ntfy alert titles |
+| `QWEN_PROXY_NTFY_DEVICE` | this computer's name | What ntfy alerts call this computer. Set it to an empty value to send no name |
 | `QWEN_PROXY_SHARE_VERIFICATION` | `0` | Show all hubs paired in the app whether a captcha needs you |
 | `QWEN_PROXY_NTFY_TARGET` | `verify` | Where a tap takes you: verification page (`verify`), Jump Desktop web (`jump`) or no link (`none`) |
-| `QWEN_PROXY_CAPTCHA_SOLVE` | `0` | `1`: drag Qwen's slider captcha once by itself before calling you |
-| `QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS` | `1` | `2`: allow a second drag after the slider snapped back or said it failed |
 | `QWEN_PROXY_BLOCK_BACKOFF` | `300` | Local web cooldown in seconds after a verification block |
 | `QWEN_PROXY_BACKOFF` | `5` | Seconds between requests for 5 minutes after a captcha |
 
@@ -682,7 +691,7 @@ With several accounts the page names the account it is about and lists the other
 
 #### Mobile alerts with ntfy
 
-Get a **CAPTCHA needed** alert when the web route is waiting for manual verification, and a **Login needed** alert when [automatic login](#logging-back-in) leaves a login to you. Alerts are off by default. The ntfy provider receives the alert and its metadata, including the private destination URL if present, but no login credentials, session data or screenshots. The same captcha sends one alert in 3 minutes, however often clients ask again. An alert that the service did not take is sent again.
+Get a **CAPTCHA needed** alert when the web route is waiting for manual verification, and a **Login needed** alert when [automatic login](#logging-back-in) leaves a login to you. Alerts are off by default. The ntfy provider receives the alert and its metadata, including this computer's name (see below) and the private destination URL if present, but no login credentials, session data or screenshots. The same captcha sends one alert in 3 minutes, however often clients ask again. An alert that the service did not take is sent again.
 
 1. In the dashboard's Settings, make a new topic. It gets a long random name on `ntfy.sh` and works at once. **Keep it secret.** Public ntfy topics have no access control: anyone who knows the name can read or publish alerts. The page shows it only when you ask for it.
 2. Subscribe to that topic on your phone:
@@ -692,7 +701,9 @@ Get a **CAPTCHA needed** alert when the web route is waiting for manual verifica
 
 **Using two computers?** Sign in to the Qwen account you want on each computer and set up **Settings → Phone alerts** on each. Pairing doesn't copy sessions or alert settings. Enter the same private topic URL on both, or subscribe your phone to both topics.
 
-Give each computer a nonpersonal label such as `Flow Z13` (`QWEN_PROXY_NTFY_DEVICE` or `NEURA_NTFY_DEVICE`). Use up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores. The label appears in captcha, login and test alert titles, for example **CAPTCHA needed - Flow Z13**. Leave it blank to keep the original titles.
+Every captcha, login and test alert says which computer needs you, for example **CAPTCHA needed - Flow Z13** with the text "Solve it on Flow Z13, in Chrome." Without a label this is the computer's own name, without accents and characters that a label can't have. A name that looks as if it contains an IP or MAC address is not sent. The computer's name can contain a person's name, and the ntfy server and every subscriber see it. To send another name, set a label such as `Flow Z13` under **Settings → Phone alerts** (`QWEN_PROXY_NTFY_DEVICE` or `NEURA_NTFY_DEVICE`): up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores. To send no name, clear the label there and save, or put `QWEN_PROXY_NTFY_DEVICE=` in `config.env` and restart. **Use this computer's name** on that page, or `neura config unset QWEN_PROXY_NTFY_DEVICE` and a restart, goes back to the computer's name.
+
+**Updating from an earlier version:** if you use phone alerts and never set a label, your alerts start to include this computer's name after the update. If you don't want that, set a label, or put `QWEN_PROXY_NTFY_DEVICE=` in `config.env`, before you update.
 
 Independently of ntfy, turn on `QWEN_PROXY_SHARE_VERIFICATION` (`NEURA_SHARE_VERIFICATION`, off by default) to show whether a captcha needs you on this computer's card under **Local models → Devices** on [every hub paired in the app](LOCAL.md#private-devices). This shares only a yes/no answer, not an email address or session.
 
@@ -703,26 +714,25 @@ In a terminal: `neura config set QWEN_PROXY_NTFY_URL "https://<server>/<topic>"`
 - **`none`:** Text only, no link.
 
 <details>
-<summary><b>Details:</b> the slider solver, hard blocks, backoff, and the <code>captcha</code> fields of <code>/health</code></summary>
+<summary><b>Details:</b> hard blocks, backoff, and the <code>captcha</code> fields of <code>/health</code></summary>
 
 When Qwen shows a captcha in the tab, Neura:
 
-- with `QWEN_PROXY_CAPTCHA_SOLVE=1` only, and only for the slider captcha, first drags the slider itself, once (`QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS=2` allows a second drag after the slider snapped back or said it failed). It presses nothing but the slider handle and never types. When the slider passes, the page sends the waiting request again by itself. When it does not, or the captcha is another kind, Neura goes on as below, as if the solver were off (a hard block is different, see below),
 - brings the browser window to the front (`QWEN_PROXY_CAPTCHA_FOCUS`, or `--no-captcha-focus` to turn it off). For the same captcha it does so again after 3 minutes, or when a client comes back and the window of another account came forward since,
 - beeps, and repeats the beep every 30 s (`QWEN_PROXY_CAPTCHA_SOUND`, or `--no-captcha-sound`),
 - waits up to 3 minutes for you to solve it, then continues the request.
 
 **Hard blocks.** A slider block (verdict 300 or 69634) or Qwen's block page starts a local cooldown (`QWEN_PROXY_BLOCK_BACKOFF`, default 300 seconds). The `qwen_blocked` error includes `scope: "proxy_web_session"`, `retry_after` (seconds left, matching HTTP `Retry-After`) and `retry_at` (ISO 8601 time with offset). This is the proxy's deadline, not an upstream reset time or a Qwen Code quota. If streaming has already started, the same error arrives in an SSE event before `[DONE]` instead of an HTTP 503.
 
-**When the solver's drag fails,** nc.js always moves on to a harder challenge. `captcha.solver.last` and the log say which: `escalated:100` (click the characters), `escalated:200` (type the image code), `escalated:260` (pick the images) or `blocked:300` (hard block). `failed` means none showed within 3 s.
-
 **Backoff.** After a captcha, and when the chat.qwen.ai tab reloads under two requests within 5 minutes, Neura spaces its requests to Qwen `QWEN_PROXY_BACKOFF` seconds apart (default 5) for the next 5 minutes. `QWEN_PROXY_BACKOFF=0` turns this off.
 
 **What `/health` shows.** While it waits, `GET /health` shows `captcha.pending: true` with the seconds `remaining`, and a streaming response keeps sending `: keep-alive` comments.
 
-- `captcha.solver` reports the auto-solver since the start: `enabled` (the setting is on), `solving` (a drag is running now), `attempts` (drags made), `solved` and `failed` (their outcomes), `handed_to_human` (captchas left to a person, the solver off included) and `last` (the last drag's outcome: `solved`, `escalated:100`, `escalated:200`, `escalated:260`, `blocked:300`, `failed`, `short`, `timeout`, `stuck` or `error`; `null` before the first).
-- `captcha.state` is `none`, `waiting`, `solving` or `blocked`. `captcha.blocked` is null, or `{since, until, remaining, code, detail}` during the local cooldown (`code` `300` or `waf_nc_block`, `detail` nc.js's error code). `captcha.blocks` counts them.
+- `captcha.handed_to_human` counts the captchas left to you since the start. One that showed a hard block right away is not among them.
+- `captcha.state` is `none`, `waiting` or `blocked`. `captcha.blocked` is null, or `{since, until, remaining, code, detail}` during the local cooldown (`code` `300` or `waf_nc_block`, `detail` nc.js's error code). `captcha.blocks` counts them.
 - `captcha.tab` counts captchas by how the Qwen tab was when one appeared, `{hidden, visible, unknown}`, and `captcha.last_tab` is that reading for the last one (see [Running unattended](#running-unattended)).
+
+**An old config.** Neura no longer has a slider solver. `QWEN_PROXY_CAPTCHA_SOLVE` and `QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS` do nothing any more; you can delete them.
 
 If the captcha is not solved in time, the request fails with 503 `captcha_required`. A request that Qwen may already have received is not sent again, so your message is not duplicated. Solve the captcha in the window and retry. With `QWEN_BROWSER_HEADLESS=1` there is no window, so a captcha always ends in 503.
 
@@ -757,14 +767,16 @@ Anything it cannot finish (a Google password, 2FA or consent page, a code step, 
 
 ### Running unattended
 
-In browser mode Qwen's own page signs every request for Neura (its Aliyun anti-bot module, "baxia"), so a captcha mostly means the page had too little to sign with. To make captchas rarer when nobody is at the machine, Neura does what the site itself does:
+In browser mode Qwen's own page signs every request for Neura (its Aliyun anti-bot module, "baxia"), so a captcha mostly means the page had too little to sign with. To make captchas rarer when nobody is at the computer, Neura:
 
 - waits for the page's anti-bot module before each request,
 - sends the site's own headers,
-- keeps the tab lightly active (`QWEN_PROXY_ACTIVITY`, mouse moves only),
+- simulates mouse movement in the Qwen tab, so that Qwen's anti-bot check sees activity (`QWEN_PROXY_ACTIVITY`, on by default, `0` switches it off),
 - spaces out bursts of new chats (`QWEN_PROXY_NEWCHAT_JITTER`),
 - keeps the tab awake, and never moves the mouse into a hidden tab,
 - records how the tab was at each send.
+
+Whether simulated mouse movement is allowed is for you to check against Qwen's terms.
 
 What helps most on your side: keep the chat.qwen.ai tab in a window of its own and do not minimise it, and set [`QWEN_PROXY_AUTO_LOGIN`](#logging-back-in). These lower the odds; they do not prevent a captcha. When one appears, it is handled as described in [Captchas](#captchas).
 
@@ -773,9 +785,9 @@ What helps most on your side: keep the chat.qwen.ai tab in a window of its own a
 
 - **It waits for the page's anti-bot module.** Before a request to chat.qwen.ai, and again after the tab loads or reloads, it waits (up to 10 s, checking every 0.2 s) until the page reports its anti-bot module ready, the same check the site makes before its own protected calls. Captchas in our logs came on the first chat after a start, sent without that wait. If the module never gets ready, a warning is logged once for that page load and requests go on.
 - **It sends the site's headers.** Each request carries `Accept: application/json`, a new `X-Request-Id`, `Timezone` and `Accept-Language` as the page would set them (time zone and language read from the page once per page load), and, on chat completions only, `X-Accel-Buffering: no`. It never adds the anti-bot header `bx-ua` itself: the page's module only signs a request that does not have one.
-- **It keeps the tab lightly active.** While Neura runs, it moves the mouse over the tab `QWEN_PROXY_ACTIVITY` times a minute (default 4) and gives the chat input focus about once a minute, only when nothing else on the page has the focus. It never clicks and never types. It pauses while a request runs or a captcha is up (also one that another Neura instance on the same tab waits on). `QWEN_PROXY_ACTIVITY=0` turns it off.
+- **It simulates mouse movement.** While Neura runs, it moves the mouse over the Qwen tab `QWEN_PROXY_ACTIVITY` times a minute (default 4) and gives the chat input focus about once a minute, only when nothing else on the page has the focus. The purpose is that Qwen's anti-bot check sees activity while nobody is at the computer. These are browser events in that tab: your own mouse pointer does not move. It never clicks and never types. It pauses while a request runs or a captcha is up (also one that another Neura instance on the same tab waits on). Right after Neura opens a new Qwen tab, it also moves the mouse about ten times and scrolls down and back once. `QWEN_PROXY_ACTIVITY=0` switches all of this off: no mouse movement, no scrolling and no focus event.
 - **It spaces out bursts of new chats.** On top of `QWEN_PROXY_MIN_INTERVAL`, a send that creates a new chat waits a random 0.2 to 1.5 times `QWEN_PROXY_NEWCHAT_JITTER` seconds (default 1.0) after the last send. Follow-ups in an existing chat are not delayed, and an idle gap longer than that is not lengthened.
-- **It keeps the tab awake.** On every attach and page load it turns on focus emulation for the tab (`Emulation.setFocusEmulationEnabled`), so the page reports itself focused while Neura is attached; it does not make a hidden tab visible. A Chrome that Neura launches itself also gets `--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows`, so a covered or background window keeps running at full speed. A Chrome you started is left as it is; Neura logs a hint once: keep the chat.qwen.ai tab in a window of its own and do not minimise it. Chrome slows down timers in a hidden tab (another tab in front, or the window minimised), and Qwen's anti-bot checks run on such timers. The one captcha whose tab state we could check came while the tab was hidden and unfocused.
+- **It keeps the tab awake.** On every attach and page load it turns on focus emulation for the tab (`Emulation.setFocusEmulationEnabled`), so the page reports itself focused while Neura is attached; it does not make a hidden tab visible. This sends no input, and `QWEN_PROXY_ACTIVITY=0` does not change it. A Chrome that Neura launches itself also gets `--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows`, so a covered or background window keeps running at full speed. A Chrome you started is left as it is; Neura logs a hint once: keep the chat.qwen.ai tab in a window of its own and do not minimise it. Chrome slows down timers in a hidden tab (another tab in front, or the window minimised), and Qwen's anti-bot checks run on such timers. The one captcha whose tab state we could check came while the tab was hidden and unfocused.
 - **It never moves the mouse into a hidden tab.** Before each activity tick it reads the tab. When the page says it is hidden (`document.visibilityState`), or its window is minimised (CDP `Browser.getWindowForTarget`; focus emulation cannot hide that), the tick is skipped.
 - **It records how the tab was.** Each send to Qwen records whether the tab was hidden, `document.hasFocus()`, and the seconds since the page's last input (yours or the proxy's) and since the proxy's own last mouse move, at no extra cost (the readiness check reads them). They show in the dashboard's request details and at DEBUG in the log. At a captcha they are logged at INFO and counted in `/health` `captcha.tab` (hidden versus visible).
 
@@ -1513,21 +1525,19 @@ Grouped as on the dashboard's Settings tab. Click a group to open it.
 </details>
 
 <details>
-<summary><b>Captchas</b>: solver, beep, focus, mobile alerts, backoff, tab activity</summary>
+<summary><b>Captchas</b>: beep, focus, mobile alerts, backoff, simulated mouse movement</summary>
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `QWEN_PROXY_CAPTCHA_SOLVE` | `0` | Drag Qwen's slider captcha once by itself before calling you; anything else, or a drag that fails, goes to you as before (`0` = always wait for you). See [Captchas](#captchas) |
-| `QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS` | `1` | Drags per slider captcha with `QWEN_PROXY_CAPTCHA_SOLVE` on: `1` or `2` (a second only after the slider snapped back or said it failed) |
 | `QWEN_PROXY_CAPTCHA_SOUND` | `1` | Beep while a [captcha](#captchas) waits |
 | `QWEN_PROXY_CAPTCHA_FOCUS` | `1` | Bring the browser window to the front for a captcha |
 | `QWEN_PROXY_NTFY_URL` | empty (off) | Full HTTPS topic URL for [mobile alerts with ntfy](#mobile-alerts-with-ntfy). Secret: the dashboard shows it only when you ask for it |
-| `QWEN_PROXY_NTFY_DEVICE` | empty | [Alert title](#mobile-alerts-with-ntfy) label: up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores |
+| `QWEN_PROXY_NTFY_DEVICE` | this computer's name | Name in [ntfy alerts](#mobile-alerts-with-ntfy): up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores. Set to an empty value: no name |
 | `QWEN_PROXY_SHARE_VERIFICATION` | `0` | `1`: share yes/no captcha status with all [hubs paired in the app](LOCAL.md#private-devices), independently of ntfy |
 | `QWEN_PROXY_NTFY_TARGET` | `verify` | Alert link: `verify` (WireGuard dashboard if available), `jump` (Jump Desktop web) or `none` (text only) |
 | `QWEN_PROXY_BACKOFF` | `5` | After a [captcha](#captchas), or when the tab reloaded under two requests within 5 minutes: seconds between Qwen requests for the next 5 minutes (`0` = off) |
 | `QWEN_PROXY_BLOCK_BACKOFF` | `300` | Local web cooldown in seconds after a [verification block](#captchas) (503 `qwen_blocked`) |
-| `QWEN_PROXY_ACTIVITY` | `4` | Mouse movements a minute over the chat.qwen.ai tab, plus a focus event about once a minute, that keep its anti-bot check fed while the proxy runs; never a click or a key (`0` = off, at most `60`). See [Running unattended](#running-unattended) |
+| `QWEN_PROXY_ACTIVITY` | `4` | Simulated mouse movements a minute in the Qwen tab, plus a focus event about once a minute, so that Qwen's anti-bot check sees activity while nobody is at the computer; never a click or a key (`0` = off, at most `60`). Whether this is allowed is for you to check against Qwen's terms. See [Running unattended](#running-unattended) |
 
 </details>
 
@@ -1680,7 +1690,7 @@ These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warni
 For the following settings, a bad value that reaches the server another way does not stop it:
 
 - a bad backup-model, refusal, context-length or project-name setting turns that feature off with an error in the log;
-- a bad `QWEN_PROXY_MAX_CONCURRENT`, `QWEN_PROXY_MIN_INTERVAL`, `QWEN_PROXY_NEWCHAT_JITTER`, `QWEN_PROXY_MAX_PER_MINUTE`, `QWEN_PROXY_ACCOUNT_GAP`, a `QWEN_PROXY_ROTATE` setting, `QWEN_PROXY_HANDOFF`, `QWEN_PROXY_ACTIVITY`, `QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS`, `QWEN_PROXY_REFUSAL_RETRIES` or `QWEN_PROXY_REFUSAL_UNDO` (a word, or a negative number), or a `QWEN_PROXY_AUTO_LOGIN` other than `off`, `google` or `password`, or a `QWEN_PROXY_ROLLOVER` other than `summary` or `full`, or a `QWEN_CODE_MODE`, `QWEN_CODE_RESERVE` or `QWEN_CODE_MODELS` the Qwen Code route cannot use, is logged as a warning and the default is used. A bad `QWEN_PROXY_ROTATE` itself counts as `0`.
+- a bad `QWEN_PROXY_MAX_CONCURRENT`, `QWEN_PROXY_MIN_INTERVAL`, `QWEN_PROXY_NEWCHAT_JITTER`, `QWEN_PROXY_MAX_PER_MINUTE`, `QWEN_PROXY_ACCOUNT_GAP`, a `QWEN_PROXY_ROTATE` setting, `QWEN_PROXY_HANDOFF`, `QWEN_PROXY_ACTIVITY`, `QWEN_PROXY_REFUSAL_RETRIES` or `QWEN_PROXY_REFUSAL_UNDO` (a word, or a negative number), or a `QWEN_PROXY_AUTO_LOGIN` other than `off`, `google` or `password`, or a `QWEN_PROXY_ROLLOVER` other than `summary` or `full`, or a `QWEN_CODE_MODE`, `QWEN_CODE_RESERVE` or `QWEN_CODE_MODELS` the Qwen Code route cannot use, is logged as a warning and the default is used. A bad `QWEN_PROXY_ROTATE` itself counts as `0`.
 
 </details>
 

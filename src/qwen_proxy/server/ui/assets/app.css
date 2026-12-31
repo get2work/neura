@@ -956,7 +956,7 @@ th[aria-sort] { color: var(--text); }
   .live-check .btn { min-height: 40px; }
 }
 
-/* Twelve tiles in 4, 3 or 2 columns: every row stays full (auto-fill left holes at some widths). */
+/* Eleven tiles in 4, 3 or 2 columns, the last one over two: every row stays full (auto-fill left holes at some widths). */
 .tiles {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -967,6 +967,7 @@ th[aria-sort] { color: var(--text); }
   border-radius: var(--r-lg);
   background: var(--border);
 }
+.overview .tiles > .tile:last-child { grid-column: span 2; }
 .overview > .section { margin-top: var(--s-6); }
 .overview > .section.card { padding: var(--s-5); }
 .overview > .section.card > h3, .overview > .section.card > .section-head { margin-bottom: var(--s-4); font-size: var(--text-lg); }
@@ -1137,6 +1138,35 @@ meter.usage-meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(-
 .code-user { font-size: var(--text-2xl); font-weight: 700; letter-spacing: 0.08em; }
 .code-left { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .code-error { color: var(--bad); overflow-wrap: anywhere; }
+
+/* ---- requests: tokens sent, received and cached (token_totals.js) ---- */
+
+.token-totals { container-type: inline-size; margin-bottom: var(--s-5); }
+.token-totals .callout { margin: 0; }
+.token-windows {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--border);
+}
+.token-window { min-width: 0; padding: var(--s-3) var(--s-4); background: var(--surface); }
+.token-window-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--s-3); }
+.token-figures { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); margin: var(--s-2) 0 0; }
+/* Long exact numbers wrap Received below Sent instead of running out of the cell. */
+.token-figures > div { flex: 1 1 40%; }
+.token-figures dt, .token-cached { color: var(--text-muted); font-size: var(--text-xs); }
+.token-figures dd { margin: 0; }
+.token-value { font-size: var(--text-xl); font-weight: var(--weight-strong); line-height: var(--leading-tight); letter-spacing: -0.01em; white-space: nowrap; }
+.token-value .token-none { color: var(--text-muted); font-size: var(--text-md); font-weight: var(--weight-medium); letter-spacing: 0; }
+.token-window > .inline-note { margin-top: var(--s-1); }
+@container (max-width: 44rem) {
+  .token-windows { grid-template-columns: minmax(0, 1fr); }
+  /* The button stays beside the title, what is said goes below both. */
+  .token-totals .section-head > :is(.muted, .inline-note) { order: 1; flex-basis: 100%; }
+}
 
 /* ---- requests: timing bars (requests.js SEGMENTS) ---- */
 

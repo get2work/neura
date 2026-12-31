@@ -398,8 +398,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "it; reloading the Qwen tab ends it sooner (0 = off: wait for you as for other captchas).",
                 off=300, soft=True, minimum=0, maximum=86400, unit="s"),
     SettingSpec("QWEN_PROXY_ACTIVITY", "int", "activity", 4,
-                "Mouse movements a minute over the Qwen tab (plus one focus event) that keep its anti-bot check "
-                "seeing activity; never a click or a key (0 = off).", off=4, soft=True, minimum=0, maximum=60,
+                "Simulates mouse movement in the Qwen tab this often, so that Qwen's anti-bot check sees activity while "
+                "nobody is at the computer (0 = off). Whether that is allowed is for you to check against Qwen's terms.", off=4, soft=True, minimum=0, maximum=60,
                 unit="per min"),
     SettingSpec("QWEN_PROXY_REFUSAL_RETRIES", "int", "refusal_retries", 1,
                 "How often the same model is asked again after a refusal that no backup model takes (0 = off; at "
@@ -581,19 +581,13 @@ SETTINGS: tuple[SettingSpec, ...] = (
                     Choice("none", "No link", "Send the alert without a link."),
                 )),
     SettingSpec("QWEN_PROXY_NTFY_DEVICE", "str", "ntfy_device", "",
-                "Add a nickname to alert titles from this computer. The ntfy server and every subscriber see it. "
-                "Use 1-32 ASCII letters, digits, spaces, hyphens, underscores or dots. Leave empty for no name.",
+                "What alerts call this computer. Without this setting it is the computer's own name; set to nothing, alerts "
+                "name no computer. The ntfy server and every subscriber see it. "
+                "Use 1-32 ASCII letters, digits, spaces, hyphens, underscores or dots.",
                 check=validate_device, off="", soft=True, placeholder="Flow Z13"),
     SettingSpec("QWEN_PROXY_SHARE_VERIFICATION", "bool", "share_verification", False,
                 "Tell every paired hub whether a Qwen captcha needs you on this computer. No account details are shared.",
                 off=False, soft=True),
-    SettingSpec("QWEN_PROXY_CAPTCHA_SOLVE", "bool", "captcha_solve", False,
-                "Try dragging Qwen's slider captcha by itself before calling you; off always waits for you."),
-    SettingSpec("QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS", "int", "captcha_solve_attempts", 1,
-                "How many drags each slider captcha gets before you are called.", off=1, soft=True, choices=(
-                    Choice("1", "One drag", "Drag once; if that fails, call you."),
-                    Choice("2", "Two drags", "Drag a second time before calling you."),
-                )),
     SettingSpec("QWEN_PROXY_MCP_CONFIG", "path", "mcp_config", help="The file that lists your MCP servers.",
                 default_factory=lambda: config_dir() / "mcp.json", placeholder="~/.neura/mcp.json"),
     SettingSpec("QWEN_PROXY_URL", "str", "proxy_url", "http://127.0.0.1:8090",
@@ -726,8 +720,6 @@ class Settings:
     ntfy_target: str = "verify"
     ntfy_device: str = field(default="", repr=False)
     share_verification: bool = False
-    captcha_solve: bool = False
-    captcha_solve_attempts: int = 1
     mcp_config: Path = field(default_factory=lambda: config_dir() / "mcp.json")
     proxy_url: str = "http://127.0.0.1:8090"
     mcp_model: str = DEFAULT_MODEL
@@ -1015,7 +1007,8 @@ def load_settings(
                                    format_value(spec, values[spec.attr]))
                 if source in ("flag", "env", ".env"):
                     rejected[spec.key] = source
-                source = "default"
+                if spec.attr != "ntfy_device":  # a refused label is still one: alerts must not give the computer's name instead
+                    source = "default"
         sources[spec.key] = source
     settings = Settings(**values, sources=sources, config_path=layers.config_path, rejected_overrides=rejected)
     _disable_invalid_mlx(settings, invalid)

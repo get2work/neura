@@ -9,11 +9,11 @@ import hmac
 import ipaddress
 import re
 import secrets
-import socket
 import struct
 import time
 from dataclasses import dataclass, field
 
+from ..identity import computer_name
 from ..providers.errors import ProviderError
 from . import devices, pair_network, pair_store
 
@@ -202,7 +202,7 @@ class Pairing:
         addresses = await asyncio.to_thread(_addresses)
         async with self._lock:
             data = await _store(pair_store.read)
-            name = socket.gethostname().split(".", 1)[0]
+            name = computer_name()
             address = self._address or data["address"]
             listening = self._listener.running and address in addresses
             if self._listener.running and not listening:

@@ -125,7 +125,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   over WireGuard, Jump Desktop, or no link. *Subscribe a phone* shows the topic again; *New topic* means subscribing again on every device.
   Anyone with the topic can read and send alerts. The page does not put it in the dashboard address or browser storage. *Turn off* forgets it.
   To use your own server, unfold the settings below the choices and save the full HTTPS topic address.
-  Set an optional [device label](GUIDE.md#mobile-alerts-with-ntfy) for captcha, login and test alert titles on each computer.
+  Captcha, login and test alerts name this computer. Change the name with a [device label](GUIDE.md#mobile-alerts-with-ntfy), or clear it to send none.
   Separately, you can show all [hubs paired in the app](LOCAL.md#private-devices) whether a captcha needs you. This is off by default and doesn't require ntfy.
 - **WireGuard.** Enter this computer's private address and network prefix, for example `10.77.0.5/24`, then *Save* and *Restart now*.
   Every device in that network can do everything on the dashboard, including adding MCP servers that run programs on this computer.
@@ -157,7 +157,8 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   *Typical chat turn*, reads `/health.timing`), the Qwen Code card (login, and *When to use it*, which saves `QWEN_CODE_MODE` and applies from the next turn on), the update card, reset cards and credits, and the
   server's version, base URL and start time. The status is polled every 5 s on this tab and while a chat reply
   streams, else every 10 s, and never while the page is hidden.
-- **Requests.** The ring buffer as a sortable table with *All / Errors / Running / Web chat / Qwen Code* filters (and
+- **Requests.** Above the table, *Tokens* adds up what was sent and received in the last 24 hours, the last 30 days and all time
+  ([what is counted](GUIDE.md#what-neura-sent)); *Exact numbers* shows them unrounded. Below it, the ring buffer as a sortable table with *All / Errors / Running / Web chat / Qwen Code* filters (and
   *Model limit* while some kept request was refused for one) and a text filter ("model limit" finds those too). A
   request refused with `model_quota_exhausted` shows "model limit" in its status cell and Qwen's message, not a bare 429.
   Each row's timing bar is split into the `timing` segments above; the details add the request's
@@ -648,7 +649,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   "input_s": seconds since the page's last trusted input (a person's or the proxy's mouse moves; null = none since
   the page loaded), "tick_s": seconds since the proxy's own last mouse move (null = none yet)}`. Focus emulation
   makes `focus` true while Neura is attached. The request's details show it as "Qwen tab at send".
-- The captcha banner shows who is handling a pending captcha. After a verification block, the red banner and the
+- The captcha banner asks you to solve a pending captcha in the browser window. After a verification block, the red banner and the
   Status tile (*Web cooldown*) count down `health.captcha.blocked.remaining`, not the pending captcha's timer.
   Only the proxy's web sends are paused locally. Qwen Code has a separate quota.
   Choose **Show the browser**, complete any verification in the attached Qwen tab, refresh that tab, then choose
@@ -712,8 +713,9 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   `suspicious` and `all` send potentially sensitive assistant text excerpts to the local model. `all` also delays
   streaming by buffering web text answers.
   Choices and ranges are checked by `settings.check_value`, the same check `neura config set` and server start use.
-- `GET /ui/api/alerts` **(addition)** → `{"on","server","changeable","message","target","targets": [{"value","label","needs","ready","note"}]}`
-  (`server/setup_api.py`). `server` is the host alerts go to, null for a caller that is not trusted. `message` says why `changeable` is false. `targets` are
+- `GET /ui/api/alerts` **(addition)** → `{"on","server","changeable","message","device","target","targets": [{"value","label","needs","ready","note"}]}`
+  (`server/setup_api.py`). `server` is the host alerts go to, null for a caller that is not trusted. `message` says why `changeable` is false.
+  `device` is the name alerts use: the label, else this computer's name; `""` when they name none, null for a caller that is not trusted. `targets` are
   the choices of `QWEN_PROXY_NTFY_TARGET` with what each needs, and in `note` what is missing now. The topic is never in it.
 - `GET /ui/api/local-model` **(addition)** → `{"changeable","message","managed": {"possible","message","installed"},"settings": {"mode","port","url","model","model_id",
   "review","auto_update","timeout"},"overridden": {field: where},"state","says","progress","error","running": {"model","version"}|null}`. `state` is that of
@@ -764,6 +766,15 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   `tokens_unknown`, `tokens_complete`, `chars`, `first` and `last`; a limit has `route`, `kind`, `model`, `times`,
   `last_met`, `recovers_at` and `ended`, and for the chat, model and weekly limits `periods` and `since_then`. A web model also has `estimate`, the fields of a row of
   `/ui/api/usage/estimate` without account, route and model.
+- `GET /ui/api/usage/tokens` **(addition)** → `{"enabled","reason","since","windows": {"24h": W, "30d": W, "all": W}}`, W =
+  `{"requests","sent","received","cached","sent_unknown","received_unknown","cached_unknown"}`: the tokens Qwen reported for all accounts, both routes
+  and callers with an API key together, from `sends.db`. `sent` are prompt tokens, `cached` the part of them served from cache (null when no request of the
+  window reported it), `received` completion tokens. `requests` are those of clients: the retries, moves, backup models and summaries of one are not counted
+  again, but their tokens are added. A request made only of refused sends without tokens is not counted. `*_unknown`: how many requests have a send whose number
+  is missing, so the sum is too low by those; the audio stream of `/v1/audio/speech` never has one and does not count as missing. `since` is the oldest counted send. Rows that `sends.db` has dropped still count, in the short windows to a
+  whole hour; those dropped before this version do not. `enabled` false (`since` and `windows` null): `reason` is "off" (`QWEN_PROXY_SEND_LOG=0`) or "unreadable",
+  else null. Turns of local models are not in it, and a turn on a paired device's account is counted on that device. 403 for callers that are neither this
+  computer nor a trusted WireGuard peer.
 - `GET /ui/api/desktop` **(addition)** → `{"id","available","message","login":{"enabled","revision","message"},"update":{"message","offer"},"crash"}`.
   On this computer or a trusted WireGuard peer, read the app status without checking GitHub. `id` is the start in `/control`. Unknown login state:
   `enabled` and `revision` null. `crash` is null or `{"at","message"}`. `offer` is null or `{"sha","installed","offer","expires"}`:

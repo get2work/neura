@@ -21,7 +21,6 @@ from qwen_proxy.errors import TransportError
 from qwen_proxy.front_window import FRONT
 from test_accounts_server import ask
 from test_b_browser import CHALLENGE, Resp, quiet_captcha  # noqa: F401  (autouse fixture)
-from test_b_captcha import FakePage
 from test_captcha_accounts import FOCUS, click, fronts
 from test_captcha_chain import COMPLETIONS, WORK, three, use  # noqa: F401  (fixture: three)
 from test_front_window import breaks, failing, settle, windows  # noqa: F401  (fixtures: failing, windows)
@@ -337,22 +336,6 @@ async def test_with_focus_off_nothing_was_shown_yet(windows):  # noqa: F811
 
 
 # -- what makes it a new one --------------------------------------------------------------------
-
-
-async def test_the_solver_that_solves_it_ends_it_too(phone, monkeypatch):
-    solved = AsyncMock(return_value=False)
-    monkeypatch.setattr(FakePage, "target_id", "tab", raising=False)                  # the same one for every page object
-    monkeypatch.setattr(captcha, "solve_attempts", lambda: 1)
-    monkeypatch.setattr(captcha, "_auto_solve", solved)
-    monkeypatch.setattr(captcha, "_hard_block", AsyncMock(return_value=False))
-    for solves, sends in ((False, 1), (False, 1), (True, 1), (False, 2)):
-        solved.return_value = solves
-        wait = asyncio.ensure_future(captcha.wait_for_human(FakePage(["slider"])))
-        await until(lambda: wait.done() or captcha.CAPTCHA._attending)
-        await settle()
-        wait.cancel()
-        await asyncio.gather(wait, return_exceptions=True)
-        assert phone.sends == sends
 
 
 async def test_the_keeper_that_sees_it_go_ends_it(windows, phone):  # noqa: F811

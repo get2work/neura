@@ -17,17 +17,24 @@ from . import hardware
 _FIELDS = ("cpu_percent", "gpu_percent", "ram_available_gb", "ram_used_gb", "vram_available_gb", "vram_used_gb",
            "swap_used_gb", "pressure", "power_w", "temperature_c", "battery_percent", "on_battery", "thermal",
            "power_mode", "neura_rss_mb", "gpu_shared_used_gb")
-_previous = {}
+_previous = {}  # by reader: True for a benchmark
 _lock = threading.Lock()
 
 
-def _cpu(system: str, total: int, idle: int) -> float | None:
+def restart() -> None:
+    """A new benchmark must not count the load since the last one."""
+    with _lock:
+        _previous.pop(True, None)
+    _benchmark_gpu.last = None
+
+
+def _cpu(benchmark: bool, total: int, idle: int) -> float | None:
     # No sleep on the first reading, and no lifetime average in its place.
     if type(total) is not int or type(idle) is not int or not 0 <= idle <= total:
         return None
     with _lock:
-        old_total, old_idle = _previous.get(system, (total, idle))
-        _previous[system] = total, idle
+        old_total, old_idle = _previous.get(benchmark, (total, idle))
+        _previous[benchmark] = total, idle
     elapsed, unused = total - old_total, idle - old_idle
     if elapsed > 0 and 0 <= unused <= elapsed:
         return round(100 * (elapsed - unused) / elapsed, 1)
@@ -218,6 +225,7 @@ def _bounded(lock, read, deadline: float) -> bool:
 
 
 _windows_gpu = _WindowsGpu()
+_benchmark_gpu = _WindowsGpu()
 
 
 def _kernel():
@@ -283,7 +291,7 @@ def _windows(row: dict) -> None:
     api = _kernel()
     idle, kernel, user = ct.c_uint64(), ct.c_uint64(), ct.c_uint64()
     if api.GetSystemTimes(ct.byref(idle), ct.byref(kernel), ct.byref(user)):
-        row["cpu_percent"] = _cpu("Windows", kernel.value + user.value, idle.value)
+        row["cpu_percent"] = _cpu(row.benchmark, kernel.value + user.value, idle.value)
     memory = Memory(length=ct.sizeof(Memory))
     if api.GlobalMemoryStatusEx(ct.byref(memory)):
         _ram(row, memory.total, memory.free)
@@ -316,7 +324,7 @@ def _linux(row: dict) -> None:
     ticks = hardware._read("/proc/stat").partition("\n")[0].split()
     if ticks and ticks[0] == "cpu" and len(ticks) >= 6 and all(re.fullmatch(r"\d{1,19}", n) for n in ticks[1:9]):
         values = list(map(int, ticks[1:9]))  # guest time already counted in user time
-        row["cpu_percent"] = _cpu("Linux", sum(values), values[3] + values[4])
+        row["cpu_percent"] = _cpu(row.benchmark, sum(values), values[3] + values[4])
     mode = hardware._read("/sys/firmware/acpi/platform_profile").strip()
     if mode in ("low-power", "cool", "quiet", "balanced", "balanced-performance", "performance", "custom"):
         row["power_mode"] = mode
@@ -376,7 +384,7 @@ def _mac(row: dict) -> None:
                                   "apple_status", timeout=0.6)
         status = json.loads(result)
         if isinstance(status, dict):
-            row["cpu_percent"] = _cpu("Darwin", status.get("total"), status.get("idle"))
+            row["cpu_percent"] = _cpu(row.benchmark, status.get("total"), status.get("idle"))
             if type(status.get("thermal")) is int:
                 row["thermal"] = {0: "normal", 1: "warning", 2: "warning", 3: "critical"}.get(status["thermal"])
             if status.get("low_power") is True:
@@ -384,13 +392,18 @@ def _mac(row: dict) -> None:
 
 
 class _Sample(dict):
-    # Keep the counter identity local, outside the dashboard payload.
-    __slots__ = ("gpu_source",)
+    # Keep the reader and counter identity local, outside the dashboard payload.
+    __slots__ = ("benchmark", "gpu_source")
 
 
-def sample() -> dict:
-    """First CPU reading and unsupported or failed counters are always unknown."""
+def sample(benchmark: bool = False) -> dict:
+    """First CPU reading and unsupported or failed counters are always unknown.
+
+    A load covers the time since the same reader's last sample. A benchmark has baselines of its own,
+    or every dashboard poll would shorten its intervals.
+    """
     row = _Sample.fromkeys(_FIELDS)
+    row.benchmark = benchmark
     system = hardware.platform.system()
     try:
         row["neura_rss_mb"] = _neura_rss(system)
@@ -425,7 +438,8 @@ def sample() -> dict:
             elif system == "Windows" and machine in ("amd64", "x86_64") and sys.maxsize > 2**32:
                 shared = all(row[k] is None for k in ("vram_used_gb", "vram_available_gb", "power_w", "temperature_c"))
                 row.gpu_source = "pdh"
-                row["gpu_percent"], row["gpu_shared_used_gb"] = _windows_gpu.sample(shared)
+                gpu = _benchmark_gpu if benchmark else _windows_gpu
+                row["gpu_percent"], row["gpu_shared_used_gb"] = gpu.sample(shared)
         except (AttributeError, OSError):
             pass
     return row

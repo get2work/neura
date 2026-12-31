@@ -55,7 +55,6 @@ const offlineSlot = $("banner-offline");
 
 const HUMAN_HEADLINE = "Qwen wants a captcha solved in the browser window.";
 const LOGIN_HEADLINE = "Qwen needs you to log in in the browser window.";
-const SOLVER_HEADLINE = "Qwen wants a captcha solved; the proxy is dragging the slider itself.";
 const BLOCK_HEADLINE = "Verification blocked the proxy's web session.";
 const STILL_PAUSED = "The local cooldown is still active.";
 let stopCooldown = null;
@@ -195,14 +194,11 @@ function updateCaptcha(captcha, code, who = captchaOf) {
   } else if (pending) {
     setText(retryTime, "");
     setText(webHelp, "");
-    // No solver key (app.py's fallback snapshot) reads as not solving: the human banner, unchanged.
-    const solving = Boolean(captcha.solver?.solving);
-    headline(captcha.login ? LOGIN_HEADLINE : solving ? SOLVER_HEADLINE : HUMAN_HEADLINE);
+    headline(captcha.login ? LOGIN_HEADLINE : HUMAN_HEADLINE);
     const parts = [];
     if (captcha.waited) parts.push(`Waiting ${fmtSpan(captcha.waited)}`);
     if (captcha.remaining) parts.push(`the request gives up in ${fmtSpan(captcha.remaining)}`);
-    const wait = parts.join(", ");
-    setText(captchaWait, solving ? `You don't need to do anything yet; if it fails, this banner will ask you.${wait ? ` ${wait}` : ""}` : wait);
+    setText(captchaWait, parts.join(", "));
   } else {
     captchaBanner.remove();
     return;

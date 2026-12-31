@@ -33,7 +33,7 @@ NUMBERS = [s for s in SETTINGS if s.input_type == "number"]
 SELECTS = [s for s in SETTINGS if s.input_type == "select"]
 # Settings with a fixed set of values: each must be a select.
 FIXED = ("QWEN_CODE_MODE", "QWEN_PROXY_AUTO_LOGIN", "QWEN_PROXY_PROMPT_STYLE", "QWEN_PROXY_MCP_LOG_LEVEL",
-         "QWEN_PROXY_REFUSAL_DETECT", "QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS", "QWEN_PROXY_ROLLOVER",
+         "QWEN_PROXY_REFUSAL_DETECT", "QWEN_PROXY_ROLLOVER",
          "QWEN_PROXY_ROTATE_CAPTCHA", "QWEN_PROXY_ROTATE_ORDER", "QWEN_PROXY_HANDOFF")
 # On/off settings: a toggle, since a bool select's "1"/"0" choices would refuse nothing a toggle accepts.
 ON_OFF = ("QWEN_PROXY_REASONING", "QWEN_PROXY_UPDATE_CHECK", "QWEN_BROWSER", "QWEN_CODE_CACHE", "QWEN_CODE_DEDUPE")
@@ -130,13 +130,11 @@ def test_the_ranges_that_existed_before_are_kept():
         "QWEN_PROXY_BLOCK_BACKOFF": (0, 86400), "QWEN_CODE_RESERVE": (0, 100), "QWEN_PROXY_MAX_CONCURRENT": (0, None),
         "QWEN_PROXY_MAX_PER_MINUTE": (0, None), "QWEN_PROXY_REFUSAL_RETRIES": (0, None),
     }
-    assert [c.value for c in SPECS_BY_KEY["QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS"].choices] == ["1", "2"]
 
 
 @pytest.mark.parametrize(("key", "bad", "good"), [
     ("QWEN_CODE_MODE", "sometimes", "Prefer"),
     ("QWEN_PROXY_MCP_LOG_LEVEL", "LOUD", "warning"),
-    ("QWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS", "3", "2"),
     ("QWEN_PROXY_PROMPT_STYLE", "poem", "user"),
     ("QWEN_PROXY_ROLLOVER", "bogus", "Full"),
 ])
@@ -365,6 +363,27 @@ def test_a_port_out_of_range_is_refused_before_the_socket_is_bound(port, monkeyp
     monkeypatch.setattr(cli, "pick_port", lambda *a, **kw: runs.append("pick") or 8090)
     assert cli.main(["serve", "--port", port]) == 1
     assert runs == [] and "QWEN_PORT: must be from 0 to 65535" in capsys.readouterr().err
+
+
+def test_the_server_starts_with_the_settings_of_the_removed_captcha_solver(monkeypatch):
+    import uvicorn
+
+    path = config_file_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("QWEN_PROXY_CAPTCHA_SOLVE='1'\nQWEN_PROXY_CAPTCHA_SOLVE_ATTEMPTS='maybe'\n", encoding="utf-8")
+    monkeypatch.setenv("NEURA_CAPTCHA_SOLVE", "yes, please")
+    runs = []
+
+    def run(server, sockets):
+        runs.append(server.config.port)
+        server.started = True
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    assert cli.main(["serve", "--port", "0"]) == 0 and len(runs) == 1
+    with serve(load_settings()) as http:
+        assert not [key for key in rows_of(http.get("/ui/api/settings").json()) if "SOLVE" in key]
+    assert "QWEN_PROXY_CAPTCHA_SOLVE='1'" in path.read_text(encoding="utf-8")
+    assert settings_store.unset_value("QWEN_PROXY_CAPTCHA_SOLVE")
 
 
 def test_port_0_uses_the_reserved_port(monkeypatch):

@@ -66,13 +66,13 @@ def _add_verification(data: dict) -> None:
         try:
             c = web.captcha
             # Pending starts before the decision to hand the challenge to a person.
-            flags = c.pending, c._handed, c.solving, c.blocked
+            flags = c.pending, c._handed, c.blocked
         except Exception:
             complete = False
             continue
         if not all(type(flag) is bool for flag in flags):
             complete = False
-        elif flags == (True, True, False, False):
+        elif flags == (True, True, False):
             data["qwen_verification"] = True
             return
     if complete:

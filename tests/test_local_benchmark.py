@@ -31,7 +31,7 @@ class Rig:
         self.waiting = asyncio.Event()
         self.cancelled = False
 
-    def sample(self):
+    def sample(self, benchmark=False):
         assert threading.current_thread() is not threading.main_thread()
         return self.reading.copy()
 
@@ -232,7 +232,7 @@ async def test_power_only_during_gpu_work(monkeypatch, rig):
     sampled = asyncio.Event()
     loop = asyncio.get_running_loop()
 
-    def sample():
+    def sample(benchmark=False):
         if rig.trials and rig.reading["power_w"] == 100:
             loop.call_soon_threadsafe(sampled.set)
         return rig.sample()
@@ -262,7 +262,7 @@ async def test_missing_power_and_failed_telemetry(monkeypatch, rig):
     assert not result["best_id"] and result["results"][0]["metrics"]["tokens_per_watt"] is None
     assert "unavailable" in result["message"]
 
-    def failed():
+    def failed(benchmark=False):
         raise OSError("SECRET")
 
     monkeypatch.setattr(telemetry, "sample", failed)

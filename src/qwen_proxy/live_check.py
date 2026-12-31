@@ -73,7 +73,7 @@ HARMLESS = frozenset({
     *(kind.code for kind in vars(errors).values() if isinstance(kind, type) and issubclass(kind, QwenError)),
     *rotation.EVENTS, *rotation.ORDERS, *rotation.CAPTCHA_MODES, rotation.CAPTCHA, rotation.RESERVE, "return",
     "chat", "model", "upload", "reserve", "web", "code", "on", "off",
-    "solved", "auto-solved", "timeout", "blocked", "cancelled", "error", "left", "no_model", "signed_out", "wrong_login", "disabled",
+    "solved", "timeout", "blocked", "cancelled", "error", "left", "no_model", "signed_out", "wrong_login", "disabled",
 })
 
 LIMITS = {
@@ -1545,7 +1545,7 @@ class Kit:
             if not (seen.get("count") or seen.get("blocks")):
                 continue
             count += 1
-            left = (seen.get("solver") or {}).get("handed_to_human")
+            left = seen.get("handed_to_human")
             check.note("{who} met {captchas} captcha(s) and {blocks} block(s) since the start. The last one ended: {how}. Left to you: {left}",
                        who=account.who, captchas=seen.get("count"), blocks=seen.get("blocks"), how=seen.get("last_outcome"), left=left)
             if left:

@@ -63,7 +63,7 @@ class _Monitor:
         active = self.measuring
         context_active = self.context_active
         try:
-            sample = await asyncio.wait_for(asyncio.to_thread(telemetry.sample), 15)
+            sample = await asyncio.wait_for(asyncio.to_thread(telemetry.sample, benchmark=True), 15)
         except Exception:
             raise _error("Stopped because host telemetry failed.") from None
         if not isinstance(sample, dict) or not any(v is not None for v in sample.values()):
@@ -275,6 +275,8 @@ class Benchmark:
     async def start(self, objective: str, extended: bool, *, target_context: int | None = None,
                     find_fit: bool = False, model_ids: list[str] | None = None, remote: bool = False,
                     quick_context: int | None = None, resume: bool = False, tune_kv: bool = False) -> None:
+        from . import telemetry
+
         service = self.service
         if not isinstance(objective, str) or objective not in results._OBJECTIVES or type(extended) is not bool:
             raise ProviderError("local_benchmark", "Choose a supported objective and benchmark mode.", 400)
@@ -316,6 +318,7 @@ class Benchmark:
         self._state, self._message = "running", "Checking the host."
         self._progress = {"index": 0, "total": 0, "context": None, "message": ""}
         self._current, self._device, self._monitor = {}, service._accelerator, _Monitor(None)
+        telemetry.restart()
         self._task = asyncio.create_task(self._run(service.engine))
 
     async def cancel(self) -> None:

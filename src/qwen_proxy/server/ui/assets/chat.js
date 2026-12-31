@@ -648,7 +648,7 @@ export function createChat(panel, { onCaptcha = null, onBusy = null, onLimit = n
         let text = message.firstByte === null ? (message.sending ? `Sending ${message.sending}` : "Sending") : "Waiting for Qwen";
         if (message.local) text = `Waiting for the local model${waited >= 2 ? ` · ${fmtSpan(waited)}` : ""}`;
         else if (captcha?.blocked) text = "The proxy reported a web verification block. See the banner above.";
-        else if (captcha?.pending) text = `Qwen wants a captcha solved; this reply continues once it is (${captcha.solver?.solving ? "the proxy is solving it" : "see the banner above"}).`;
+        else if (captcha?.pending) text = "Qwen wants a captcha solved; this reply continues once it is (see the banner above).";
         else if (message.quietSince && now - message.quietSince > QUIET_MS) text = `Qwen is quiet; the proxy keeps the line open (${fmtSpan(waited)})`;
         else if (waited >= 2) text = `${text} · ${fmtSpan(waited)}`;
         fill(status, el("span", { class: "typing", "aria-hidden": "true" }, el("i"), el("i"), el("i")), el("span", { text }));

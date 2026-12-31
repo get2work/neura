@@ -1,6 +1,5 @@
 """Read-only verification status. In-process dashboards and private listener, no browser or sockets."""
 
-import asyncio
 import json
 import secrets
 from contextlib import asynccontextmanager
@@ -45,9 +44,6 @@ async def test_only_after_manual_handoff_on_an_existing_browser_account(app, sta
         await check(False)
         state.hand_to_human()
         await check(True)
-        state._solve = asyncio.get_running_loop().create_future()
-        await check(False)
-        state._solve.cancel()
         state.block(60, "blocked", "SECRET")
         await check(False)
         state.end("blocked")

@@ -18,6 +18,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from qwen_proxy import identity
 from qwen_proxy.local import devices, pair_network, pair_store, pairing
 from qwen_proxy.providers.errors import ProviderError
 from qwen_proxy.server import pair_api
@@ -84,7 +85,7 @@ async def lab(monkeypatch, isolated_home):
     monkeypatch.setattr(pair_store, "identity", Mock(return_value=("TLS", PIN)))
     monkeypatch.setattr(pair_network, "Listener", Listener)
     monkeypatch.setattr(pair_network, "addresses", lambda: [HUB] if _hub.get() else state.addresses)
-    monkeypatch.setattr(pairing.socket, "gethostname", lambda: "Test.local")
+    monkeypatch.setattr(identity.socket, "gethostname", lambda: "Test.local")
 
     def create():
         app = FastAPI()

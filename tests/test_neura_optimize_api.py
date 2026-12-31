@@ -227,7 +227,7 @@ async def test_compare_restores_then_applies_only_the_current_winner_offline(mon
     monkeypatch.setattr(quality, "evaluate", AsyncMock(return_value=answers))
     monkeypatch.setattr(workload, "measure", measure)
     monkeypatch.setattr(managed, "Managed", Engine)
-    monkeypatch.setattr(telemetry, "sample", lambda: {"pressure": "normal"})
+    monkeypatch.setattr(telemetry, "sample", lambda benchmark=False: {"pressure": "normal"})
     monkeypatch.setattr(hardware, "detect", host.copy)
     monkeypatch.setattr(service, "_inventory", lambda: [extra])
     monkeypatch.setattr(weights, "cached", lambda config, engine, root: cached or not config.revision)

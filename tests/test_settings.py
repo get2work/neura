@@ -116,6 +116,19 @@ def test_unknown_keys_in_files_are_ignored(tmp_path):
     assert s.load_settings(config_path=config).port == 1234
 
 
+@pytest.mark.parametrize("raw", ["1", "0", "2", "maybe", ""])
+@pytest.mark.parametrize("source", ["env", ".env", "config"])
+@pytest.mark.parametrize("prefix", ["QWEN_PROXY_", "NEURA_"])
+def test_the_settings_of_the_removed_captcha_solver_have_no_effect(tmp_path, prefix, source, raw, caplog):
+    old = {f"{prefix}CAPTCHA_SOLVE": raw, f"{prefix}CAPTCHA_SOLVE_ATTEMPTS": raw}
+    lines = "".join(f"{key}='{value}'\n" for key, value in old.items())
+    config = write(tmp_path / "config.env", (lines if source == "config" else "") + "QWEN_PORT=1234\n")
+    write(tmp_path / ".env", lines if source == ".env" else "")
+    st = s.load_settings(environ=old if source == "env" else {}, cwd=tmp_path, config_path=config)
+    assert st == s.Settings(port=1234) and s.check_settings(st) == [] and not caplog.records
+    assert not [spec.key for spec in s.SETTINGS if "SOLVE" in spec.key] and not hasattr(st, "captcha_solve")
+
+
 @pytest.mark.parametrize("key", [spec.key for spec in s.SETTINGS])
 def test_format_parse_round_trip(key):
     spec = s.SPECS_BY_KEY[key]

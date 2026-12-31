@@ -354,18 +354,6 @@ class RawResponse:
         return 200 <= self.status < 300
 
 
-class CaptchaSolverSnapshot(TypedDict):
-    """``/health.captcha.solver``: the slider auto-solver (``QWEN_PROXY_CAPTCHA_SOLVE``)."""
-
-    enabled: bool
-    solving: bool
-    attempts: int
-    solved: int
-    failed: int
-    handed_to_human: int
-    last: str | None
-
-
 class CaptchaBlockSnapshot(TypedDict):
     """``/health.captcha.blocked``: a hard block in force (``QWEN_PROXY_BLOCK_BACKOFF``)."""
 
@@ -393,12 +381,12 @@ class CaptchaSnapshot(TypedDict):
     remaining: float
     count: int
     last_outcome: str | None
-    state: NotRequired[str]                              # none, waiting, solving or blocked
+    state: NotRequired[str]                              # none, waiting or blocked
     blocked: NotRequired[CaptchaBlockSnapshot | None]
     blocks: NotRequired[int]
     tab: NotRequired[CaptchaTabCounts]
     last_tab: NotRequired[dict[str, Any] | None]        # tab_state.read at the last captcha
-    solver: NotRequired[CaptchaSolverSnapshot]  # captcha.py adds it after building the rest
+    handed_to_human: NotRequired[int]                    # captchas left to a person since the start
 
 
 @dataclass(frozen=True)

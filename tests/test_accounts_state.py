@@ -333,9 +333,8 @@ def silent(account) -> StallWatch:
     return watch
 
 
-async def test_a_captcha_is_waited_for_and_counted_on_its_own_account(browsers, monkeypatch):
+async def test_a_captcha_is_waited_for_and_counted_on_its_own_account(browsers):
     s = browsers
-    monkeypatch.setattr(captcha, "solve_attempts", lambda: 0)            # left to the person
     for transport in (s.ta, s.tb, s.default):
         await transport.start()
     s.chrome_a.tab().captcha = "slider"
@@ -350,24 +349,6 @@ async def test_a_captcha_is_waited_for_and_counted_on_its_own_account(browsers, 
     await waiting
     assert (s.a.captcha.count, s.b.captcha.count, captcha.CAPTCHA.count) == (1, 0, 0)
     assert s.a.captcha.last_outcome == "solved" and s.b.captcha.last_outcome is None
-
-
-async def test_one_account_never_joins_anothers_auto_solve(browsers, monkeypatch):
-    s = browsers
-    await s.ta.start()
-    await s.tb.start()
-    solving, gate = [], asyncio.Event()
-
-    async def solve(page, attempts):
-        solving.append(page)
-        await gate.wait()
-        return "solved" if page is s.ta._page else "failed"
-
-    monkeypatch.setattr(captcha, "_solve", solve)
-    tasks = [asyncio.ensure_future(captcha._auto_solve(page, 1)) for page in (s.ta._page, s.tb._page)]
-    await until(lambda: len(solving) == 2)
-    gate.set()
-    assert await asyncio.gather(*tasks) == [True, False]
 
 
 async def test_a_login_attempt_and_its_cooldown_belong_to_one_account(browsers, monkeypatch):

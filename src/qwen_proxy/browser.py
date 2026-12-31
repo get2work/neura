@@ -355,7 +355,7 @@ class BrowserTransport:
     _BAXIA_TIMEOUT = 10.0     # longest wait for the page's anti-bot module before a request
     _BAXIA_POLL = 0.2
     _ENV_EVERY = 3600.0       # the page's UTC offset is read again after this (a DST change)
-    _ACTIVITY_OFF_CHECK = 30.0  # QWEN_PROXY_ACTIVITY=0: how often the setting is looked at again
+    _ACTIVITY_OFF_CHECK = 30.0  # QWEN_PROXY_ACTIVITY=0 (no simulated input at all): how often the setting is looked at again
     _ACTIVITY_RECHECK = 1.0   # a tick waits this long, again and again, while a request or a captcha runs
 
     def __init__(self, settings: Settings | None = None, *, port: int = DEFAULT_PORT,
@@ -516,7 +516,7 @@ class BrowserTransport:
         if self._closed or page is None or page.closed:
             return "unavailable"
         state, login = self.account.captcha, self.account.relogin
-        if self._humans or state.pending or state.solving:
+        if self._humans or state.pending:
             return "verification"
         generation, waits, original = state.blocks, state.count, self._block_load
         if login.running or (state.blocked and state.block_started_on(page) is None):
@@ -534,7 +534,7 @@ class BrowserTransport:
                 or "exceptionDetails" in reply or not isinstance(snapshot, dict)
                 or snapshot.get("origin") != QWEN_BASE_URL or snapshot.get("ready") is not True):
             return "unavailable"
-        if self._humans or state.pending or state.solving or state.count != waits or snapshot.get("verification") is True:
+        if self._humans or state.pending or state.count != waits or snapshot.get("verification") is True:
             return "verification"
         load = snapshot.get("page")
         if snapshot.get("verification") is not False or not _valid_load(load):
@@ -578,6 +578,8 @@ class BrowserTransport:
             await asyncio.sleep(0.2)
 
     async def _warm_up(self, page: CDPPage) -> None:
+        if not self._activity_rate():
+            return
         # A fresh tab that fires API calls with no user activity is likelier to be challenged.
         for _ in range(10):
             await page.send("Input.dispatchMouseEvent", {
@@ -659,16 +661,16 @@ class BrowserTransport:
         return max(0, int(getattr(self._cfg(), "activity", 0) or 0))
 
     def _captcha_up(self) -> bool:
-        # A stray mouse move during the auto-solver's drag (or a person's) breaks the drag.
+        # A stray mouse move during a person's drag breaks the drag.
         # The auto-login, too: it clicks. Its own state, as a request that gave up leaves it running.
         state = self.account.captcha
-        return bool(self._humans or state.pending or state.solving or self.account.relogin.running or self.account.signing_in)
+        return bool(self._humans or state.pending or self.account.relogin.running or self.account.signing_in)
 
     async def _keep_active(self) -> None:
         """Until :meth:`close`: QWEN_PROXY_ACTIVITY mouse movements a minute over the tab, and a focus event
-        about once a minute. Never a click or a key. A tick waits while a request, a captcha wait or an auto-solve
-        runs (and stops a movement when one starts), skips a captcha another qwen-proxy waits on, and never opens
-        or reconnects a tab."""
+        about once a minute. Never a click or a key. A tick waits while a request or a captcha wait runs
+        (and stops a movement when one starts), skips a captcha another qwen-proxy waits on, and never opens or
+        reconnects a tab."""
         ticks = 0
         while True:
             rate = self._activity_rate()
@@ -678,6 +680,8 @@ class BrowserTransport:
                 continue
             while self._busy or self._captcha_up():
                 await self._sleep(self._ACTIVITY_RECHECK)
+            if not self._activity_rate():  # switched off during that wait
+                continue
             page = self._page
             if page is None or page.closed:
                 continue

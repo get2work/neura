@@ -494,7 +494,7 @@ async def test_missing_host_evidence_aborts_optimization(rig, monkeypatch, stage
         monkeypatch.setattr(benchmark, "_POLL", 0.01)
         rig.block = 5
 
-    def sample():
+    def sample(benchmark=False):
         reading = rig.sample()
         if lost:
             # Bound the blocked workload even if the watchdog ignores the first loss.
@@ -539,7 +539,7 @@ async def test_restore_rechecks_host_after_unloading_even_on_cancel_or_failure(r
     bench = await rig.ready()
     released = []
 
-    def sample():
+    def sample(benchmark=False):
         reading = rig.sample()
         if not rig.trials:
             return reading

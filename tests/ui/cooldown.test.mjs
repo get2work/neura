@@ -84,10 +84,11 @@ test("the heartbeat refreshes just the web cooldown and restores pending and idl
   assert.match(slot.textContent, /gives up in 10 s/);
   assert.match(tile.textContent, /Waiting for you/);
   assert.doesNotMatch(slot.textContent, /cooldown|profile|retry in/i);
-  health.captcha.solver = { solving: true };
+  health.captcha.solver = { enabled: true, solving: true, attempts: 3, solved: 2 }; // an older server's, which is ignored
   await poll(4000);
-  assert.match(slot.textContent, /don't need to do anything/);
-  assert.match(tile.textContent, /Solving the slider/);
+  assert.match(slot.textContent, /^Qwen wants a captcha solved in the browser window\..*gives up in 10 s/);
+  assert.match(tile.textContent, /Waiting for you/);
+  assert.doesNotMatch(document.body.textContent, /auto-solve|drag|solving/i);
   health.captcha = { blocked: { remaining: 30 } };
   await poll(5000);
   delete health.captcha;

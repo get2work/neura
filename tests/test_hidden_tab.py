@@ -2,7 +2,7 @@
 
 Transport parts run BrowserTransport against test_b_browser's fake DevTools page (FakeTab answers TAB_JS and
 BAXIA_READY_JS with ``tab.hidden``/``has_focus``/``input_s`` and Browser.getWindowForTarget with ``tab.window``).
-TAB_JS itself, and focus emulation, run in a real headless Chrome (test_captcha_solver's fixtures); a page that is
+TAB_JS itself, and focus emulation, run in a real headless Chrome (test_captcha_page's fixtures); a page that is
 really hidden, and what baxia makes of focus emulation, can only be seen live.
 """
 
@@ -33,7 +33,7 @@ from qwen_proxy.server.errors import error_response
 from qwen_proxy.settings import Settings, set_settings
 from test_b_browser import CHALLENGE, FakeChrome, Resp, fast, quiet_captcha  # noqa: F401 (autouse fixture)
 from test_b_captcha import Clock
-from test_captcha_solver import headless_chrome, open_page, site  # noqa: F401 (fixtures)
+from test_captcha_page import headless_chrome, open_page, site  # noqa: F401 (fixtures)
 from test_dashboard_api import serve
 from test_fewer_challenges import run_ticks
 from test_integration_chat import FakeQwen, qwen_sse
@@ -402,7 +402,7 @@ async def test_a_waiter_ends_as_soon_as_another_one_sees_a_block(state, monkeypa
 
 
 async def test_block_backoff_zero_waits_for_a_person_as_before(chrome, state):
-    set_settings(Settings(block_backoff=0))                             # read now, like QWEN_PROXY_CAPTCHA_SOLVE
+    set_settings(Settings(block_backoff=0))                             # read now
     t = transport_for(chrome)
     try:
         tab = blocking_route(chrome)

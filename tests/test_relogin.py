@@ -32,7 +32,7 @@ from qwen_proxy.contracts import Login
 from qwen_proxy.errors import ConnectionLost, TransportError, UpstreamTimeout
 from qwen_proxy.relogin import Outcome, ReloginState, check_method, check_setup, method_of, remember, whose_login
 from qwen_proxy.settings import Settings, set_settings
-from test_captcha_solver import Chrome
+from test_captcha_page import Chrome
 
 FIXTURES = Path(__file__).parent / "fixtures" / "login"
 USER = "user@example.com"
