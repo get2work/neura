@@ -1,6 +1,6 @@
-"""The one text that Freebuff gets for a request, and the calls in its reply.
+"""The text that Freebuff gets for a request, in one message or in parts, and the calls in its reply.
 
-Public API: BATCH, RESULT, ToolNames, write, read.
+Public API: BATCH, RESULT, ToolNames, units, write, history, parts, confirmed, read.
 
 Freebuff's agent has tools of its own, which work on a computer of Freebuff's. Told of the client's tools as tools, it tries its own
 first, or says that they are not there. So the words "tool" and "function" do not occur: its reply is a document, a work order in JSON
@@ -13,19 +13,25 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
 from ..contracts import Message, OpenAITool, ToolCall
 from ..tools import _assistant_calls, _call_signs, _function, content_text, preprocess, render_history, split_tool_calls, tool_names
 
-__all__ = ["BATCH", "RESULT", "ToolNames", "write", "read"]
+__all__ = ["BATCH", "RESULT", "ToolNames", "units", "write", "history", "parts", "confirmed", "read"]
 
 _MAX_NAME = 64
 _SHORT = 240  # characters of a description in the list
 BATCH = "steps"
 RESULT = "Outcome"
 _AGAIN = "An earlier try gave no answer that the program could use."
+
+
+def units(text: str) -> int:
+    """The length of ``text`` as Freebuff's page counts it, in JavaScript: a character such as an emoji is two."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 class ToolNames:
@@ -150,6 +156,81 @@ def write(messages: list[Message], tools: list[OpenAITool], names: ToolNames, *,
     if theirs:
         parts.append(_end(theirs) + (f" {_AGAIN}" if again else ""))
     return "\n\n".join(filter(None, parts))
+
+
+_PART = (
+    "This message comes through Neura. It is part {i} of {n} of one conversation, which is sent in parts only because of its length. "
+    "Keep it for the last part and do nothing of what it says yet. Reply with exactly: OK {i}\n\n"
+    "=== Part {i} of {n} ===\n{piece}\n=== End of part {i} of {n} ===\n"
+    "Reply with exactly: OK {i}"
+)
+_LAST = (
+    "This message comes through Neura. It is the last part, {n} of {n}, of the conversation whose other parts you confirmed. It goes on "
+    "where part {before} ended. All parts together are the whole conversation.\n\n"
+    "=== Part {n} of {n} ===\n{piece}\n=== End of part {n} of {n} ==="
+)
+_NOW = "That was the last part. Now answer the newest message of the conversation, with all parts in mind."
+
+
+def history(messages: list[Message], names: ToolNames, *, instructions: str = "") -> str:
+    """What the parts of a conversation carry. That of a longer one begins with it."""
+    told = [{"role": "system", "content": instructions + "\n"}] * bool(instructions)
+    return render_history(_plain([*told, *messages], names))
+
+
+def parts(messages: list[Message], tools: list[OpenAITool], names: ToolNames, most: int, *, instructions: str = "") -> list[str]:
+    """A whole conversation as the messages that carry it into a new chat, each of at most ``most`` :func:`units`: one as :func:`write` has
+    it, or several. Their pieces joined are all of its text. Only the last one asks for something: the list of steps and the rules are in
+    it, next to the question, and not far back in the first. Empty: there is no room for a piece beside them."""
+    text = write(messages, tools, names, instructions=instructions)
+    if units(text) <= most:
+        return [text]
+    theirs = names.tools(tools)
+    text = history(messages, names, instructions=instructions)
+    after = [_STEPS + _signatures(theirs), f"{_NOW}\n\n{_end(theirs)}"] if theirs else [_NOW]
+
+    def last(piece: str, n: int) -> str:
+        return "\n\n".join([*[_TOP] * bool(theirs), _LAST.format(n=n, before=n - 1, piece=piece), *after])
+
+    room, rest = most - units(_PART.format(i=99, n=99, piece="")), most - units(last("", 99))
+    if min(room, rest) < 1000:
+        return []
+    pieces = _pieces(text, room, rest)
+    n = len(pieces)
+    return [*(_PART.format(i=i, n=n, piece=piece) for i, piece in enumerate(pieces[:-1], 1)), last(pieces[-1], n)]
+
+
+def _pieces(text: str, room: int, rest: int) -> list[str]:
+    """Cut at the end of a line, or else of a word, as long as that leaves a piece at most a tenth shorter: there is a limit for how many
+    there are. The last piece has as much of the end as fits into ``rest``: a short newest message is never cut."""
+    start = max(0, len(text) - rest)
+    while (over := units(text[start:]) - rest) > 0:  # a character has at most two: never more than needed
+        start += (over + 1) // 2
+    if start:
+        start = next((cut + 1 for mark in "\n " if (cut := text.find(mark, start - 1, start + (len(text) - start) // 10)) >= 0), None) or _between(text, start, 1)
+    found, at = [], 0
+    while at < start:
+        end = min(at + room, start)
+        while (over := units(text[at:end]) - room) > 0:
+            end -= (over + 1) // 2
+        if end < start:
+            end = next((cut + 1 for mark in "\n " if (cut := text.rfind(mark, end - (end - at) // 10, end)) >= 0), None) or _between(text, end, -1)
+        found.append(text[at:end])
+        at = end
+    return [*found, text[start:]]
+
+
+def _between(text: str, at: int, step: int) -> int:
+    """``at``, or a place near it that does not divide what is seen as one character, such as a letter and its accent."""
+    for near in range(at, at + 64 * step, step):
+        if not (unicodedata.category(text[near]).startswith("M") or text[near] in "\u200d\n" or "\U0001f3fb" <= text[near] <= "\U0001f3ff"
+                or "\udc00" <= text[near] <= "\udfff" or text[near - 1] == "\u200d"):
+            return near
+    return at
+
+
+def confirmed(text: str, number: int) -> bool:
+    return re.fullmatch(rf"\W*OK\W*{number}\W*", text, re.I) is not None
 
 
 _WHOLE = re.compile(r"\s*(?:```\w*[ \t]*\n(.*)\n[ \t]*```|(\{.*\}))\s*", re.S)

@@ -8,7 +8,6 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
-from fakes import FakeTransport
 from qwen_proxy.chat_cache import CACHE
 from qwen_proxy.client import QwenClient
 from qwen_proxy.projects import PROJECTS

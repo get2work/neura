@@ -13,7 +13,7 @@ const note = (text) => el("p", { class: "panel-sub", text });
 const button = (text, onclick, style = "", glyph) => el("button", { type: "button", class: `btn ${style}`, onclick },
   glyph && icon(glyph, { size: 16 }), text);
 export const peerID = (id) => /^d-[0-9a-f]{32}$/.test(id) ? id.slice(-8) : id;
-const who = ({ name, id }) => `${name} (${peerID(id)})`;
+export const who = ({ name, id }) => `${name} (${peerID(id)})`;
 const automaticIP = (data) => data.inbound.length ? data.address : data.addresses.find(privateIP);
 const access = (row) => [row.allow_inference && "Chat inference", row.allow_inference && row.allow_automatic && "Automatic",
   row.allow_management && "Manage"].filter(Boolean).join(" · ") || "View only";

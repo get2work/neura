@@ -27,6 +27,10 @@ _OBJECTIVES = {
 _TUNABLE = ("engine", "accelerator", "gpu_layers", "context", "concurrency")
 
 
+def _number(value) -> bool:
+    return type(value) in (int, float) and 0 <= value < 1e15
+
+
 def _digest(data: dict) -> str:
     raw = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(raw.encode()).hexdigest()

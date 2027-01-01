@@ -33,7 +33,6 @@ import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, TypeVar
@@ -42,7 +41,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from .. import __version__
-from ..errors import AuthError, QwenError
+from ..errors import AuthError, QwenError, iso_time
 
 __all__ = [
     "AUTH_BASE", "WEB_ORIGIN", "CLIENT_ID", "SCOPE", "REFRESH_EARLY", "PLANS", "CodeAuthError", "NotLoggedIn", "SessionExpired",
@@ -212,12 +211,6 @@ def _retry_after(value: str | None, now: float) -> float | None:
         return max(0.0, parsedate_to_datetime(value).timestamp() - now)
     except (TypeError, ValueError, IndexError, OverflowError):
         return None
-
-
-def _iso(epoch: float | None) -> str | None:
-    if epoch is None:
-        return None
-    return datetime.fromtimestamp(epoch, timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
 # An OS lock, not an O_EXCL file: the OS drops it when its holder exits, so there is no stale lock to judge by age
@@ -834,5 +827,5 @@ class CodeAuth:
         credentials = self.load()
         if credentials is None:
             return {"logged_in": False, "plan": None, "expires_at": None, "expires_in": None, "path": str(self.path)}
-        return {"logged_in": True, "plan": credentials.member_type, "expires_at": _iso(credentials.expires_at),
+        return {"logged_in": True, "plan": credentials.member_type, "expires_at": iso_time(credentials.expires_at),
                 "expires_in": round(credentials.expires_at - self._clock()), "path": str(self.path)}

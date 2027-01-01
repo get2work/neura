@@ -186,9 +186,9 @@ class QwenTools:
 
     def _wait(self, model_id: str) -> float:
         """How long to wait for an answer of ``model_id``. Neura itself ends one of Freebuff's: after its own limit for each of at
-        most two messages, and some time to open the window and the chats."""
+        most two messages, and some time to open the window and the chats. All parts of a long conversation count as one."""
         if own_provider(model_id) == "freebuff":
-            return max(self.timeout, 2 * get_settings().freebuff_timeout + 120)
+            return max(self.timeout, 2 * max(get_settings().freebuff_timeout, 240) + 120)
         return self.timeout
 
     async def catalog(self) -> list[str]:

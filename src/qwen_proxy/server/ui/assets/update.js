@@ -2,7 +2,7 @@
 // Older servers keep the steps for the app and POST /update/check (GitHub, at most every 30 s).
 
 import { get, post } from "./api.js";
-import { el, fill, setText, none, fmtFull, plural, copyText, dashboardVisible, watchDashboard } from "./dom.js";
+import { el, fill, setText, none, fmtFull, plural, copyText, pollWhileVisible } from "./dom.js";
 import { openDialog } from "./dialog.js";
 import { ICON, onThisComputer } from "./offline.js";
 
@@ -130,22 +130,7 @@ export function createUpdate(slot, desktop = null) {
 
   const section = el("div", { class: "section card" }, el("h3", { text: "Update" }), details().node);
 
-  let timer = null;
-  function schedule() {
-    clearTimeout(timer);
-    timer = !dashboardVisible() ? null : setTimeout(async () => {
-      await load();
-      schedule();
-    }, POLL_MS);
-  }
-  watchDashboard((visible) => {
-    if (!visible) {
-      clearTimeout(timer);
-      timer = null;
-    } else {
-      load().then(schedule);
-    }
-  });
+  pollWhileVisible(load, POLL_MS);
 
   return { section };
 }

@@ -15,6 +15,7 @@ from ..providers.errors import ProviderError
 from ..settings import config_dir, get_settings
 from ..settings_store import _write_atomic
 from . import options
+from .options import _invalid
 
 # Hugging Face metadata, December 2026. size_gb is the default GGUF weights alone;
 # memory_gb is a rough budget with headroom, not the amount free on this machine.
@@ -91,10 +92,6 @@ _REPO = re.compile(rf"{_PART}/{_PART}")
 _MODEL = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9._:/+-]{0,255}")
 _ALIAS = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _QUANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
-
-
-def _invalid(message: str) -> ProviderError:
-    return ProviderError("invalid_settings", message, 400)
 
 
 def _gguf_path(value: str) -> bool:

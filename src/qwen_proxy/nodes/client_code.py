@@ -28,10 +28,10 @@ from ..code.backend import (
 )
 from ..code.router import (
     PREFIX, SSE_HEADERS, UNKNOWN_RESET, CodeRoute, CodeState, Instruction, Route, Unserved, WebStream, _DONE, _empty_reason,
-    _heartbeat, _iso, _json_response, _kind, _Sent, _streaming, _Watch, _while_connected, note_route, wanted,
+    _heartbeat, _json_response, _kind, _Sent, _streaming, _Watch, _while_connected, note_route, wanted,
 )
 from ..contracts import DEFAULT_MODEL
-from ..errors import AccountError, InvalidRequest, QuotaExhausted, QwenError, RateLimited, TransportError, classify
+from ..errors import AccountError, InvalidRequest, QuotaExhausted, QwenError, RateLimited, TransportError, classify, iso_time
 from ..models import parse_model_id
 from ..providers import scope
 from ..rotation import event_of
@@ -164,7 +164,7 @@ class RemoteCodeRoute:
         usage.parts.pop("agent", None)
         usage.parts_at.pop("agent", None)
         if row.weekly_left_pct is not None:
-            usage.parts["agent"] = {"remaining_percent": row.weekly_left_pct, "resets_at": _iso(reserve.until) if reserve else None}
+            usage.parts["agent"] = {"remaining_percent": row.weekly_left_pct, "resets_at": iso_time(reserve.until) if reserve else None}
             usage.parts_at["agent"] = usage._clock()
 
     async def attempt(self, body: Mapping[str, Any], *, instruction: Callable[[], Awaitable[Instruction]] | None = None,

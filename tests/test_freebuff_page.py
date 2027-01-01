@@ -20,8 +20,10 @@ import pytest
 from qwen_proxy.cdp import CDPPage
 from qwen_proxy.errors import UpstreamTimeout
 from qwen_proxy.freebuff import page as page_mod
+from qwen_proxy.freebuff import session as session_mod
 from qwen_proxy.freebuff.page import Finished, FreebuffError, FreebuffPage, MessageTooLong, NotSent, PageState, _screen, _time_in, trouble
 from qwen_proxy.freebuff.stream import Delta
+from qwen_proxy.settings import Settings, config_dir, set_settings
 from test_captcha_page import RecordingPage, headless_chrome  # noqa: F401
 
 FIXTURES = Path(__file__).parent / "fixtures" / "freebuff"
@@ -62,6 +64,7 @@ class Site(http.server.ThreadingHTTPServer):
         self.projects: list[str] = []
         self.chats: dict[str, list[str]] = {}
         self.script: list[dict] = answer("Hello")
+        self.answers = None  # prompt -> script
         self.cut: int | None = None  # frames until the stream breaks off, once
         self.skip = 0  # frames that the next stream leaves out
         self.runs: dict[str, str] = {}
@@ -151,7 +154,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cut, site.cut = site.cut, None
         skip, site.skip = site.skip, 0
         with contextlib.suppress(OSError):
-            for n, item in enumerate([first, *site.script]):
+            for n, item in enumerate([first, *(site.answers(site.prompts[-1]["prompt"]) if site.answers else site.script)]):
                 if n == cut:
                     return
                 if n < skip:
@@ -292,6 +295,12 @@ async def test_a_long_message_goes_in_whole(open_page, site):
     assert len(site.prompts) == 1
 
 
+async def test_the_limit_of_the_page_counts_an_emoji_as_two():
+    with pytest.raises(MessageTooLong) as caught:
+        await FreebuffPage(None).send("\U0001f600" * 100_001)
+    assert "200,002" in caught.value.message
+
+
 async def test_a_text_that_the_box_changes_is_not_sent(open_page, site, monkeypatch):
     monkeypatch.setattr(page_mod, "DROP_WAIT", 0.5)
     page = await open_page("/?screen=mangle")
@@ -309,7 +318,7 @@ async def test_a_drop_that_gets_lost_is_done_again_before_send(open_page, site):
 
 async def test_what_neura_left_in_the_box_is_taken_out(open_page, site):
     page = await open_page("/?screen=draft")
-    page._dropped = "half a sentence"
+    page.left = await mine(page, "half a sentence")
     await page.send("mine")
     assert [p["prompt"] for p in site.prompts] in ([], ["mine"])
     await read(page)
@@ -448,6 +457,397 @@ async def test_no_step_leaves_a_field_that_somebody_fills_in(open_page, site, st
     assert await page.tab.look("document.activeElement.value") == ("" if field == "dialog" else "a name")
 
 
+@pytest.mark.parametrize("minimized", [False, True])
+async def test_a_long_conversation_goes_in_parts_through_the_page(open_page, site, monkeypatch, minimized):
+    from freebuff_fakes import pieces, tool, whole
+    from qwen_proxy.contracts import ChatRequest, ToolCallsEvent, UsageEvent
+    from qwen_proxy.freebuff.backend import FreebuffBackend
+    from qwen_proxy.freebuff.session import FreebuffSession
+
+    def says(prompt: str) -> list[dict]:
+        n = len(site.prompts)
+        text = f"OK {n}" if prompt.endswith(f"OK {n}") else '{"steps": [{"name": "read_file", "arguments": {"path": "a"}}]}'
+        used = {"context": {"usedTokens": 11_000 + 45_000 * n, "compactionThresholdTokens": 300_000}, "usage": {"inputTokens": 45_000 * n}, "compactions": []}
+        return [*answer(text)[:-1], frame(event(91, "metrics", used)), frame(status="completed")]
+
+    site.projects, site.answers = ["Work"], says
+    page, session = await open_page(), FreebuffSession()
+    if minimized:
+        await open_page.minimize(page)
+
+    async def ready():
+        return page
+
+    monkeypatch.setattr(session, "_ready", ready)
+    messages = [{"role": "user", "content": "first\n" + "- a line of text\n\n" * 11_000}, {"role": "assistant", "content": "x = 1\n" * 33_000}, {"role": "user", "content": "go on"}]
+    found = [event async for event in FreebuffBackend(session).create_chat(ChatRequest(model="freebuff/chat", messages=messages, tools=[tool()], project_id="Work"))]
+    sent = [p["prompt"] for p in site.prompts]
+    assert len(sent) == 3 and "".join(pieces(sent)) == whole(messages, [tool()]) and [p["thread"] for p in site.prompts] == [None, "t-1", "t-1"]
+    assert site.prompts[0]["project"] == "p-Work"
+    assert [call.arguments for e in found if isinstance(e, ToolCallsEvent) for call in e.calls] == [{"path": "a"}]
+    assert [e.input_tokens for e in found if isinstance(e, UsageEvent)] == [135_000] and found[-1].reusable and found[-1].conversation_id == "t-1"
+
+
+SMALL = "style=\\'inset: auto; right: 0; bottom: 0; width: 150px; height: 40px\\'"  # beside the controls
+BEFORE_SEND = {
+    "dialog": (f"document.body.insertAdjacentHTML('beforeend', '<div id=new role=dialog {SMALL}>Delete this chat?</div>')", "freebuff_busy"),
+    "field": ("(e => { document.querySelector('aside').append(e); e.focus(); })(E('input', {id: 'new', value: 'a name'}))", "freebuff_busy"),
+    "notice": ("document.body.insertAdjacentHTML('beforeend', '<div id=new role=alert>You have reached your limit.</div>')", "freebuff_limit"),
+    "captcha": ("document.body.append(E('iframe', {id: 'new', src: '/favicon.ico?recaptcha', width: '90', height: '30'}))", "freebuff_verification"),
+    "words": ("visible().append(' and my own')", "freebuff_busy")}
+
+
+def its_session(monkeypatch, page: FreebuffPage) -> session_mod.FreebuffSession:
+    """Another Neura that finds the Chrome of ``page`` open: a new connection to the same tab, through all that the session does."""
+    async def there(*args, **kwargs):
+        return {"Browser": "Chrome/1"}
+
+    async def attach(*args, **kwargs):
+        tab = await Tab.connect(page.tab.ws_url, _target={"webSocketDebuggerUrl": page.tab.ws_url, "url": page.site + "/"})
+        tab.minimized = page.tab.minimized
+        return tab
+
+    def page_of(tab) -> FreebuffPage:
+        again = FreebuffPage(tab, site=page.site)
+        again.tab = tab
+        return again
+
+    set_settings(Settings(freebuff=True, projects_allowed=["New"]))
+    monkeypatch.setattr(session_mod, "SITE", page.site)
+    monkeypatch.setattr(session_mod, "_runs_on", there)
+    monkeypatch.setattr(session_mod.cdp, "has_window", lambda info: True)
+    monkeypatch.setattr(session_mod.cdp, "probe", there)
+    monkeypatch.setattr(session_mod.CDPPage, "attach", attach)
+    return session_mod.FreebuffSession(page_of)
+
+
+LONG = [{"role": "user", "content": "first\n" + "- a line of text\n\n" * 11_000}, {"role": "assistant", "content": "x = 1\n" * 33_000}, {"role": "user", "content": "go on"}]
+
+
+@pytest.mark.parametrize("what", ["dialog", "field", "notice", "captcha", "words"])
+@pytest.mark.parametrize("window", ["visible", "minimized"])
+async def test_what_comes_right_before_a_later_part_is_sent_ends_the_conversation_there(open_page, site, monkeypatch, window, what):
+    from qwen_proxy.contracts import ChatRequest
+    from qwen_proxy.freebuff.backend import FreebuffBackend
+
+    used = {"context": {"usedTokens": 56_000, "compactionThresholdTokens": 300_000}, "usage": {"inputTokens": 1}, "compactions": []}
+    site.script = [*answer("OK 1")[:-1], frame(event(91, "metrics", used)), frame(status="completed")]
+    page = await open_page()
+    if window == "minimized":
+        await open_page.minimize(page)
+    session = its_session(monkeypatch, page)
+    async with session.turn() as its:
+        real = its._enter
+    comes, code = BEFORE_SEND[what]
+
+    async def enter(text: str) -> bool:
+        done = await real(text)
+        if site.prompts:
+            monkeypatch.setattr(page_mod, "STEP_WAIT", 1.0)  # only for the button that will not be pressed
+            await page.tab.look(f"({comes}, 1)")
+        return done
+
+    its._enter = enter
+    with pytest.raises(FreebuffError) as caught:
+        async for _ in FreebuffBackend(session).create_chat(ChatRequest(model="freebuff/chat", messages=LONG)):
+            pass
+    assert caught.value.code == code and "1 of the 3 parts" in caught.value.message and caught.value.no_retry and not caught.value.uncertain
+    assert len(site.prompts) == 1
+    await session._drop()
+
+
+@pytest.mark.parametrize("window", ["visible", "minimized"])
+async def test_the_dialog_of_neura_is_gone_before_the_window_is_free_however_often_it_is_cancelled(open_page, site, monkeypatch, window):
+    from qwen_proxy.contracts import ChatRequest
+    from qwen_proxy.freebuff.backend import FreebuffBackend
+
+    page = await open_page()
+    if window == "minimized":
+        await open_page.minimize(page)
+    session = its_session(monkeypatch, page)
+    async with session.turn() as its:
+        await its.select_mode()
+    await page.tab.look(f"({NO_EFFECT}, 1)")
+    real, leaves, left = its._leave_dialog, asyncio.Event(), []
+
+    async def leave(name: str) -> bool:
+        leaves.set()
+        left.append(await real(name))
+        return left[-1]
+
+    its._leave_dialog = leave
+
+    async def one() -> None:
+        async for _ in FreebuffBackend(session).create_chat(ChatRequest(model="freebuff/chat", messages=LONG, project_id="New")):
+            pass
+
+    making = asyncio.create_task(one())
+    while not await page.tab.look(OPEN_DIALOGS):
+        await asyncio.sleep(0.01)
+    making.cancel()
+    await leaves.wait()
+    while not making.done():
+        assert session._turns.locked()
+        making.cancel()
+        await asyncio.sleep(0.02)
+    assert making.cancelled() and left == [True] and await page.tab.look(OPEN_DIALOGS) == 0 and site.prompts == [] == site.projects
+    await session._drop()
+
+
+async def test_a_cancel_during_a_cleanup_after_a_step_that_went_well_still_counts():
+    going, goes_on, done = asyncio.Event(), asyncio.Event(), []
+
+    async def cleanup() -> None:
+        going.set()
+        await goes_on.wait()
+        done.append("cleaned")
+
+    async def step() -> None:
+        await page_mod.ended(cleanup())
+        done.append("went on")
+
+    task = asyncio.create_task(step())
+    await going.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    goes_on.set()
+    await asyncio.wait([task])
+    assert task.cancelled() and done == ["cleaned"]
+
+
+async def stuck(page: FreebuffPage, session: session_mod.FreebuffSession, text: str) -> None:
+    """A message that is not sent, as a dialog comes up right before Send; its text has to stay there for now."""
+    async with session.turn() as its:
+        await its.new_chat()
+        real = its._enter
+
+        async def enter(value: str) -> bool:
+            done = await real(value)
+            await page.tab.look(f"({BEFORE_SEND['dialog'][0]}, 1)")
+            return done
+
+        its._enter = enter
+        with pytest.raises(NotSent):
+            await its.send(text)
+        its._enter = real
+
+
+async def mine(page: FreebuffPage, text: str) -> str:
+    return page_mod._digest({**await page._facts(), "draft": text})
+
+
+async def box(page: FreebuffPage) -> str:
+    return (await page._facts())["draft"]
+
+
+async def soon(done) -> None:
+    async with asyncio.timeout(60):
+        while not await done():
+            await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize("how", ["same", "connected anew", "another Neura", "somebody adds", "somebody writes in a field"])
+@pytest.mark.parametrize("window", ["visible", "minimized"])
+async def test_a_text_that_was_not_sent_is_taken_out_once_the_dialog_is_gone(open_page, site, monkeypatch, window, how):
+    monkeypatch.setattr(page_mod, "STEP_WAIT", 0.5)
+    monkeypatch.setattr(session_mod, "TIDY_EVERY", 0.05)
+    page = await open_page()
+    if window == "minimized":
+        await open_page.minimize(page)
+    session = its_session(monkeypatch, page)
+    await stuck(page, session, "from a program")
+
+    async def kept() -> bool:
+        return bool(session.store.left)
+
+    await soon(kept)
+    saved = (config_dir() / "freebuff.json").read_text("utf-8")
+    assert await box(page) == "from a program" and "from a program" not in saved and await mine(page, "from a program") in saved
+    if how in ("connected anew", "another Neura"):
+        await session._tab.close()
+        session = session if how == "connected anew" else its_session(monkeypatch, page)
+        await session._ready()
+        await asyncio.sleep(0.2)
+        assert await box(page) == "from a program"
+    if how == "somebody adds":
+        await page.tab.look("(visible().append(' and my own'), 1)")
+    if how == "somebody writes in a field":
+        await page.tab.look(f"({BEFORE_SEND['field'][0].replace('new', 'his')}, 1)")
+    events = len(await clicks(page))
+    await page.tab.look("(document.querySelector('#new').remove(), 1)")
+    if how.startswith("somebody"):
+        await asyncio.sleep(0.4)
+        assert await box(page) == "from a program" + " and my own" * (how == "somebody adds")
+        assert bool(session.store.left) == (how != "somebody adds")
+        await page.tab.look("(document.querySelector('#his')?.remove(), visible().replaceChildren('from a program'), 1)")
+        if how == "somebody adds":  # from then on it is his, whatever he makes of it
+            async with session.turn() as its:
+                with pytest.raises(NotSent):
+                    await its.send("the next")
+            assert await box(page) == "from a program" and site.prompts == []
+            return await session._drop()
+
+    async def empty() -> bool:
+        return not await box(page) and not session.store.left
+
+    await soon(empty)
+    assert len(await clicks(page)) == events and "left" not in json.loads((config_dir() / "freebuff.json").read_text("utf-8"))
+    async with session.turn() as its:
+        await its.send("the next")
+        await read(its)
+    assert [p["prompt"] for p in site.prompts] == ["the next"]
+    await session._drop()
+
+
+SEARCH = "(e => { document.querySelector('aside').append(e); e.focus(); })(E('input', {id: 'his', type: 'search'}))"
+
+
+@pytest.mark.parametrize("window", ["visible", "minimized"])
+async def test_taking_the_text_out_does_not_move_the_focus_of_somebody(open_page, site, monkeypatch, window):
+    monkeypatch.setattr(page_mod, "STEP_WAIT", 0.5)
+    monkeypatch.setattr(session_mod, "TIDY_EVERY", 0.05)
+    page = await open_page()
+    if window == "minimized":
+        await open_page.minimize(page)
+    session = its_session(monkeypatch, page)
+    await stuck(page, session, "from a program")
+    await page.tab.look(f"({SEARCH}, document.querySelector('#new').remove(), 1)")
+
+    async def empty() -> bool:
+        return not await box(page)
+
+    if window == "visible":  # in the other nobody can be typing
+        await asyncio.sleep(0.5)
+        await CDPPage.send(page.tab, "Input.insertText", {"text": "garden"})
+        assert await page.tab.look("document.activeElement.value") == "garden" and await box(page) == "from a program"
+        await page.tab.look("(document.activeElement.value = '', document.activeElement.blur(), 1)")
+    await soon(empty)
+    await session._drop()
+
+
+async def test_a_text_that_comes_back_is_taken_out_three_times_and_then_by_the_next_message(open_page, site, monkeypatch):
+    monkeypatch.setattr(page_mod, "STEP_WAIT", 0.5)
+    monkeypatch.setattr(session_mod, "TIDY_EVERY", 0.05)
+    page = await open_page()
+    session = its_session(monkeypatch, page)
+    await stuck(page, session, "from a program")
+    await page.tab.look("(window.__back = 0, visible().addEventListener('input', () => { if (!visible().textContent && !window.__ends) { __back++; visible().textContent = 'from a program'; } }), 1)")
+    await page.tab.look("(document.querySelector('#new').remove(), 1)")
+    await asyncio.wait_for(session._tidying, 60)
+    assert await page.tab.look("window.__back") == 3 and await box(page) == "from a program" and session.store.left
+    await page.tab.look("window.__ends = 1")
+    async with session.turn() as its:
+        await its.send("the next")
+        await read(its)
+    assert [p["prompt"] for p in site.prompts] == ["the next"]
+    await session._drop()
+
+
+@pytest.mark.parametrize("killed", ["before the press", "after the press", "before the press, and the page was loaded anew"])
+async def test_the_text_of_a_neura_that_was_killed(open_page, site, monkeypatch, killed):
+    monkeypatch.setattr(page_mod, "STEP_WAIT", 0.5)
+    page = await open_page()
+    session = its_session(monkeypatch, page)
+    async with session.turn() as its:
+        await its.new_chat()
+        await its._enter("continue")
+        if killed == "after the press":
+            its._goes()
+    session._tidying.cancel()  # nothing of it runs any more
+    await session._tab.close()
+    if killed.endswith("anew"):  # the page, or somebody, has the same words there again
+        await page.open()
+        await page.tab.look("(put(visible(), 'continue'), 1)")
+    monkeypatch.setattr(session_mod, "TIDY_EVERY", 60)
+    other = its_session(monkeypatch, page)
+    if killed == "before the press":
+        async with other.turn() as its:
+            await its.send("the next")
+            await read(its)
+        assert [p["prompt"] for p in site.prompts] == ["the next"]
+    else:
+        async with other.turn() as its:
+            with pytest.raises(NotSent) as caught:
+                await its.send("the next")
+        assert caught.value.code == "freebuff_busy" and await box(page) == "continue" and site.prompts == []
+    await other._drop()
+
+
+async def test_the_words_of_a_sent_message_are_somebodys_when_they_come_again(open_page, site):
+    page = await open_page()
+    page.keep = (kept := []).append
+    await page.new_chat()
+    await page.send("continue")
+    assert kept[-1] == "" and any(kept)
+    async for _ in page.reply(60):
+        assert page.left == ""  # already while it is answered
+    await page.tab.look("(put(visible(), 'continue'), 1)")
+    assert await page.leftover() == ("", False)
+    with pytest.raises(NotSent):
+        await page.send("the next")
+    assert await box(page) == "continue" and len(site.prompts) == 1
+
+
+async def test_a_send_that_was_not_pressed_after_all_keeps_the_hash(open_page, monkeypatch):
+    monkeypatch.setattr(page_mod, "STEP_WAIT", 1.0)
+    page = await open_page()
+    await page.new_chat()
+    kept: list[str] = []
+    page.keep = kept.append
+    real = page._click
+
+    async def click(what, *, before=None):
+        if before is None:
+            return await real(what)
+        before()  # and then the button is gone
+        await page.tab.look(f"({BEFORE_SEND['dialog'][0]}, 1)")
+        return False
+
+    monkeypatch.setattr(page, "_click", click)
+    with pytest.raises(NotSent):
+        await page.send("from a program")
+    assert "" in kept and kept[-1] == page.left == await mine(page, "from a program")
+
+
+async def test_what_somebody_adds_while_neura_goes_to_the_box_is_not_deleted(open_page, monkeypatch):
+    page = await open_page("/?screen=draft")
+    page.left = await mine(page, "half a sentence")
+    real = page._click
+
+    async def click(what, *, before=None):
+        done = await real(what, before=before)
+        await page.tab.look("(visible().append(' of mine'), 1)")
+        return done
+
+    monkeypatch.setattr(page, "_click", click)
+    with pytest.raises(NotSent):
+        await page.send("the next")
+    assert await box(page) == "half a sentence of mine"
+
+
+@pytest.mark.parametrize("covered,comes", [
+    (False, "visible().append(' mine')"), (False, BEFORE_SEND["dialog"][0]), (False, SEARCH),
+    (True, BEFORE_SEND["field"][0])])  # where the focus alone does not count
+async def test_what_somebody_does_at_the_last_moment_keeps_the_text_where_it_is(open_page, covered, comes):
+    page = await open_page("/?screen=draft")
+    if covered:
+        await open_page.cover(page)
+    page.left = await mine(page, "half a sentence")
+    assert await page.leftover() == ("half a sentence", True)
+    await page.tab.look(f"({comes}, 1)")
+    await page.tidy("half a sentence")
+    assert (await box(page)).startswith("half a sentence")
+
+
+async def test_what_the_chat_holds_and_that_it_was_shortened_is_passed_on(open_page, site):
+    told = {"context": {"usedTokens": 228_403, "compactionThresholdTokens": 300_000}, "compactions": [{"preTokens": 314_941}]}
+    site.script = [*answer("Hello")[:-1], frame(event(91, "metrics", told)), frame(status="completed")]
+    page = await open_page()
+    await page.send("one")
+    _, done = await read(page)
+    assert (done.context, done.compacts_at, done.compactions) == (228_403, 300_000, 1)
+
+
 async def test_projects(open_page, site):
     site.projects += ["Work", "Work two", "Twice", "Twice"]
     page = await open_page()
@@ -466,15 +866,6 @@ async def test_projects(open_page, site):
     await page.send("nowhere")
     await read(page)
     assert site.prompts[1]["project"] is None
-
-
-SMALL = "style=\\'inset: auto; right: 0; bottom: 0; width: 150px; height: 40px\\'"  # beside the controls
-BEFORE_SEND = {
-    "dialog": (f"document.body.insertAdjacentHTML('beforeend', '<div id=new role=dialog {SMALL}>Delete this chat?</div>')", "freebuff_busy"),
-    "field": ("(e => { document.querySelector('aside').append(e); e.focus(); })(E('input', {id: 'new', value: 'a name'}))", "freebuff_busy"),
-    "notice": ("document.body.insertAdjacentHTML('beforeend', '<div id=new role=alert>You have reached your limit.</div>')", "freebuff_limit"),
-    "captcha": ("document.body.append(E('iframe', {id: 'new', src: '/favicon.ico?recaptcha', width: '90', height: '30'}))", "freebuff_verification"),
-    "words": ("visible().append(' and my own')", "freebuff_busy")}
 
 
 @pytest.mark.parametrize("what", list(BEFORE_SEND))
@@ -801,6 +1192,34 @@ async def test_a_closed_dialog_in_a_window_that_is_not_drawn_is_none(open_page, 
     await page.send("hello")
     await read(page)
     assert len(site.prompts) == 1
+
+
+NO_SIZE = "inset: auto; width: 0; height: 0; padding: 0; overflow: hidden"
+
+
+@pytest.mark.parametrize("window", ["visible", "minimized"])
+@pytest.mark.parametrize("inside", ["", "E('div', {}, E('span'))"])
+async def test_an_unused_dialog_without_a_size_is_none(open_page, site, window, inside):
+    page = await open_page()
+    if window == "minimized":
+        await open_page.minimize(page)
+    await page.tab.look(f"(document.body.append(E('div', {{ role: 'dialog', style: '{NO_SIZE}' }}{', ' + inside if inside else ''})), 1)")
+    await page.send("hello")
+    await read(page)
+    assert len(site.prompts) == 1
+
+
+@pytest.mark.parametrize("tag,style,inside", [
+    ("div", NO_SIZE, "'We have a new look'"), ("div", NO_SIZE, "E('input')"), ("div", NO_SIZE, "E('div', { style: 'width: 9px; height: 9px' })"),
+    ("div", NO_SIZE, "E('svg')"), ("dialog", NO_SIZE, "''"), ("div", "inset: auto; right: 0; bottom: 0; width: 9px; height: 9px; padding: 0; transform: scale(0)", "''")])
+async def test_one_that_may_be_on_its_way_in_counts_in_a_window_that_is_not_drawn(open_page, site, monkeypatch, tag, style, inside):
+    monkeypatch.setattr(page_mod, "STEP_WAIT", 0.5)
+    page = await open_page()
+    await open_page.minimize(page)
+    await page.tab.look(f"(document.body.append(E('{tag}', {{ role: 'dialog', open: '', style: '{style}' }}, {inside})), 1)")
+    with pytest.raises(NotSent) as caught:
+        await page.send("hello")
+    assert caught.value.code == "freebuff_busy" and site.prompts == []
 
 
 async def test_an_animation_that_a_click_ends_stays_ended(open_page):

@@ -8,7 +8,6 @@ import { ask } from "./asking.js";
 import { openDialog } from "./dialog.js";
 import { badge, el, fill, poller, setText, toggle } from "./dom.js";
 import { shareOf } from "./estimate.js";
-import { icon } from "./icons.js";
 import { clockText, liveText } from "./limits.js";
 import { onThisComputer } from "./offline.js";
 import { peerID } from "./pairing.js";
@@ -76,7 +75,7 @@ function asLocal(account) {
 const unreadable = (account) => account?.enabled === null;
 
 /** [words, badge kind] for an account of a device. */
-export function farState(account, device) {
+function farState(account, device) {
   if (device.state !== "online") return [STATE[device.state]?.[0] ?? "unknown", "outline"];
   if (unreadable(account)) return ["state not known", "warn"];
   if (account.enabled === false) return ["switched off there", "outline"];

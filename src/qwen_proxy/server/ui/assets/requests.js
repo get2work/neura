@@ -4,7 +4,7 @@ import { get } from "./api.js";
 import { el, setText, setTitle, setBadge, stateBox, trunc, none, poller, fmtTime, fmtFull, fmtDuration, fmtInt, fmtBytes, plural, fill, copyButton } from "./dom.js";
 import { sourceOf, throughput, usageKind } from "./provider_data.js";
 import { icon } from "./icons.js";
-import { sparkline } from "./charts.js";
+import { median, sparkline } from "./charts.js";
 import { rowLimit, limitName } from "./limits.js";
 import { movesOf, movesDetail, learnFor, nameOf, requestAccount } from "./rotation.js";
 import { createTokenTotals } from "./token_totals.js";
@@ -146,13 +146,6 @@ function timingDetail(timing, rollover) {
         segmentNote(key, timing, rollover))),
       el("li", { title: "Time not covered by the segments, including the proxy's own work" },
         el("span", { class: "swatch seg-track", "aria-hidden": "true" }), "other ", el("span", { class: "mono", text: fmtDuration(other) }))));
-}
-
-function median(values) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 function statusKind(req) {

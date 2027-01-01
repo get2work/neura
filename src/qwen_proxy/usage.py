@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from .clocks import age_clock
-from .contracts import ENTITLEMENT_HOST, MEMBER_HOST, Transport
+from .contracts import ENTITLEMENT_HOST, FE_VERSION, MEMBER_HOST, Transport
 from .errors import (AuthError, InvalidRequest, ModelQuotaExhausted, QuotaExhausted, QwenError, UploadQuotaExhausted,
                      UpstreamRejected)
 from .models import parse_model_id
@@ -45,7 +45,6 @@ CACHE_SECONDS = 180.0
 MODEL_PROBE_SECONDS = 900.0  # the upload limit too
 _NO_RESET_SECONDS = 86400.0  # a limit Qwen gave no reset time for is taken as over after this
 HISTORY_SIZE = 20
-_FE_VERSION = "0.3.65"
 # part -> (method, URL, extra query parameters)
 _READS: dict[str, tuple[str, str, dict[str, Any]]] = {
     "plan": ("POST", MEMBER + "/api/member/level/query", {}),
@@ -367,7 +366,7 @@ class UsageState:
                 locale = await ask()
             except QwenError as exc:
                 log.debug("Qwen usage: no page locale (%s)", exc.message)
-        version = getattr(transport, "fe_version", None) or getattr(transport, "version", None) or _FE_VERSION
+        version = getattr(transport, "fe_version", None) or getattr(transport, "version", None) or FE_VERSION
         return {"biz_id": "ai_qwen", "chat_client": "h5", "device": "pc", "fr": "pc", "pr": "qwen-i18n",
                 "la": locale.get("la") or "en-US", "tz": locale.get("tz") or "UTC", "wv": str(version)}
 

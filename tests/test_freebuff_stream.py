@@ -50,6 +50,14 @@ def test_a_run_with_tools_of_their_own_goes_on_to_its_answer():
     assert run.status == "completed"
 
 
+@pytest.mark.parametrize("said,expected", [([], 0), (None, 0), ([{"preTokens": 314_941, "durationMs": 1, "trigger": "auto"}], 1), ({"n": 1}, 1)])
+def test_a_shortened_chat_is_noticed(said, expected):
+    run = RunStream()
+    fed(run, [{"v": 1, "status": "running", "questions": [], "events": [{"id": "1", "kind": "user", "payload": {"prompt": "p"}}, {
+        "id": "2", "kind": "metrics", "payload": {"context": {"usedTokens": 228_403, "compactionThresholdTokens": 300_000}, "compactions": said}}]}])
+    assert (run.compactions, run.context, run.compacts_at) == (expected, 228_403, 300_000)
+
+
 def test_a_stopped_run_is_over_without_an_end():
     run = RunStream()
     text, _, _ = fed(run, frames("stopped"))

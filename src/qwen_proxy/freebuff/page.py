@@ -1,6 +1,7 @@
 """Everything that depends on Freebuff's own page: its controls, its addresses and the requests it makes by itself.
 
-Public API: SITE, MAX_PROMPT, FreebuffError, NotSent, MessageTooLong, PageState, ProjectInfo, RunInfo, Finished, trouble, FreebuffPage.
+Public API: SITE, MAX_PROMPT, FreebuffError, NotSent, MessageTooLong, PageState, ProjectInfo, RunInfo, Finished, trouble, ended,
+FreebuffPage.
 
 As seen signed in on 2027-01-01 (freebuff.com, Chat mode). A page that Chrome draws is used as a person uses it: the pointer, keys
 and a text that is dropped into its message box. In one that it does not draw (covered or minimized) presses and keys do not arrive
@@ -17,28 +18,31 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import re
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from urllib.parse import parse_qs, quote, urlsplit
 
 from ..cdp import CDPPage
 from ..errors import ConversationTooLong, QwenError
 from ..providers.errors import ProviderError
+from .prompt import units
 from .stream import Delta, Incomplete, NativeTool, Run, RunStream, SseText, Unclear
 
 __all__ = ["SITE", "MAX_PROMPT", "FreebuffError", "NotSent", "MessageTooLong", "PageState", "ProjectInfo", "RunInfo", "Finished",
-           "trouble", "FreebuffPage"]
+           "trouble", "ended", "FreebuffPage"]
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 SITE = "https://freebuff.com"
-MAX_PROMPT = 200_000  # characters; the page's own check
+MAX_PROMPT = 200_000  # the page's own check, in prompt.units
 
 State = Literal["ready", "signed_out", "queued", "limit", "verification", "banned", "busy", "unknown", "starting"]
 
@@ -109,7 +113,11 @@ const label = e => (e.getAttribute('aria-label') || e.innerText || '').trim().sp
 const there = e => document.visibilityState === 'visible' ? seen(e)
   : e.checkVisibility({visibilityProperty: true}) && !e.closest('[hidden],[aria-hidden=true],[data-state=closed]');
 const shown = q => [...document.querySelectorAll(q)].filter(there);
-const dialogs = shown('[role=dialog],[role=alertdialog],dialog[open]');
+// An unused dialog that the page keeps: nothing in it, and no size even without the movements. One with anything in it counts, as its way in can
+// begin without a size too.
+const shell = e => !e.textContent.trim() && [e, ...e.querySelectorAll('*')].every(n => /^(DIV|SECTION|SPAN)$/.test(n.nodeName)
+  && !n.shadowRoot && !(n.offsetWidth && n.offsetHeight));
+const dialogs = shown('[role=dialog],[role=alertdialog],dialog[open]').filter(e => !shell(e));
 const named = (q, name) => all(q).find(e => label(e) === name && !e.disabled);
 const box = all('[aria-label="Message Freebuff"]')[0];
 const stop = all('button[aria-label="Stop response"]')[0];
@@ -163,6 +171,7 @@ const lines = other ? [] : shown('[role=status]').filter(e => e.offsetWidth > 1 
 const wrote = all('input,textarea,[contenteditable]').filter(e => !e.closest('[aria-label="Message Freebuff"]') && (e.isContentEditable ? e.textContent.trim()
   : e.matches('input,textarea') && !/^(checkbox|radio|button|submit|reset|image|file|range|color)$/.test(e.type)
     && e.value.trim() && (e === document.activeElement || e.matches(':user-valid,:user-invalid'))));
+const on = document.activeElement;
 const field = dialogs.length === 1 ? dialogs[0].querySelector('input[aria-label="Project name"]') : null;
 return {
   origin: location.origin, load: performance.timeOrigin, ready: document.readyState !== 'loading',
@@ -175,6 +184,7 @@ return {
   challenge: all('iframe').some(e => /challenges\.cloudflare\.com|hcaptcha\.com|recaptcha/.test(e.src)),
   page: box || other ? '' : said(document.body || document, 'script,style,noscript,aside,nav,.workspace-turn,.sidebar-project,.sidebar-thread'),
   visible: document.visibilityState === 'visible',
+  away: !!on && on !== document.body && on !== document.documentElement && !(box && box.contains(on)),  // the focus is in something else
 };
 """
 # The middle of what is seen of a control, if nothing else is on top of it there. The message box is as long as its text and is cut off
@@ -225,6 +235,7 @@ class FreebuffError(ProviderError):
 
     def __init__(self, code: str, message: str, status: int = 502, *, uncertain: bool = False, sent: bool = False) -> None:
         super().__init__(code, message, status, uncertain=uncertain)
+        self.sent = sent
         self.no_retry = uncertain or sent
 
 
@@ -237,6 +248,26 @@ class NotSent(FreebuffError):
 
 class MessageTooLong(ConversationTooLong):
     pass
+
+
+async def ended(work: Coroutine[Any, Any, T]) -> T:
+    """Wait for ``work``, which cleans up, to its end, however often the caller is cancelled meanwhile: the window is not free before."""
+    task, left = asyncio.ensure_future(work), None
+    while not task.done():
+        try:
+            await asyncio.wait([task])
+        except asyncio.CancelledError as exc:
+            left = exc
+    if left is not None:
+        if not task.cancelled():
+            task.exception()
+        raise left
+    return task.result()
+
+
+def _digest(facts: dict[str, Any]) -> str:
+    """A hash of what is in the message box, and of this load of the page: after another one the same words are somebody's."""
+    return hashlib.sha256(f"{facts['load']}\0{facts['draft']}".encode("utf-8", "surrogatepass")).hexdigest() if facts["draft"] else ""
 
 
 def _covered() -> NotSent:
@@ -271,14 +302,17 @@ class ProjectInfo:
 @dataclass(frozen=True)
 class Finished:
     """The end of an answer. ``chat_id``: empty when it is not certain in which chat it is, or the chat is not Neura's. ``exact``: Freebuff has the message letter for letter as it was typed. ``native``: its agent tried
-    or used a tool of its own. ``full``: its chat is near the size at which Freebuff shortens it."""
+    or used a tool of its own. ``context``: the tokens that its chat holds now (0: not said), and ``compacts_at`` how many it can hold before
+    Freebuff shortens it. ``compactions``: it was shortened, so it does not have all that was sent."""
 
     chat_id: str
     message_id: str
     text: str
     exact: bool = True
     native: str | None = None
-    full: bool = False
+    context: int = 0
+    compacts_at: int | None = None
+    compactions: int = 0
     usage: dict[str, int] | None = None
     run: RunInfo | None = None
 
@@ -652,7 +686,8 @@ class FreebuffPage:
         self._listed: list[ProjectInfo] | None = None  # the projects when it was loaded; None: that is not known
         self._listed_at = float("-inf")
         self._sent = ""
-        self._dropped = ""  # into the message box, and perhaps still there
+        self.left = ""  # the hash of the text that Neura put into the message box, as long as it can be there
+        self.keep: Callable[[str], None] = lambda left: None  # stores it, for the case that Neura ends
         self._from: str | None = None  # the chat that the message was sent in; None: a new one
         self._meant: tuple[Any, Any] | None = None  # where the next message goes, when a step has gone there
         # Chats that Neura made -> our last answer there, and how many turns the chat had then.
@@ -754,7 +789,7 @@ class FreebuffPage:
         for _ in range(_DROPS):
             if not await self._click(_BOX) or (spot := await self._spot(_BOX, left=True)) is None:
                 return False
-            self._dropped = text
+            self._mine(_digest({**await self._facts(), "draft": text}))
             data = {"items": [{"mimeType": "text/plain", "data": text}], "dragOperationsMask": 1}
             for kind in ("dragEnter", "dragOver", "drop"):
                 await self._page.send("Input.dispatchDragEvent", {"type": kind, **spot, "data": data}, timeout=LOAD_WAIT)
@@ -767,7 +802,7 @@ class FreebuffPage:
 
     async def _empty(self) -> None:
         """Take out what :meth:`_enter` put in. Under a dialog, a screen for the person or while somebody writes in a field it stays for
-        now: a click there could close the one and takes the focus from the other. :meth:`_free` takes it out later."""
+        now: a click there could close the one and takes the focus from the other. :meth:`tidy` takes it out once that is over."""
         with contextlib.suppress(QwenError):
             facts = await self._facts()
             free = not (facts["dialog"] or facts["typed"]) and _read(facts, self.site).state in ("ready", "busy")
@@ -775,12 +810,35 @@ class FreebuffPage:
                 if await self._hidden():
                     await self._run(_CLEAR)
                 elif await self._click(_BOX):
+                    if (await self._facts())["draft"] not in (facts["draft"], ""):
+                        return  # somebody has just gone on with it
                     await self._key("a", 65, modifiers=2, commands=("selectAll",))
                     await self._key("Backspace", 8)
                 if await self._until(lambda facts: not facts["draft"], 1.0) is not None:
-                    self._dropped = ""
+                    self._mine("")
                     return
             log.warning("Neura's text is still in Freebuff's message box")
+
+    async def leftover(self) -> tuple[str, bool]:
+        """Neura's own text that is still in the message box, or "", and whether the window is free to take it out."""
+        facts = await self._facts()
+        if not self._own(facts):
+            return "", False
+        away = facts["visible"] and facts["away"]
+        return facts["draft"], not (facts["dialog"] or facts["typed"] or away) and _read(facts, self.site).state in ("ready", "busy")
+
+    async def tidy(self, text: str) -> None:
+        """Take ``text`` out of the message box, or a person could send it. Somebody is at the window then, so all is looked at in the same
+        step, no click comes between what he types, and the focus is not taken from where he is."""
+        await self._run(f"const now = (() => {{{_LOOK}}})(); if (now.draft === {json.dumps(text)} && !now.dialog && !now.typed "
+                        f"&& !(now.visible && now.away)) {{ {_CLEAR} }}")
+
+    def _own(self, facts: dict[str, Any]) -> bool:
+        return bool(facts["draft"]) and _digest(facts) == self.left
+
+    def _mine(self, left: str) -> None:
+        self.left = left
+        self.keep(left)
 
     # -- where the page is ----------------------------------------------------
 
@@ -799,7 +857,7 @@ class FreebuffPage:
                 await self._settled()
                 self._listed, self._listed_at = lists.of(self._load).get(_PROJECTS), time.monotonic()
         finally:
-            await asyncio.shield(lists.close())
+            await ended(lists.close())
 
     async def _navigate(self, path: str) -> None:
         went = await self._page.send("Page.navigate", {"url": self.site + path}, timeout=LOAD_WAIT)
@@ -965,7 +1023,7 @@ class FreebuffPage:
             await self._want(await self._until(lambda facts: bool(facts["project"]), LOAD_WAIT) is not None)
             await self._want(await self._until(lambda facts: not facts["dialog"], STEP_WAIT) is not None)
         except BaseException as exc:
-            if opens and not await asyncio.shield(self._leave_dialog(name)) and isinstance(exc, QwenError) and not self._page.closed:
+            if opens and not await ended(self._leave_dialog(name)) and isinstance(exc, QwenError) and not self._page.closed:
                 left = " The dialog for a new project may still be open there: close it in Freebuff's window."
                 if not isinstance(exc, FreebuffError):  # its text can hold what DevTools said of the page
                     raise NotSent("Freebuff's window does not answer. Nothing was sent." + left, code="freebuff_window") from None
@@ -1022,7 +1080,7 @@ class FreebuffPage:
                 return None
             return tuple(sorted(name for names in found() for name in names))
         finally:
-            await asyncio.shield(lists.close())
+            await ended(lists.close())
             await self._free(await self._facts())
             await self.open()  # that view has no message box
 
@@ -1031,8 +1089,8 @@ class FreebuffPage:
     async def send(self, text: str) -> None:
         """Send ``text`` in the chat that is open. :class:`NotSent` and :class:`MessageTooLong`: it certainly was not."""
         text = text.replace("\r\n", "\n").replace("\r", "\n").rstrip()
-        if len(text) > MAX_PROMPT:
-            raise MessageTooLong(f"Freebuff takes {MAX_PROMPT:,} characters in one message, and this one has {len(text):,}. Nothing was sent.")
+        if (size := units(text)) > MAX_PROMPT:
+            raise MessageTooLong(f"Freebuff takes {MAX_PROMPT:,} characters in one message, and this one has {size:,}. Nothing was sent.")
         facts = await self._facts()
         state = _read(facts, self.site)
         if state.state != "ready":
@@ -1068,8 +1126,8 @@ class FreebuffPage:
             if self.posted:
                 self._wire = wire
                 raise
-            await asyncio.shield(wire.close())
-            await asyncio.shield(self._take_back(facts, entered))
+            await ended(wire.close())
+            await ended(self._take_back(facts, entered))
             raise
         self._wire = wire
 
@@ -1078,12 +1136,13 @@ class FreebuffPage:
         with contextlib.suppress(QwenError):
             now = await self._facts()
             if now["draft"] == self._sent or not entered and self._where(now) == self._where(facts):
+                self._mine(_digest(now))  # the page can have changed it
                 await self._empty()
 
     async def _close_wire(self) -> None:
         wire, self._wire = self._wire, None
         if wire is not None:
-            await asyncio.shield(wire.close())
+            await ended(wire.close())
 
     async def _free(self, facts: dict[str, Any]) -> None:
         """Raise when somebody writes in the window or has a dialog open there. What Neura left in the message box, and mere line breaks,
@@ -1092,7 +1151,7 @@ class FreebuffPage:
             raise NotSent("Somebody is using Freebuff's window: a dialog is open there, or there is text in a field. Nothing was sent.",
                           code="freebuff_busy")
         draft = facts["draft"]
-        if draft and (draft == self._dropped or not draft.strip()):
+        if draft and (self._own(facts) or not draft.strip()):
             await self._empty()
             draft = (await self._facts())["draft"]
         if draft:
@@ -1100,6 +1159,7 @@ class FreebuffPage:
 
     def _goes(self) -> None:
         self.posted = True
+        self.keep("")  # from now on the same words in the box can be somebody's
 
     async def _press_send(self, facts: dict[str, Any]) -> bool:
         """Only in the chat of ``facts``, with exactly the text in the box, and with no dialog, text of somebody or screen for the person:
@@ -1142,7 +1202,7 @@ class FreebuffPage:
             if self.posted:
                 self._wire = wire  # for stop(), which has to know the chat
             else:
-                await asyncio.shield(wire.close())
+                await ended(wire.close())
 
     async def _reply(self, wire: _Wire, timeout: float) -> AsyncIterator[Delta | NativeTool | Finished]:
         began = looked = time.monotonic()
@@ -1214,6 +1274,7 @@ class FreebuffPage:
                 # No stream of it was read from its beginning. Only a run that the page started to read since Send can be this message's.
                 if not ours and broken is not None and run_id in runs and _same(_prompt_in(wire.stored(run_id)), self._sent):
                     ours = run_id
+                    self._mine("")
             elif kind == "unclear":
                 raise Unclear
             elif kind in ("ended", "unread"):
@@ -1235,6 +1296,7 @@ class FreebuffPage:
                         raise FreebuffError("freebuff_other", "Freebuff answers another message than the one Neura sent: somebody used its "
                                             "window at the same time.", 502, uncertain=True)
                     ours = run_id
+                    self._mine("")
                 if run_id != ours:
                     if found:
                         raise Unclear
@@ -1287,8 +1349,8 @@ class FreebuffPage:
             self._marks[chat] = run.finished, facts["turns"]
             while len(self._marks) > 256:
                 del self._marks[next(iter(self._marks))]
-        full = run.compacts_at is not None and run.context > 0.8 * run.compacts_at
-        return Finished(chat, run.finished, run.text, run.prompt == self._sent, run.native, full, run.usage, info)
+        return Finished(chat, run.finished, run.text, run.prompt == self._sent, run.native, run.context, run.compacts_at, run.compactions,
+                        run.usage, info)
 
     def _in_its_chat(self, facts: dict[str, Any]) -> bool:
         """Whether the window shows the chat of the message that was sent last: somebody can have opened another one, where an answer of

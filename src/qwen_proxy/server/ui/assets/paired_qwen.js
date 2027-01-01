@@ -5,7 +5,7 @@ import { ask } from "./asking.js";
 import { openDeviceChat } from "./device_qwen_chat.js";
 import { badge, el, fill, setText } from "./dom.js";
 import { onThisComputer } from "./offline.js";
-import { peerID } from "./pairing.js";
+import { peerID, who } from "./pairing.js";
 
 const PATH = "/paired-qwen";
 const LOCAL = "Open Neura directly on each computer to use this text chat.";
@@ -14,7 +14,6 @@ const SENT = "The host sends the conversation to Qwen. No login or email is copi
 const SCOPE = `Text chat only. ${SENT}`;
 const QUOTA = "Chats use the host account’s Qwen quota. Its memory and personalization may affect replies.";
 const note = (text) => el("p", { class: "panel-sub", text });
-const who = (row) => `${row.name} (${peerID(row.id)})`;
 const text = (value) => typeof value === "string" && !!value.trim();
 const stamp = (value) => text(value) && /^[0-9a-f]{64}$/.test(value);
 const unique = (rows, check) => Array.isArray(rows) && rows.every((row) => text(row?.id) && check(row)) &&

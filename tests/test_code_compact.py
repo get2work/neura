@@ -20,7 +20,6 @@ from code_fakes import answer_events, json_of, sse_bytes, stream_of
 from test_code_wiring import USER, code, fake, last_row, post, web_backend  # noqa: F401
 from qwen_proxy.code import router
 from qwen_proxy.code.backend import DEDUPE_MIN, dedupe_tool_results
-from qwen_proxy.server import eventlog
 from qwen_proxy.settings import get_settings
 
 MARK = {"type": "ephemeral"}

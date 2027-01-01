@@ -5,6 +5,13 @@ import { toClipboard } from "./logs.js";
 
 export const button = (text, onclick, className = "btn") => el("button", { class: className, type: "button", text, onclick });
 
+export function picker(label, options, onchange) {
+  const select = el("select", { class: "select", "aria-label": label, onchange },
+    options.map(([value, text]) => el("option", { value, text })));
+  select.value = options[0][0];
+  return select;
+}
+
 export const outside = (href, text) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text, el("span", { class: "visually-hidden", text: " (new tab)" }));
 
 /** `text` to be copied; it can also be selected by hand. */

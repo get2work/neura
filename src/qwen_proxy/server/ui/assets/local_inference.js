@@ -2,7 +2,7 @@
 import { get as dashboardGet, post as dashboardPost } from "./api.js";
 import { ask } from "./asking.js";
 import { field } from "./dialog.js";
-import { el, fill, fmtInt, fmtTime, poller, setBadge, setText, stateBox } from "./dom.js";
+import { el, fill, fmtInt, fmtTime, option, poller, setBadge, setText, stateBox } from "./dom.js";
 import { icon } from "./icons.js";
 import { createLocalDevices, stopOnly } from "./local_devices.js";
 import { ASSISTANCE, CONTROL_TIMEOUT, createLocalLab } from "./local_lab.js";
@@ -76,7 +76,6 @@ function runtimeLabel(item, rows) {
 }
 
 const DOWNLOAD = "Starting may install a private runtime (including numbered upstream llama.cpp builds, even prereleases) and download tens of GB of model weights. Check disk space, memory, data costs and model license terms first.";
-const option = (value, text) => el("option", { value, text });
 const button = (id, text, onclick, primary = false) => el("button", { id: `local-${id}`, type: "button", class: primary ? "btn btn-primary" : "btn", text, onclick });
 const note = (text) => el("p", { class: "panel-sub", text });
 const row = (...nodes) => el("div", { class: "local-row" }, nodes);

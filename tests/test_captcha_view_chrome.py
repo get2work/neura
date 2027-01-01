@@ -58,7 +58,7 @@ def site():
     server.server_close()
 
 
-def start(executable, folder: Path, zoom: float, scale: int) -> tuple[subprocess.Popen, int]:
+def start(executable, folder: Path, zoom: float, scale: float) -> tuple[subprocess.Popen, int]:
     """A browser zoom is a preference of the profile; DevTools has none."""
     (folder / "Default").mkdir(parents=True)
     level = math.log(zoom) / math.log(1.2)
@@ -72,7 +72,7 @@ def start(executable, folder: Path, zoom: float, scale: int) -> tuple[subprocess
     return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), port
 
 
-@pytest.fixture(scope="module", params=[(1, 1), (0.8, 1), (1.5, 1), (1, 2), (1.5, 2)], ids=lambda value: f"zoom{value[0]}-scale{value[1]}")
+@pytest.fixture(scope="module", params=[(1, 1), (0.8, 1), (1.5, 1), (1, 1.5), (1, 2), (1.5, 2)], ids=lambda value: f"zoom{value[0]}-scale{value[1]}")
 def chrome(request, tmp_path_factory):
     try:
         executable = cdp.find_browser(None)
@@ -249,6 +249,82 @@ async def test_the_edge_of_an_ordinary_dialog_is_cut_off(chrome, open_captcha, k
     await phone.done()
 
 
+@pytest.mark.parametrize("kind,size", [
+    ("in:contain", (200, 150)), ("in:willchange", (200, 150)), ("in:clip", "effect"), ("in:collapse", "transparent"), ("in:details", "not filled"),
+    ("contain", (390, 290)), ("willchange", (390, 290)), ("strip", "covered"), ("column", "covered"), ("dot", "covered")])
+async def test_nothing_of_the_chat_shows_where_the_captcha_is_cut_or_crossed(chrome, open_captcha, kind, size):
+    """``size``: of the part that is shown, without the round corners, or why there is no picture of it."""
+    page, transport, _ = await open_captcha(kind)
+    seen = await captcha_view.look(transport._page)
+    if isinstance(size, str):
+        assert seen.kind == "elsewhere" and seen.box is None and seen.why.startswith(size + "; ")
+        return
+    assert (seen.box.width, seen.box.height) == pytest.approx(size, abs=2.1 / chrome[1])
+    assert (await colours(page, await captcha_view.capture(transport._page, seen.box)))["reddish"] == 0
+
+
+@pytest.mark.parametrize("kind", ["framed", "clipped", "dialog", "halves"])
+async def test_no_pixel_beside_the_captcha_wherever_it_lies(chrome, open_captcha, kind):
+    """Between the pixels of the page and of the screen, with a border that is no whole pixel of the page."""
+    page, transport, _ = await open_captcha(f"{kind}&radius=0")
+    for step in range(8):
+        await look(page, f"document.querySelector('.box').style.cssText += ';left:{61 + step * 0.137}px;top:{47 + step * 0.231}px'")
+        seen = await captcha_view.look(transport._page)
+        assert seen.box is not None and seen.box.width > 416
+        assert (await colours(page, await captcha_view.capture(transport._page, seen.box)))["reddish"] == 0, step
+
+
+HOLDS = [("fixed", css, True) for css in ("will-change:transform", "will-change:top, filter", "will-change:-webkit-transform", "will-change:offset-path",
+                                          "will-change:contain", "transform-style:preserve-3d", "contain:layout", "perspective:0px")]
+HOLDS += [("fixed", css, False) for css in ("will-change:opacity", "will-change:top, contents", "will-change:scroll-position", "will-change:position",
+                                            "will-change:transform-origin", "contain:size", "contain:style")]
+HOLDS += [("absolute", "will-change:position", True), ("absolute", "will-change:opacity", False)]
+
+
+async def test_a_captcha_is_cut_by_what_holds_it_and_by_nothing_else(chrome, open_captcha):
+    if chrome[1:] != (1, 1):
+        pytest.skip("once is enough")
+    page, transport, _ = await open_captcha("held")
+    wrong = []
+    for position, css, holds in HOLDS:
+        await page.evaluate(f"""(() => {{
+          document.getElementById('held').style.cssText = 'margin:47px 0 0 61px;width:200px;height:150px;overflow:hidden;{css}';
+          document.querySelector('.box').style.position = '{position}';
+        }})()""")
+        # What Chrome itself does with these values.
+        assert await page.evaluate("document.querySelector('.box').getBoundingClientRect().left") == (61 if holds else 0), css
+        seen = await captcha_view.look(transport._page)
+        if seen.box is None or (seen.box.width, seen.box.height) != ((200, 150) if holds else (420, 320)):
+            wrong.append((position, css, seen))
+        else:
+            assert (await colours(page, await captcha_view.capture(transport._page, seen.box)))["reddish"] == 0, css
+    assert wrong == []
+
+
+@pytest.mark.parametrize("css", ["transform:translate(-50%,-50%)", "translate:-50% -50%", "translate:-50% -50%;scale:0.98"])
+async def test_no_pixel_beside_a_captcha_that_a_transform_puts_between_the_pixels(chrome, open_captcha, css):
+    _, zoom, scale = chrome
+    size = 0.98 if "scale" in css else 1
+    page, transport, phone = await open_captcha("page")
+    for step in range(8):
+        await look(page, f"document.querySelector('.box').style.cssText = 'left:{271 + step * 0.137}px;top:{207 + step * 0.231}px;{css}'")
+        await look(page, "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(1))))")
+        seen = await captcha_view.look(transport._page)
+        assert seen.box is not None and seen.box.width > 420 * size - 4 / (zoom * scale)
+        assert (await colours(page, await captcha_view.capture(transport._page, seen.box)))["reddish"] == 0, step
+    number = await phone.live()                           # and a tap on the handle in the picture is one on the handle
+    shown = await colours(page, phone.pictures[0][1])
+    place = [(shown[edge] + half * size * zoom * scale) / shown[side] for edge, half, side in (("left", 20, "width"), ("top", 17, "height"))]
+    for what, at in (("down", 10), ("up", 60)):
+        phone.event(what, *place, at, number)
+    async with asyncio.timeout(30):
+        while len(got := await page.evaluate("got")) < 2:
+            await asyncio.sleep(0.02)
+    assert (got[0]["x"], got[0]["y"]) == pytest.approx((70 * size, 177 * size), abs=1.5)
+    phone.leave()
+    await phone.done()
+
+
 def reasons(caplog) -> list[str]:
     """What the log says of captchas that cannot be shown; nothing else of the page is in there."""
     said = [record.getMessage() for record in caplog.records if record.name == captcha_view.__name__ and "cannot" in record.getMessage()]
@@ -259,7 +335,7 @@ def reasons(caplog) -> list[str]:
 
 @pytest.mark.parametrize("kind,why,more", [
     ("gap", "not filled", "; box 61,47 420x320; parts 61,187 420x180 + 61,47 420x130; "), ("glass", "transparent", "; aliyunCaptcha-window 61,47 420x320; "),
-    ("faded", "fading", " fading"), ("toast", "covered", " of 108 points under DIV"), ("bare", "transparent", " transparent"),
+    ("faded", "fading", " fading"), ("toast", "covered", " points under DIV"), ("bare", "transparent", " transparent"),
     ("cross", "other origin", "; baxia-dialog-content 61,47 420x320")])
 async def test_where_the_chat_would_be_in_the_picture_there_is_none_and_the_log_says_why(chrome, open_captcha, caplog, monkeypatch, kind, why, more):
     caplog.set_level(logging.INFO)

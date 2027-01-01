@@ -21,7 +21,6 @@ from qwen_proxy.errors import QuotaExhausted, RateLimited
 from qwen_proxy.http_transport import _status_error as http_status_error
 from qwen_proxy.server import dashboard
 from qwen_proxy.settings import Settings, config_file_path, get_settings
-from qwen_proxy.usage import USAGE
 from test_dashboard_api import MODELS, fresh_state, serve, token_of  # noqa: F401  (autouse fixture)
 from test_integration_chat import FakeQwen, qwen_sse
 from test_usage import ANSWERS, ok

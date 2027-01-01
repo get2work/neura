@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import logging
 import random
+import re
 import socket
 import time
 from pathlib import Path
@@ -780,6 +781,17 @@ async def test_only_the_part_in_the_window_is_captured(tab, edges, clip):
     assert all(taken["captureBeyondViewport"] is False for taken in tab.captures)
 
 
+@pytest.mark.parametrize("zoom,screen", [(1.0, 1.25), (1.0, 1.5), (1.25, 1.25), (1.1, 1.0), (0.8, 2.0)])
+async def test_the_picture_is_whole_pixels_of_the_screen_inside_the_captcha(tab, zoom, screen):
+    tab.zoom, tab.screen, tab.edges = zoom, screen, [100.4, 50.6, 519.7, 369.5]
+    await Page(tab.app).live()
+    x, y, width, height = (tab.captures[0]["clip"][name] * screen for name in ("x", "y", "width", "height"))
+    assert [x, y, width, height] == pytest.approx([round(x), round(y), round(width), round(height)], abs=1e-3)
+    drawn = zoom * screen
+    for inside in (x - 100.4 * drawn, y - 50.6 * drawn, 519.7 * drawn - x - width, 369.5 * drawn - y - height):
+        assert -1e-2 < inside < 1
+
+
 async def test_a_slow_connection_gets_fewer_pictures_and_loses_no_event(tab):
     page = Page(tab.app)
     number = await page.live()
@@ -1003,10 +1015,10 @@ MEASURED = "window 1200x800, zoom 1, scale 1, pinch {pinch}; aliyunCaptcha-img 1
     ({"edges": [1300.0, 50.0, 1720.0, 370.0]}, "no part in the window; slider; window 1200x800, zoom 1, scale 1, pinch 1; "
                                                "aliyunCaptcha-img 1300,50 420x320; box 1300,50 420x320"),
     ({"why": {"word": "covered", "box": [100, 50, 520.26, 370], "parts": [[100, 50, 520, 190], [100, 190, 520, 370]],
-              "counts": {"filled": 3, "transparent": 5}, "points": 9, "by": "DIV"}},
+              "counts": {"filled": 3, "transparent": 5}, "points": 9, "of": 384, "by": "DIV"}},
      "covered; slider; " + MEASURED.format(pinch=1) + "; box 100,50 420.3x320; parts 100,50 420x140 + 100,190 420x180; "
-     "elements: 3 filled, 5 transparent; 9 of 108 points under DIV"),
-    ({"why": {"word": "covered", "points": 9, "by": "a name made of text"}}, "covered; slider; " + MEASURED.format(pinch=1) + "; 9 of 108 points"),
+     "elements: 3 filled, 5 transparent; 9 of 384 points under DIV"),
+    ({"why": {"word": "covered", "points": 9, "of": 384, "by": "a name made of text"}}, "covered; slider; " + MEASURED.format(pinch=1) + "; 9 of 384 points"),
     ("sign-in", "sign-in; slider")], ids=str)
 async def test_the_log_says_once_why_a_captcha_cannot_be_shown(tab, caplog, monkeypatch, change, why):
     caplog.set_level(logging.INFO)
@@ -1030,6 +1042,25 @@ async def test_the_log_says_once_why_a_captcha_cannot_be_shown(tab, caplog, monk
         await asyncio.sleep(0.1)
         await http.get(PATH)
         assert said(caplog) == [line] * 2
+
+
+async def test_the_log_has_only_our_words_whatever_the_page_makes_the_script_say(tab, caplog):
+    caplog.set_level(logging.INFO)
+    tab.why = {"word": "my chat\nERROR injected", "counts": {"filled": 3, "a name of the page": 1}}
+    assert await Page(tab.app).hello().end() == "elsewhere"
+    assert said(caplog)[0] == ("captcha view: cannot be shown, account default: unknown; slider; " + MEASURED.format(pinch=1) + "; elements: 3 filled")
+    caplog.clear()
+    tab.captcha = "my chat\nERROR injected"                # the kind of captcha
+    async with client(tab.app) as http:
+        assert (await http.get(PATH)).json()["accounts"] == []
+    assert await Page(tab.app).hello().end() == "lost"
+    assert "my chat" not in caplog.text
+
+
+def test_the_log_knows_every_word_of_the_script():
+    said_by = [line for line in captcha_view._LOOK_JS.splitlines() if re.search(r"\b(?:no|not|dim|cause) ?[(=]|look\.why|counts = ", line)]
+    words = {word for line in said_by for word in re.findall(r"(?<!=== )'([a-z][^']+)'", line)} | {"filled"}
+    assert words == set(captcha_view._WORDS)
 
 
 async def test_the_log_says_nothing_of_it_while_it_works(tab, caplog, monkeypatch):

@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from ..accounts import DEFAULT
 from ..errors import InvalidRequest
 from ..local import devices, pair_store, pairing, transport
+from ..nodes.wire import _hex
 from ..settings import get_settings
 from . import eventlog, shared_web
 
@@ -19,10 +20,6 @@ _MAX_TEXT = 64 * 1024
 MAX_BODY = 6 * _MAX_TEXT + 4096  # JSON escaping and message fields
 _TURN_SECONDS = 150  # Leave room for preflight and transport within the dashboard's 180 s.
 _REFRESH_SECONDS = 5
-
-
-def _hex(value, size: int) -> bool:
-    return isinstance(value, str) and len(value) == size and bool(re.fullmatch("[0-9a-f]+", value))
 
 
 def _available() -> list[dict]:

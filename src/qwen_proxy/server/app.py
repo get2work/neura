@@ -44,6 +44,8 @@ from .. import accounts, ending, phone_alert, waits
 from ..account_runtime import DEFAULT_WEB, RUNTIMES, Chosen, CodeRuntime, DefaultWeb, WebAccount, not_for_this_caller, web_of
 from ..attachments import check_messages
 from ..captcha_view import VIEW
+from ..chat_cache import REUSABLE_CHAT_TYPES
+from ..code.router import SSE_HEADERS
 from ..contracts import (
     ASPECT_RATIOS,
     ChatBackend,
@@ -115,10 +117,8 @@ LAST_RECORDS_SECONDS = 1.0  # ...and what closing changed for this long
 END_SECONDS = 1.5  # then the process has this long to end by itself (ending.process_ends)
 SHUTDOWN_SECONDS = 6.5  # the tray ends the process 15 s after it asked for the shutdown (tray_process._STOP_TIMEOUT)
 
-SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
 _KEEPALIVE = ": keep-alive\n\n"
 _DONE = "data: [DONE]\n\n"
-_REUSABLE_CHAT_TYPES = ("t2t", "search")
 _MAX_EMBEDDING_DIMENSIONS = 4096
 # OpenAI clients send these on the image/TTS endpoints; Qwen does not know them.
 _OPENAI_MEDIA_MODELS = ("dall-e", "gpt-image", "tts-", "gpt-4o-mini-tts", "sora")
@@ -1722,7 +1722,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                     login, backend, lambda token: moving.place(held, details, carried, backend, token, login.account))
             answering = answering or _Answering(ref.base)
             chat = asked_turn(token=login.token, account=login.account, project_id=project.id, on_model=answering)
-            use_cache = chat.chat_type in _REUSABLE_CHAT_TYPES and not chat.files and not chat.conversation_id
+            use_cache = chat.chat_type in REUSABLE_CHAT_TYPES and not chat.files and not chat.conversation_id
             return moving.Prepared(backend, login, chat, use_cache, answering, project, None if home is None else own_side)
 
         def run(ready: moving.Prepared) -> AsyncIterator[StreamEvent]:
@@ -1766,7 +1766,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
 
         async def web_turn(role_sent: bool = False) -> tuple[AsyncIterator[StreamEvent], _Answering]:
             rules = moving.web_rules(chosen)
-            stays = (rules is None or chat_type not in _REUSABLE_CHAT_TYPES or files or body.get("conversation_id")
+            stays = (rules is None or chat_type not in REUSABLE_CHAT_TYPES or files or body.get("conversation_id")
                      or body.get("parent_id"))  # ids of one login
             if backend is None and stays:
                 raise chosen.no_web()

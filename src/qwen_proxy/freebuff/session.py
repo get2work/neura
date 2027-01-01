@@ -32,6 +32,9 @@ log = logging.getLogger(__name__)
 
 QUEUE = 4  # messages that may wait
 CONNECTED_AGE = 600.0
+READ_AGAIN = 30.0  # for requests that would be refused only because the services could not be read
+TIDY_EVERY = 0.5
+TIDY_MOST = 3  # the next message tries again
 CLOSE_WAIT = 4.0
 
 
@@ -65,6 +68,8 @@ class FreebuffSession:
         self._connected_at: float | None = None
         self._reading: asyncio.Task[None] | None = None
         self._gave_way = False  # to somebody who writes in the window
+        self._card_rests = False  # its reading failed: it does not try again by itself, a request with tools does
+        self._tidying: asyncio.Task[None] | None = None
 
     # -- the Chrome -----------------------------------------------------------
 
@@ -114,12 +119,17 @@ class FreebuffSession:
         except BaseException:
             await tab.close()
             raise
+        page.left, page.keep = self.store.left, self._keep
         self._tab, self._page = tab, page
+        self._tidy_soon(page)
         return page
 
     async def _drop(self) -> None:
         tab, self._tab, self._page = self._tab, None, None
         self.connected = self._connected_at = None
+        self._card_rests = False
+        if self._tidying is not None:
+            self._tidying.cancel()
         if tab is not None:
             await tab.close()
 
@@ -163,6 +173,36 @@ class FreebuffSession:
             raise FreebuffError("freebuff_window", message, 503, uncertain=page is not None and page.posted) from None
         finally:
             self._turns.release()
+            if page is not None:
+                self._tidy_soon(page)
+
+    def _tidy_soon(self, page: FreebuffPage) -> None:
+        if self._tidying is not None:
+            self._tidying.cancel()
+        self._tidying = asyncio.create_task(self._tidy(page)) if page.left else None
+
+    async def _tidy(self, page: FreebuffPage) -> None:
+        """Take Neura's text out of the message box as soon as the window is free again, when it was not sent and had to stay there."""
+        tries = 0
+        while page is self._page and not page.closed:
+            with contextlib.suppress(QwenError):
+                if not self._turns.locked():  # a message takes it out itself
+                    text, free = await page.leftover()
+                    if not text and not self._turns.locked():  # gone, or changed: what is there from now on is somebody's
+                        page.left = ""
+                        self._keep("")
+                        return
+                    if free and tries == TIDY_MOST:
+                        return
+                    if free:
+                        tries += 1
+                        async with self._turns:
+                            await page.tidy(text)
+            await asyncio.sleep(TIDY_EVERY)
+
+    def _keep(self, left: str) -> None:
+        with contextlib.suppress(QwenError):  # a message does not fail for it
+            self.store.leave(left)
 
     def note_error(self, exc: QwenError) -> None:
         self.last_error = {"message": exc.message, "at": time.time()}
@@ -175,12 +215,14 @@ class FreebuffSession:
             state = await page.state()
         if state.state == "signed_out":  # the next account has other services
             self.connected = self._connected_at = None
+            self._card_rests = False
         return state
 
     async def check_connected(self, page: FreebuffPage) -> None:
         """Refuse tools while services are connected to the account that the person did not confirm: what a program's tools return
         could make Freebuff's agent act there."""
-        if self._connected_at is None or time.monotonic() - self._connected_at > CONNECTED_AGE:
+        age = CONNECTED_AGE if self.connected is not None or self.store.confirmed(None) else READ_AGAIN
+        if self._connected_at is None or time.monotonic() - self._connected_at > age:
             await self._read_connected(page)
         if self.connected != () and not self.store.confirmed(self.connected):
             raise FreebuffError("freebuff_unconfirmed", "Requests with tools wait for you: " + (
@@ -195,7 +237,7 @@ class FreebuffSession:
             self.connected = self._connected_at = None
             raise
         self._connected_at = time.monotonic()
-        self._gave_way = False
+        self._gave_way = self._card_rests = False
         self.store.seen(self.connected)
 
     # -- the dashboard --------------------------------------------------------
@@ -214,31 +256,33 @@ class FreebuffSession:
         except QwenError:
             return PageState("unknown", "Freebuff's window does not answer.")
         self.visible = state.visible
-        if state.state == "ready" and self._connected_at is None and not self._turns.locked():
+        if state.state == "ready" and self._connected_at is None and not self._card_rests and not self._turns.locked():
             self._reading = asyncio.create_task(self._read_once(page))
             return self._while_reading()
         return state
 
     def _while_reading(self) -> PageState:
         """Not ready yet while nothing is known of the services: the card then looks again soon."""
-        if self._connected_at is not None or self._gave_way:
+        if self._connected_at is not None or self._gave_way or self._card_rests:
             return PageState("ready", visible=self.visible)
         return PageState("starting", "Neura is reading which services are connected to Freebuff.", visible=self.visible)
 
     async def _read_once(self, page: FreebuffPage) -> None:
-        """The services, for the card, when somebody has just signed in. Once: also when they cannot be read."""
+        """The services, for the card, when somebody has just signed in. Once: also when they cannot be read. A request with tools then
+        reads them itself."""
         async with self._turns:
             if page is not self._page or self._connected_at is not None:
                 return
             try:
                 if (await self.look(page)).state == "ready":
                     await self._read_connected(page)
+                    if self.connected is None:
+                        self._connected_at, self._card_rests = None, True
             except NotSent:
                 self._gave_way = True  # somebody writes there; nothing was touched, so the next look can try again
             except QwenError as exc:
                 log.info("Freebuff's connected services were not read: %s", type(exc).__name__)
-                if page is self._page:
-                    self._connected_at = time.monotonic()
+                self._card_rests = page is self._page
 
     async def open_window(self) -> None:
         """Start the Chrome, or bring its window to the front. The person has just asked for it."""

@@ -5,17 +5,19 @@ What the real page does, and whether its agent writes calls, none of this can sh
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
 
 import pytest
 
-from freebuff_fakes import CHAT, LOCAL, MODEL, World, calls, events, tool
+from freebuff_fakes import CHAT, LOCAL, MODEL, World, calls, events, pieces, tool, whole
 from qwen_proxy import cdp, fallback
 from qwen_proxy.errors import TransportError
+from qwen_proxy.freebuff import backend as backend_mod
 from qwen_proxy.freebuff import prompt
-from qwen_proxy.freebuff.page import FreebuffError, MessageTooLong, NotSent, PageState, trouble
+from qwen_proxy.freebuff.page import Finished, FreebuffError, MessageTooLong, NotSent, PageState, trouble
 from qwen_proxy.freebuff.stream import Delta, NativeTool
 from qwen_proxy.server import app as app_mod
 from qwen_proxy.settings import Settings, config_dir, get_settings, set_settings
@@ -202,7 +204,7 @@ async def test_a_conversation_goes_on_in_its_chat(world):
     assert chat == "t3" and all(word in text for word in ("first", "one", "second", "two", "third"))
 
 
-@pytest.mark.parametrize("how", [{"full": True}, {"exact": False}])
+@pytest.mark.parametrize("how", [{"compacts_at": 30_000}, {"compactions": 1}, {"exact": False}])
 async def test_a_full_chat_and_one_with_another_text_are_not_continued(world, how):
     vars(world.page).update(how)
     world.page.replies = ["one", "two"]
@@ -213,8 +215,429 @@ async def test_a_full_chat_and_one_with_another_text_are_not_continued(world, ho
 
 async def test_too_long_opens_no_window_and_says_so(monkeypatch):
     world = World(monkeypatch, freebuff_max_chars=10_000)
-    response = await world.ask("x" * 10_001)
-    assert 400 <= response.status_code < 500 and "10,000" in response.text and world.launches == []
+    response = await world.ask("x" * 80_001)
+    assert 400 <= response.status_code < 500 and "10,000" in response.text and "Nothing was sent" in response.text and world.launches == []
+
+
+# -- a conversation in parts -----------------------------------------------------------
+
+
+QUESTION = {"role": "user", "content": "Which word did I give you first?"}
+LINES = [f"{n}: some text with `code`, ünïcode, and {{\"a\": {n}}}\n\n```py\n    x = {n}\n```" for n in range(120)]
+
+
+def long_history(chars: int = 24_000) -> list[dict]:
+    """Two turns that need several messages of 10,000 characters, and a question."""
+    text = "\n".join(LINES * (chars // 7_000 + 1))[:chars // 2]
+    return [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "The word is cobalt.\n" + text}, {"role": "assistant", "content": text},
+            QUESTION]
+
+
+@pytest.fixture
+def small(monkeypatch):
+    return World(monkeypatch, freebuff_max_chars=10_000)
+
+
+@pytest.mark.parametrize("tools", [None, [tool()]])
+async def test_a_conversation_too_long_for_one_message_goes_into_one_new_chat_in_parts(small, tools):
+    history = long_history()
+    small.page.replies = ["cobalt", "again"]
+    body = (await small.ask(history, model=MODEL + "@Work", **({"tools": tools} if tools else {}))).json()
+    sent = [text for _, _, text in small.page.sent]
+    assert len(sent) == 3 if not tools else len(sent) in (3, 4)
+    assert {(chat, project) for chat, project, _ in small.page.sent} == {("t1", "Work")} and max(map(len, sent)) <= 10_000
+    assert "".join(pieces(sent)) == whole(history, tools)
+    assert pieces(sent)[-1].endswith(QUESTION["content"]) and not any("OK" in text and "Reply with exactly" in text for text in sent[-1:])
+    if tools:
+        assert "read_file(path: string)" in sent[-1] and not any("read_file" in text for text in sent[:-1]) and sent[-1].rstrip().endswith("in Markdown.")
+    assert body["choices"][0]["message"]["content"] == "cobalt" and body["usage"]["prompt_tokens"] == 11  # of the last message, which has all before it
+    await small.ask([*history, {"role": "assistant", "content": "cobalt"}, {"role": "user", "content": "And now?"}], model=MODEL + "@Work",
+                    **({"tools": tools} if tools else {}))
+    assert len(small.page.sent) == len(sent) + 1 and small.page.sent[-1][0] == "t1" and "cobalt" not in small.page.sent[-1][2]
+
+
+async def test_256000_tokens_fit_and_the_chat_goes_on(world, caplog):
+    history = long_history(1_010_000)
+    world.page.replies = ["cobalt", "more"]
+    async with world.client() as http:
+        card = (await http.get("/v1/models?provider=freebuff")).json()["data"][0]
+    assert card["context_length"] == card["max_input_tokens"] == 256_000
+    assert (await world.ask(history)).json()["choices"][0]["message"]["content"] == "cobalt" and len(world.page.sent) == 6
+    assert 255_000 < world.page.tokens["t1"] < 280_000
+    assert (await world.ask([*history, {"role": "assistant", "content": "cobalt"}, {"role": "user", "content": "And now?"}])).status_code == 200
+    assert len(world.page.sent) == 7 and world.page.sent[-1][0] == "t1"
+    again = await world.ask(long_history(1_400_000))
+    assert again.status_code == 400 and "Nothing was sent" in again.text and len(world.page.sent) == 7
+
+
+async def test_a_smaller_message_makes_the_context_smaller(small):
+    async with small.client() as http:
+        assert (await http.get("/v1/models?provider=freebuff")).json()["data"][0]["context_length"] == 20_000
+
+
+async def test_the_client_hears_that_it_goes_on_while_parts_are_sent(small, monkeypatch):
+    monkeypatch.setattr(app_mod, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(app_mod, "PREFLIGHT_SECONDS", 0.05)
+    waits = asyncio.Event()
+    small.page.parts[2] = [waits, Delta("OK 2")]
+    small.page.replies = ["cobalt"]
+    asking = asyncio.create_task(small.ask(long_history(), stream=True))
+    while len(small.page.sent) < 2:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.3)
+    waits.set()
+    text = (await asking).text
+    assert text[:text.index("cobalt")].count(": keep-alive") >= 3 and "OK 1" not in text and "OK 2" not in text
+
+
+async def test_what_the_chat_holds_decides_whether_the_rest_goes(small):
+    small.page.density, small.page.compacts_at = 1.0, 50_000  # four times as dense as it looks
+    response = await small.ask(long_history())
+    assert response.status_code == 400 and len(small.page.sent) == 1 and response.headers["x-should-retry"] == "false"
+    assert "1 of the 3 parts" in response.text and "Nothing was sent" not in response.text
+
+
+async def test_a_chat_that_freebuff_shortens_ends_a_conversation_in_parts(small, caplog):
+    small.page.parts[2] = [asyncio.Event(), Delta("OK 2")]
+    small.page.parts[2][0].set()
+    real = small.page.reply
+
+    async def shortened(timeout):
+        small.page.compactions = int(len(small.page.sent) == 2)
+        async for item in real(timeout):
+            yield item
+
+    small.page.reply = shortened
+    response = await small.ask(long_history())
+    assert response.status_code == 400 and len(small.page.sent) == 2 and "shorten" in response.text and "2 of the 3 parts" in response.text
+    assert "shortened a chat" in caplog.text and "cobalt" not in caplog.text
+
+
+@pytest.mark.parametrize("part", [1, 2])
+async def test_less_in_the_chat_than_before_is_a_shortened_one(small, part):
+    real = small.page.send
+
+    async def send(text):
+        await real(text)
+        if len(small.page.sent) == 2:
+            small.page.tokens["t1"] = 9_000
+
+    small.page.send = send
+    assert (await small.ask(long_history())).status_code == 400 and len(small.page.sent) == 2
+
+
+async def test_an_answer_from_a_shortened_chat_is_an_error_after_parts_and_else_only_ends_the_chat(small, caplog):
+    small.page.replies = ["one", "two", "three"]
+    first = {"role": "user", "content": "first"}
+    await small.ask([first])
+    small.page.compactions = 1
+    history = [first, {"role": "assistant", "content": "one"}, {"role": "user", "content": "secret words"}]
+    assert (await small.ask(history)).json()["choices"][0]["message"]["content"] == "two" and small.page.sent[-1][0] == "t1"
+    assert "shortened a chat" in caplog.text and "secret words" not in caplog.text
+    small.page.compactions = 0
+    await small.ask([*history, {"role": "assistant", "content": "two"}, {"role": "user", "content": "third"}])
+    assert small.page.sent[-1][0] == "t3"
+    real = small.page.reply
+
+    async def shortened(timeout):
+        small.page.compactions = int("It is the last part" in small.page.sent[-1][2])
+        async for item in real(timeout):
+            yield item
+
+    small.page.reply, small.page.replies = shortened, ["cobalt"]
+    response = await small.ask(long_history(), tools=[tool()])
+    assert response.status_code == 400 and "cobalt" not in response.text and "before the answer" in response.text
+
+
+HALFWAY = [
+    (NotSent("Somebody is writing. Nothing was sent.", code="freebuff_busy"), "freebuff_busy", 503, 1),
+    (trouble(PageState("limit", until=time.time() + 600)), "freebuff_limit", 429, 1),
+    (TransportError("Cookie: secret"), "freebuff_window", 503, 1),
+    ([FreebuffError("freebuff_lost", "It broke off.", 502, uncertain=True)], "freebuff_lost", 502, 2),
+    ([TransportError("Cookie: secret")], "freebuff_window", 503, 2),
+    ("I will keep it.", "freebuff_part", 502, 2), ("OK 1", "freebuff_part", 502, 2), ("OK 2. The word is cobalt.", "freebuff_part", 502, 2),
+    (calls(("read_file", {"path": "a"})), "freebuff_part", 502, 2), ([NativeTool("list_directory"), Delta("OK 2")], "freebuff_part", 502, 2)]
+
+
+@pytest.mark.parametrize("failure,code,status,sends", HALFWAY)
+async def test_what_goes_wrong_halfway_ends_it_and_says_what_was_sent(small, failure, code, status, sends):
+    if isinstance(failure, Exception):
+        real = small.page.send
+
+        async def send(text):
+            if len(small.page.sent) == 1:
+                raise failure
+            await real(text)
+
+        small.page.send = send
+    else:
+        small.page.parts[2] = failure
+    response = await small.ask(long_history(), tools=[tool()])
+    assert (error(response), response.status_code) == (code, status) and len(small.page.sent) == sends, response.text
+    perhaps = sends == 2 and code != "freebuff_part"
+    assert f"{2 if code == 'freebuff_part' else 1} of the" in response.text and ("perhaps one more" in response.text) == perhaps
+    assert "parts" in response.text and "Nothing was sent" not in response.text and "secret" not in response.text
+    assert response.headers["x-should-retry"] == "false" and ("retry-after" in response.headers) == (status == 429)
+    assert (response.json()["error"].get("uncertain") is True) == (sends == 2 and code in ("freebuff_lost", "freebuff_window"))
+
+
+@pytest.mark.parametrize("last,said", [
+    ("Example:\n" + calls(("read_file", {"path": "a"})), "All 3 parts of this conversation were sent."),
+    ([NativeTool("shell"), Delta("Done on my side.")], "All 3 parts of this conversation were sent."),
+    ("", "All 3 parts of this conversation were sent."), ("shortened", "All 3 parts of this conversation were sent."),
+    ([FreebuffError("freebuff_lost", "It broke off.", 502, uncertain=True)], "2 of the 3 parts of this conversation were sent, and perhaps one more.")])
+async def test_what_goes_wrong_with_the_last_part_is_not_said_of_the_others(small, last, said):
+    real, small.page.replies = small.page.reply, [last]
+
+    async def reply(timeout):
+        small.page.compactions = int(last == "shortened" and len(small.page.sent) == 3)
+        async for item in real(timeout):
+            yield item
+
+    small.page.reply = reply
+    response = await small.ask(long_history(), tools=[tool()])
+    assert len(small.page.sent) == 3 and said in response.text and response.headers["x-should-retry"] == "false", response.text
+
+
+async def test_a_chat_that_does_not_say_what_it_holds_is_not_continued(world):
+    world.page.replies, real = ["one", "two"], world.page.reply
+
+    async def reply(timeout):
+        async for item in real(timeout):
+            yield dataclasses.replace(item, context=0, compacts_at=None) if isinstance(item, Finished) else item
+
+    world.page.reply = reply
+    first = {"role": "user", "content": "first"}
+    await world.ask([first])
+    assert (await world.ask([first, {"role": "assistant", "content": "one"}, {"role": "user", "content": "second"}])).status_code == 200
+    assert [chat for chat, _, _ in world.page.sent] == ["t1", "t2"] and "first" in world.page.sent[1][2]
+
+
+@pytest.mark.parametrize("chars", [70_000, 190_000])
+async def test_a_full_chat_of_several_parts_is_not_sent_anew(world, chars):
+    history = long_history(1_010_000)
+    world.page.replies = ["cobalt", "fine"]
+    await world.ask(history)
+    sends, steps = len(world.page.sent), len(world.page.log)
+    history.append({"role": "assistant", "content": "cobalt"})
+    for _ in range(2):  # also not when the client tries again
+        response = await world.ask([*history, {"role": "user", "content": "A file:\n" + "line of a log\n" * (chars // 14)}])
+        assert response.status_code == 400 and "Nothing was sent" in response.text, response.text
+    assert len(world.page.sent) == sends and len(world.page.log) == steps
+    assert (await world.ask([*history, {"role": "user", "content": "And now?"}])).status_code == 200 and world.page.sent[-1][0] == "t1"
+
+
+def session_with_tools(results: int, chars: int) -> list[dict]:
+    history = [{"role": "user", "content": "Fix the bug."}]
+    for n in range(results):
+        history += [{"role": "assistant", "content": None, "tool_calls": [{"id": f"c{n}", "type": "function", "function": {
+            "name": "read_file", "arguments": '{"path": "a"}'}}]}, {"role": "tool", "tool_call_id": f"c{n}", "content": "x = 1\n" * (chars // 6)}]
+    return history
+
+
+async def test_a_full_chat_goes_on_in_a_new_one_that_has_room_for_the_conversation(world):
+    """Around each result go the rules for tools, and the old chat holds all of them."""
+    history = session_with_tools(60, 6_000)
+    world.page.replies = [call("a"), call(), "done"]
+    await world.ask(history[:-2], tools=[tool()])
+    world.page.tokens["t1"] = 279_000
+    await world.ask(history, tools=[tool()])  # says what the chat holds now
+    sends = len(world.page.sent)
+    history += [{"role": "assistant", "content": None, "tool_calls": [{"id": "last", "type": "function", "function": {
+        "name": "read_file", "arguments": '{"path": "a.txt"}'}}]}, {"role": "tool", "tool_call_id": "last", "content": "the end"}]
+    response = await world.ask(history, tools=[tool()])
+    assert response.status_code == 200 and response.json()["choices"][0]["message"]["content"] == "done", response.text
+    new = world.page.sent[sends:]
+    assert len(new) == 3 and {chat for chat, _, _ in new}.isdisjoint({"t1"}) and "".join(pieces([text for _, _, text in new])) == whole(history, [tool()])
+    assert world.page.tokens[new[0][0]] < 120_000
+
+
+async def test_what_turned_out_to_be_too_long_is_not_sent_in_parts_again(small):
+    small.page.density, small.page.compacts_at = 1.0, 50_000
+    history = long_history()
+    assert (await small.ask(history)).headers["x-should-retry"] == "false" and len(small.page.sent) == 1
+    for more in ([], [{"role": "assistant", "content": "a"}, {"role": "user", "content": "b"}]):  # the same, and the same with more
+        response = await small.ask([*history, *more])
+        assert response.status_code == 400 and "Nothing was sent" in response.text and len(small.page.sent) == 1, response.text
+    small.page.density, small.page.replies = 0.25, ["cobalt"]
+    other = [history[0], {"role": "user", "content": "Another word. " + history[1]["content"]}, *history[2:]]
+    assert (await small.ask(other)).status_code == 200 and len(small.page.sent) == 4
+
+
+async def test_what_was_too_long_with_many_tools_is_tried_with_fewer(small):
+    small.page.density, small.page.compacts_at, small.page.replies = 1.0, 59_000, ["cobalt"]
+    history, many = long_history(), [tool(f"look_at_number_{n}") for n in range(60)]
+    for _ in range(2):  # the same request again is not sent
+        assert (await small.ask(history, tools=many)).status_code == 400 and len(small.page.sent) == 1
+    response = await small.ask(history)
+    assert response.status_code == 200 and len(small.page.sent) == 4, response.text
+
+
+async def test_a_failure_of_another_kind_is_not_taken_for_too_long(small):
+    small.page.parts[2] = "I will keep it."
+    assert error(await small.ask(long_history())) == "freebuff_part" and len(small.page.sent) == 2
+    small.page.parts.clear()
+    small.page.replies = ["cobalt"]
+    assert (await small.ask(long_history())).status_code == 200 and len(small.page.sent) == 5
+
+
+async def test_a_message_is_as_long_as_the_page_counts_it(small):
+    small.page.replies = ["one", "two"]
+    assert (await small.ask("\U0001f600" * 5_100)).status_code == 200  # 10,200 for the page, which takes 10,000 here
+    assert len(small.page.sent) == 2 and all(prompt.units(text) <= 10_000 for _, _, text in small.page.sent)
+
+
+async def test_a_new_message_is_as_long_as_the_page_counts_it(small):
+    small.page.replies = ["one", "two"]
+    first = {"role": "user", "content": "first"}
+    await small.ask([first])
+    await small.ask([first, {"role": "assistant", "content": "one"}, {"role": "user", "content": "\U0001f600" * 4_990}])
+    assert {chat for chat, _, _ in small.page.sent[1:]} == {"t1"}
+    small.page.replies = ["one", "two"]
+    other = {"role": "user", "content": "another"}
+    await small.ask([other])
+    sends = len(small.page.sent)
+    await small.ask([other, {"role": "assistant", "content": "one"}, {"role": "user", "content": "\U0001f600" * 5_100}])
+    assert len(small.page.sent) == sends + 2 and small.page.sent[-1][0] != small.page.sent[sends - 1][0]
+
+
+async def test_a_first_part_that_was_not_sent_is_no_half_conversation(small):
+    small.page.send_error = NotSent("Somebody is writing. Nothing was sent.", code="freebuff_busy")
+    response = await small.ask(long_history())
+    assert "Nothing was sent" in response.text and "parts" not in response.text and "x-should-retry" not in response.headers
+
+
+@pytest.mark.parametrize("change", [{"exact": False}, {"density": 0.0}])
+async def test_a_part_that_is_not_certainly_there_ends_it(small, change):
+    vars(small.page).update(change)
+    if "density" in change:
+        small.page.tokens["t1"] = 0
+    assert error(await small.ask(long_history())) == "freebuff_part" and len(small.page.sent) == 1
+
+
+async def test_between_parts_somebody_goes_on_in_the_chat(small):
+    real = small.page.open_chat
+
+    async def open_chat(chat_id, *, last_message):
+        small.page.alive[chat_id] = "somebody wrote there"
+        return await real(chat_id, last_message=last_message)
+
+    small.page.open_chat = open_chat
+    response = await small.ask(long_history())
+    assert error(response) == "freebuff_busy" and len(small.page.sent) == 1 and "1 of the 3 parts" in response.text
+
+
+async def test_a_limit_that_comes_up_between_parts_is_said_as_one(small):
+    async def open_chat(chat_id, *, last_message):
+        small.page.shown = PageState("limit", until=time.time() + 600)
+        return False
+
+    small.page.open_chat = open_chat
+    response = await small.ask(long_history())
+    assert error(response) == "freebuff_limit" and response.status_code == 429 and "1 of the 3 parts" in response.text and len(small.page.sent) == 1
+    assert response.headers["x-should-retry"] == "false" and "retry-after" in response.headers
+
+
+@pytest.mark.parametrize("failure", [None, TransportError("gone")])
+async def test_no_part_goes_on_an_old_list_of_services(small, failure):
+    small.page.replies = ["fine"]
+    await small.ask(tools=[tool()])
+    small.session._connected_at -= 700
+
+    async def connected():
+        if failure is not None:
+            raise failure
+
+    small.page.connected = connected
+    assert error(await small.ask(long_history(), tools=[tool()])) == ("freebuff_unconfirmed" if failure is None else "freebuff_window")
+    assert small.session.connected is None and len(small.page.sent) == 1
+
+
+async def test_the_window_is_not_free_before_an_answer_is_stopped_however_often_its_request_is_cancelled(small):
+    from qwen_proxy.contracts import ChatRequest
+
+    stops, stopped = asyncio.Event(), asyncio.Event()
+
+    async def stop():
+        stops.set()
+        await stopped.wait()
+        small.page.log.append("stopped")
+        small.page.posted = False
+        return True
+
+    small.page.stop, small.page.parts[2] = stop, [asyncio.Event()]
+
+    async def one():
+        async for _ in backend_mod.FreebuffBackend(small.session).create_chat(ChatRequest(model=MODEL, messages=long_history())):
+            pass
+
+    asking = asyncio.create_task(one())
+    while len(small.page.sent) < 2:
+        await asyncio.sleep(0.01)
+    asking.cancel()
+    await stops.wait()
+    for _ in range(3):
+        asking.cancel()
+        await asyncio.sleep(0.01)
+    assert not asking.done() and small.session._turns.locked()
+    stopped.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    assert small.page.log[-1] == "stopped" and not small.session._turns.locked() and len(small.page.sent) == 2
+
+
+async def test_all_confirmations_together_take_no_longer_than_one_answer(monkeypatch):
+    class Slow(asyncio.Event):
+        async def wait(self):
+            await asyncio.sleep(1.2)
+
+    world = World(monkeypatch, freebuff_max_chars=10_000, freebuff_timeout=1.0)
+    monkeypatch.setattr(backend_mod, "PARTS_WAIT", 1.0)
+    world.page.parts[1] = [Slow(), Delta("OK 1")]
+    response = await world.ask(long_history())
+    assert error(response) == "freebuff_timeout" and response.status_code == 504 and len(world.page.sent) == 1 and world.page.waits[0] <= 1.0
+
+
+async def test_a_client_that_leaves_between_parts_ends_it(small):
+    small.page.parts[2] = [asyncio.Event(), Delta("OK 2")]
+    asking = asyncio.create_task(small.ask(long_history()))
+    while len(small.page.sent) < 2:
+        await asyncio.sleep(0.01)
+    asking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    await asyncio.sleep(0.05)
+    assert small.page.log[-1] == "stop" and len(small.page.sent) == 2
+
+
+async def test_a_conversation_in_parts_gets_no_second_try(small):
+    wrong = [NativeTool("list_directory"), Delta("The folder is empty.")]
+    small.page.replies = [wrong, call()]
+    response = await small.ask(long_history(), tools=[tool()])
+    assert error(response) == "freebuff_own_tools" and "All " in response.text and {chat for chat, _, _ in small.page.sent} == {"t1"}
+    small.page.replies, before = ["cobalt", wrong, call()], len(small.page.sent)
+    history = long_history()
+    await small.ask(history, tools=[tool()])
+    parts = len(small.page.sent) - before
+    follow = await small.ask([*history, {"role": "assistant", "content": "cobalt"}, {"role": "user", "content": "look"}], tools=[tool()])
+    assert error(follow) == "freebuff_own_tools" and len(small.page.sent) == before + parts + 1
+
+
+async def test_services_are_confirmed_before_the_first_part(small):
+    small.page.services = ("Gmail",)
+    assert error(await small.ask(long_history(), tools=[tool()])) == "freebuff_unconfirmed" and small.page.sent == []
+
+
+@pytest.mark.parametrize("how", ["long", "full"])
+async def test_a_new_message_without_room_in_its_chat_takes_the_whole_conversation_to_a_new_one(small, how):
+    small.page.replies = ["one", "two"]
+    first, new = {"role": "user", "content": "first"}, {"role": "user", "content": "y " * (8_000 if how == "long" else 2_500)}
+    if how == "full":
+        small.page.compacts_at = 31_000
+    await small.ask([first])
+    response = await small.ask([first, {"role": "assistant", "content": "one"}, new])
+    assert response.status_code == 200 and {chat for chat, _, _ in small.page.sent[1:]} == {"t2"}
+    assert "first" in small.page.sent[1][2] and len(small.page.sent) == (3 if how == "long" else 2)
 
 
 # -- projects ----------------------------------------------------------------------
@@ -546,13 +969,14 @@ async def test_ask_qwen_and_the_agent_with_its_name(world, tmp_path, monkeypatch
     assert len(world.page.sent) == 3 and world.touched == []
 
 
-@pytest.mark.parametrize("model,own,expected", [
-    (MODEL, 300, 2 * 700 + 120), (MODEL + "@Work", 300, 2 * 700 + 120), (MODEL, 5000, 5000), ("local/a", 300, 300), ("qwen4-max", 300, 300)])
-async def test_mcp_waits_as_long_as_freebuff_may_take_and_for_others_as_before(tmp_path, model, own, expected):
+@pytest.mark.parametrize("model,own,limit,expected", [
+    (MODEL, 300, 700, 2 * 700 + 120), (MODEL + "@Work", 300, 700, 2 * 700 + 120), (MODEL, 5000, 700, 5000), ("local/a", 300, 700, 300),
+    ("qwen4-max", 300, 700, 300), (MODEL, 300, 60, 2 * 240 + 120)])  # the last: all parts of a long conversation can take longer
+async def test_mcp_waits_as_long_as_freebuff_may_take_and_for_others_as_before(tmp_path, model, own, limit, expected):
     from qwen_proxy.mcp.config import ServerEntry, save_server
     from test_h_server import fake_manager_factory, tools_with
 
-    set_settings(Settings(freebuff=True, freebuff_timeout=700))
+    set_settings(Settings(freebuff=True, freebuff_timeout=limit))
     waits = []
 
     async def http(method, url, payload, timeout):

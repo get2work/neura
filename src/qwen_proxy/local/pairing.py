@@ -16,11 +16,11 @@ from dataclasses import dataclass, field
 from ..identity import computer_name
 from ..providers.errors import ProviderError
 from . import devices, pair_network, pair_store
+from .pair_store import _FLAGS
 
 _TTL = 300
 _RETRY = 1
 _CHECK = 30
-_FLAGS = ("allow_inference", "allow_management", "allow_automatic")
 _CODE = struct.Struct("!4sH32s16s")  # IPv4, port, leaf SHA-256, one-use secret
 _NETWORK = "Connect both devices to the same private Wi-Fi, Ethernet or VPN, then try again."
 _LISTENER = "Cannot listen on the selected address. Check the private network and firewall."

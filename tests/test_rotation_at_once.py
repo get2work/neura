@@ -21,7 +21,6 @@ from qwen_proxy.server import moving, shared
 from test_code_moving import IDS, asked, codes, out, runtime  # noqa: F401 (fixture: codes)
 from test_file_parts import fresh  # noqa: F401 (autouse)
 from test_handoff import ASK, NEWEST, limited, past, text_of, world  # noqa: F401 (fixture: world)
-from test_integration_chat import qwen_sse
 from test_moving import BOTH, ID_C, ask, error, group, row, said, talk, use, web
 from test_moving_start import until
 from test_send_log import send

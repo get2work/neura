@@ -154,7 +154,7 @@ curl http://127.0.0.1:8090/v1/chat/completions \
 - **Stopping.** When your client leaves, or an answer takes too long, Neura presses Stop in Freebuff's window. It does so only while the window shows the chat of that request. If you have opened another chat there, the answer may go on in Freebuff, and Neura's log says so.
 - **A broken connection.** When Freebuff's page loses an answer on the way, Neura takes it up from what the page keeps of it, if needed after loading the chat once more, but not while you write in the window, have a dialog open or look at another chat there. It does not send the message again. When that does not work within about 30 seconds, the request ends with `freebuff_lost`.
 - **You can use the window too**, between requests. When it shows another view, such as Freebuff's settings, the next request goes back to the message box. **What you have begun there is not lost.** As long as a dialog is open, or a text of yours is in the message box or in any other field, requests end with 503 `freebuff_busy`, and nothing is sent. Close the dialog, and send or delete the text, and they work again.
-- **A text of Neura in the message box.** Right before Send Neura looks once more whether the chat and the text are still the same, and whether a dialog, a text of yours in another field, a captcha or a notice of Freebuff has come up. Then it does not send, and its own text can stay in the message box. The next request takes it out once the window is free. You may delete it yourself. If you add something to it, it counts as your text and stays.
+- **A text of Neura in the message box.** Right before Send Neura looks once more whether the chat and the text are still the same, and whether a dialog, a text of yours in another field, a captcha or a notice of Freebuff has come up. Then it does not send, and its own text can stay in the message box. Neura takes it out within about a second once the window is free and your cursor is not in another field, or with the next request; also after a restart of Neura. Do not press Send there before that, or you send it yourself. You may delete it. Once you have changed it, it counts as your text and stays. When Neura cannot tell whose text it is, it leaves it, and requests end with `freebuff_busy` until you delete it: for example when Neura was ended by force right at Send, or the page was loaded anew.
 - **Options.** `n` must be 1. `temperature`, `max_tokens` and similar fields have no effect.
 - **Token counts** are Freebuff's own. They include the instructions of its agent, about 10,600 tokens when it was tried.
 
@@ -162,18 +162,38 @@ curl http://127.0.0.1:8090/v1/chat/completions \
 
 - nothing was sent in the chat for two hours, or Neura was restarted;
 - the chat is gone, or somebody went on in it in the window;
-- the chat is nearly full;
+- the chat has no room for the new message and an answer, but a new one has. With many results of tools that comes long before 256,000 tokens of your conversation, as the chat also holds about 1,100 characters of rules that Neura puts around each result. With results of 600 characters it came after about 630 of them, and the new chat took 3 messages;
+- Freebuff has shortened the chat, or did not say how much it holds;
 - [`QWEN_REUSE_CHATS`](GUIDE.md#chat-reuse) is `0`.
 
 Neura deletes no chats at Freebuff.
+
+<a id="freebuff-long-conversations"></a>
+**Long conversations.** A conversation that is too long for one message goes into a new chat in several. That happens whenever a new chat is needed, for example at the first request with a long history, after a restart of Neura, or after you changed the history or the tools. After that only the new messages go, as always. **Each part is a message of your Freebuff account:**
+
+| Whole conversation, plain English text | Messages for a new chat |
+|---|---|
+| up to 180,000 characters, about 45,000 tokens | 1 |
+| about 90,000 tokens | 2 |
+| about 135,000 tokens | 3 |
+| about 180,000 tokens | 4 |
+| about 225,000 tokens | 5 |
+| 256,000 tokens, about 1,020,000 characters | 6 |
+
+Code and JSON have fewer characters to a token, so the same number of tokens needs fewer messages.
+
+- Freebuff confirms each part with a word, which took about 9 to 13 seconds a part when it was tried. Only the last part is answered, and calls of tools count only in that answer. A streamed request gets `: keep-alive` lines meanwhile.
+- Neura never leaves anything out. After each part it looks at how many tokens the chat holds. If the rest does not fit, the request ends with HTTP 400 before the next part. So a new chat for a conversation that turns out to be too long can cost one or more messages. Neura remembers it until it is restarted: another try of the same conversation, also of a longer one that begins the same, is refused before anything is sent, unless it has fewer tools. So is a request whose chat is full when a new chat would have no room for the conversation either. Shorten it, or start a new one.
+- The request also ends when a part is not confirmed as asked, when Freebuff shortens the chat, at a limit, when you write in the window or go on in the chat, and when your client leaves. The error says how many parts were sent. Another try sends all of them again, in a new chat.
+- There is no [second try](#freebuff-tools) for a conversation in parts.
 
 **Limits.**
 
 | What | Limit |
 |---|---|
-| One message | 180,000 characters (`QWEN_PROXY_FREEBUFF_MAX_CHARS`, at most 200,000, which is the limit of Freebuff's page). In a new chat that is the whole history with the tools and the project's instructions. A longer one ends with HTTP 400, and nothing is sent. |
-| Context | `/v1/models` gives 45,000 tokens, a quarter of the characters of one message. A chat that is continued can hold more, but may have to fit into one message again. |
-| One answer | 600 seconds (`QWEN_PROXY_FREEBUFF_TIMEOUT`). |
+| One message | 180,000 characters (`QWEN_PROXY_FREEBUFF_MAX_CHARS`, at most 200,000, which is the limit of Freebuff's page), with the tools and the project's instructions. An emoji counts as two, as for Freebuff's page. A longer conversation goes [in parts](#freebuff-long-conversations), at most 8. |
+| Context | `/v1/models` gives 256,000 tokens, or less when you make the longest message smaller than 128,000 characters. Freebuff shortens a chat by itself once it holds 300,000, its own instructions and the answers included. Neura stays 20,000 below that. A conversation that certainly does not fit ends with HTTP 400, and nothing is sent. |
+| One answer | 600 seconds (`QWEN_PROXY_FREEBUFF_TIMEOUT`). All confirmations of a conversation in parts together have as long, but at least 240 seconds. |
 | Images and files | None from the client: such a request ends with HTTP 400. Put files into the project in Freebuff's own window. |
 
 ### Freebuff tools
@@ -184,12 +204,12 @@ Tools of the client work as with [other models](#function-tools-and-mcp): Freebu
 - A description of a tool is cut at 240 characters. Descriptions of parameters are left out. Put what matters into the names.
 - `"tool_choice": "none"` works. Other values have no effect.
 - Freebuff's agent sometimes uses its own tools first. They work in Freebuff's cloud and do not see your files. If a proper call follows, all is well.
-- **In one case the conversation is sent to Freebuff a second time.** That happens when a request has tools and its answer came whole but is of no use: Freebuff's agent worked with its own tools instead, refused yours, or wrote calls that are not clear. Neura then sends the whole conversation once more, in a new chat. It does so only once, and only when it is certain that no service is connected: its last reading gave complete, empty lists. The second message counts toward Freebuff's limits like any other. If the second answer is of no use either, or there is no second try, the request ends with `freebuff_own_tools` or `freebuff_invalid_calls`; a mere refusal is passed on as the answer. Fewer tools in one request can help.
+- **In one case the conversation is sent to Freebuff a second time.** That happens when a request has tools and its answer came whole but is of no use: Freebuff's agent worked with its own tools instead, refused yours, or wrote calls that are not clear. Neura then sends the whole conversation once more, in a new chat. It does so only once, and only when it is certain that no service is connected: its last reading gave complete, empty lists. The whole conversation also has to fit into one message. The second message counts toward Freebuff's limits like any other. If the second answer is of no use either, or there is no second try, the request ends with `freebuff_own_tools` or `freebuff_invalid_calls`; a mere refusal is passed on as the answer. Fewer tools in one request can help.
 - Requests with tools wait for your confirmation while services are connected, or cannot be read: 409 `freebuff_unconfirmed`. So do requests without `tools` whose messages hold calls or results of tools, because a result can contain words that are meant for an agent. Neura asks again when the list changes, and looks again after you signed out.
-- Neura never goes on with an old list. When a reading fails, or the window was closed, the services count as not known until the next reading. After a closed window the next request with tools reads them at once. After a reading that gave no list it can take up to 10 minutes, or until you choose **Open window**. Until then requests with tools are refused, unless you have confirmed that the list cannot be read.
+- Neura never goes on with an old list. When a reading fails, or the window was closed, the services count as not known until the next reading. The next request with tools then reads them itself. If that gives no list either, such requests are refused, and one of them reads again at most every 30 seconds, or you choose **Open window**. If you have confirmed that the list cannot be read, they work, and it is read every 10 minutes.
 - Apps and custom MCP servers both count as connected services. Neura says *none* only when Freebuff gave its page complete, empty lists of all of them. If one is missing or not complete, the services count as not known.
 
-Over [MCP](GUIDE.md#use-qwen-from-other-agents), name the model: `{"model":"freebuff/chat","prompt":"Name a garden."}` for `ask_qwen`, or a `task` in place of `prompt` for `qwen_agent`. Leave out `thinking` and `search`. Both wait up to 1,320 seconds for each reply of Freebuff, not the 300 seconds they wait for Qwen: twice `QWEN_PROXY_FREEBUFF_TIMEOUT` and two minutes, or `QWEN_PROXY_MCP_TIMEOUT` when that is longer. The time in the queue counts. The program that calls them can have a shorter limit of its own. If you make `freebuff/chat` the default with `QWEN_PROXY_MCP_MODEL`, calls without a `model` go there too.
+Over [MCP](GUIDE.md#use-qwen-from-other-agents), name the model: `{"model":"freebuff/chat","prompt":"Name a garden."}` for `ask_qwen`, or a `task` in place of `prompt` for `qwen_agent`. Leave out `thinking` and `search`. Both wait up to 1,320 seconds for each reply of Freebuff, not the 300 seconds they wait for Qwen: twice `QWEN_PROXY_FREEBUFF_TIMEOUT` (at least 240 seconds here) and two minutes, or `QWEN_PROXY_MCP_TIMEOUT` when that is longer. The time in the queue counts. The program that calls them can have a shorter limit of its own. If you make `freebuff/chat` the default with `QWEN_PROXY_MCP_MODEL`, calls without a `model` go there too.
 
 ### Freebuff projects
 
@@ -233,13 +253,14 @@ Other errors:
 | 400 or 503 `freebuff_project` | See [Freebuff projects](#freebuff-projects). Nothing was sent. |
 | 503 `freebuff_asks` | Freebuff asks something or wants an approval. Answer it in the window. |
 | 502 `freebuff_invalid_calls`, `freebuff_own_tools` | The message was sent, perhaps [twice](#freebuff-tools), but the answer has no usable call. No tool was run here. |
+| 502 `freebuff_part` | Freebuff did not confirm a part of a [long conversation](#freebuff-long-conversations) as it was asked to, or did not say how much its chat holds. The rest was not sent. |
 | 504 `freebuff_timeout` | The answer took too long. Neura stopped it, if the window still showed its chat. |
 | 502 `freebuff_lost` | The answer broke off on its way to Neura. It may be whole in the window. |
 | Another 502 `freebuff_…` | The answer failed, broke off or cannot be read. The message says which. |
 
 **Don't send again blindly.** `"uncertain": true` in the error means that Freebuff may have got the message. Neura does not send it again. Look in the window first.
 
-Such an error, and one after an answer of no use, also has the header `x-should-retry: false`. OpenAI's clients then do not repeat the request by themselves, as they do after other 429 and 5xx errors. The header also comes when the [second try](#freebuff-tools) in a new chat could not be sent. The error then has the code of what was in the way, for example `freebuff_busy`, and its message says that Freebuff got the request the first time. Once a stream has begun there is no header, only the error in the stream. Other clients may not know the header: switch off their automatic retries.
+Such an error, and one after an answer of no use, also has the header `x-should-retry: false`. OpenAI's clients then do not repeat the request by themselves, as they do after other 429 and 5xx errors. The header also comes when the [second try](#freebuff-tools) in a new chat could not be sent. The error then has the code of what was in the way, for example `freebuff_busy`, and its message says that Freebuff got the request the first time. And it comes when a conversation [in parts](#freebuff-long-conversations) ends after its first part, also with the HTTP 400 for one that is too long. Once a stream has begun there is no header, only the error in the stream. Other clients may not know the header: switch off their automatic retries.
 
 ### What was tried with Freebuff
 
@@ -253,22 +274,27 @@ Freebuff was tried on 2027-01-01 with **one account, on Windows**, and with few 
 - tools of the client: a small made-up task with 20 tools in four messages, a result that was an error, and a result of 28,000 characters;
 - a client that left: the answer was stopped;
 - reading the connected services, with none connected;
-- a minimized window, right after a start of Neura: a request with a tool, and its result in the same chat.
+- a minimized window, right after a start of Neura: a request with a tool, and its result in the same chat;
+- in a minimized window too: a conversation of 350,000 characters in two parts with a tool offered. Six of six words from both parts were known, and the next message in that chat called the tool.
 
-Except for that last point, the window could be seen in nearly all of these.
+Except for the last two points, the window could be seen in nearly all of these.
 
 **Seen only on Freebuff's page, not through Neura:**
 
 - making a project, with a file in it;
-- a message of 118,000 characters;
+- a chat with 950,000 characters of made-up English text in six messages, about 261,000 tokens: nine of nine words were known, and a call of a tool and its result were right;
+- a chat that grew to 315,000 tokens: Freebuff shortened it at the next message to about 228,000, without a word on the page;
 - up to 40 tools in one request.
 
 **Passed only in tests with a copy of the page, not on Freebuff's own:**
 
-- in a minimized window: requests without tools, and stopping an answer.
+- in a minimized window: requests without tools, and stopping an answer;
+- what Neura does when a conversation in parts fails on the way, and with a chat that Freebuff shortened;
+- taking Neura's own text out of the message box after a message that was not sent.
 
 **Not tried:**
 
+- more than two parts through Neura, and code, JSON or many tools in a long conversation;
 - making a project in a minimized window;
 - a window that is covered by the window of another program;
 - a connected service and its confirmation, so the list may not be read correctly;

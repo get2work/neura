@@ -3,7 +3,7 @@
 
 import { post } from "./api.js";
 import { el, setText, setTitle, setBadge, stateBox, fmtSpan, fmtTokens, fmtInt, fmtFull, fmtTime, fmtDuration, plural } from "./dom.js";
-import { sparkline } from "./charts.js";
+import { median, sparkline } from "./charts.js";
 import { watchWebCooldown, WEB_CHECK } from "./limits.js";
 import { createLiveCheck } from "./live_check.js";
 import { createConnections } from "./connections.js";
@@ -31,13 +31,6 @@ function findCheck(doctor, word) {
   return doctor.find((check) => check.id === word)
     ?? doctor.find((check) => `${check.id} ${check.label}`.toLowerCase().includes(word))
     ?? null;
-}
-
-function median(values) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 function activityChart() {

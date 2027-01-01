@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from . import optimizer, quality, results, runtime_options
 from .config import Config
+from .results import _number
 
 if TYPE_CHECKING:
     from .benchmark import _Optimization
@@ -42,10 +43,6 @@ def source(run: _Optimization) -> list[dict]:
                 and row["baseline"] is True and row["model_index"] == 1):
             return [row]
     return []
-
-
-def _number(value) -> bool:
-    return type(value) in (int, float) and 0 <= value < 1e15
 
 
 def _evidence(base: Config, trial: Config, row: dict, prioritize: bool, screening: bool) -> bool:

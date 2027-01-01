@@ -13,7 +13,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from fakes import FakeBackend, collect
 from qwen_proxy import chat_log, cli

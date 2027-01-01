@@ -19,7 +19,6 @@ import os
 import re
 import secrets
 import sys
-import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -30,6 +29,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 from ..errors import ConfigError
 from ..settings import get_settings
+from ..settings_store import _write_atomic
 
 if TYPE_CHECKING:
     from .manager import ToolInfo
@@ -255,19 +255,7 @@ def load_servers(path: Path, *, errors: list[str] | None = None) -> list[ServerE
 
 
 def _write_doc(path: Path, doc: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".mcp-", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(doc, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    _write_atomic(path, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
 
 
 def _type_value_kind(value: Any) -> str | None:

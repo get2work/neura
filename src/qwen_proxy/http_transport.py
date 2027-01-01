@@ -21,10 +21,13 @@ from typing import Any
 import aiohttp
 from yarl import URL
 
+from .captcha import is_challenge
 from .contracts import (
     AUTHS_URL,
+    FE_VERSION,
     MEMBER_HOST,
     QWEN_BASE_URL,
+    REFRESH_URL,
     ChatMode,
     HttpMethod,
     JsonDict,
@@ -51,23 +54,15 @@ from .payload import new_chat_body
 from .settings import Settings, get_settings
 from .sse import quota_in, raise_for_answer
 
-FE_VERSION = "0.3.65"
-REFRESH_URL = "https://auth.qwen.ai/api/v2/auths/refresh"
 BX_V = "2.5.37"
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 )
-_CHALLENGE_MARKERS = ("FAIL_SYS_USER_VALIDATE", "RGV587", "rgv587", "_____tmd_____", "aliyun_waf_aa")
 _VERSION_RE = re.compile(r"qwen-chat-fe/([\d.]+)/")
 _TIMEOUTS = (asyncio.TimeoutError, TimeoutError)
 
 WafHeaders = Callable[[], Awaitable[dict[str, str]]]
-
-
-def _challenged(text: str) -> bool:
-    head = text[:800]
-    return any(marker in head for marker in _CHALLENGE_MARKERS)
 
 
 def _timezone_header() -> str:
@@ -83,7 +78,7 @@ def _status_error(status: int, content_type: str, text: str) -> QwenError:
         return RateLimited("Qwen rate limit (HTTP 429)", status=429)
     if status == 401:
         return AuthError("Qwen refused the token (HTTP 401)", status=401)
-    if "text/html" in content_type or _challenged(text):
+    if "text/html" in content_type or is_challenge(text):
         return WafBlocked(
             f"Qwen's WAF blocked the request (HTTP {status}); browser-less mode cannot pass a challenge, "
             "try QWEN_BROWSER=1",
@@ -250,7 +245,7 @@ class HttpTransport:
             raise UpstreamTimeout(f"{method} {path} timed out after {self.json_timeout:g} s") from None
         except aiohttp.ClientError as exc:
             raise TransportError(f"{method} {path} failed: {exc}") from exc
-        if _challenged(text) or (status == 200 and "text/html" in content_type):
+        if is_challenge(text) or (status == 200 and "text/html" in content_type):
             raise _status_error(status if status != 200 else 403, "text/html", text)
         if status != 200:
             return {"success": False, "status": status, "raw": text[:2000]}
@@ -334,7 +329,7 @@ class HttpTransport:
                     text = decoder.decode(raw)
                     if len(head) < 800:
                         head += text
-                        if _challenged(head):
+                        if is_challenge(head):
                             raise _status_error(403, "text/html", head)
                     if text:
                         yield text
@@ -406,7 +401,7 @@ class HttpTransport:
             raise UpstreamTimeout("token refresh timed out") from None
         except aiohttp.ClientError as exc:
             raise TransportError(f"token refresh failed: {exc}") from exc
-        if _challenged(text):
+        if is_challenge(text):
             raise CaptchaRequired("auth.qwen.ai answered with a WAF challenge; refreshing needs the browser transport")
         try:
             answer = json.loads(text)

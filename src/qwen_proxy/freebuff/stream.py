@@ -106,6 +106,7 @@ class RunStream:
         self.usage: dict[str, int] | None = None
         self.context = 0  # the tokens its chat holds now
         self.compacts_at: int | None = None
+        self.compactions = 0  # how often Freebuff shortened its chat, as far as this run says
         self.seen: Counter[str] = Counter()  # kinds of events, for the log
         self._last = 0
         self._answer, self._thought = _Text(), _Text()
@@ -202,7 +203,9 @@ class RunStream:
             self.native = self.native or str(payload["message"]).split("`")[1]
 
     def _metrics(self, payload: dict[str, Any]) -> None:
-        usage, context = payload.get("usage"), payload.get("context")
+        usage, context, shorter = payload.get("usage"), payload.get("context"), payload.get("compactions")
+        if shorter:
+            self.compactions = max(self.compactions, len(shorter) if isinstance(shorter, list) else 1)
         if isinstance(usage, dict):
             self.usage = {name: usage[key] if type(usage.get(key)) is int and usage[key] >= 0 else 0 for name, key in (
                 ("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"), ("total_tokens", "totalTokens"))}

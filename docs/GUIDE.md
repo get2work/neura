@@ -524,10 +524,11 @@ The same pairing can also let the Mac use the Z13's Qwen accounts, for its own r
 - The model is `freebuff/chat`, in a project `freebuff/chat@name`. Only a request that names it goes there. It is never a backup model, and has none.
 - Only for this computer and trusted [WireGuard](#wireguard) peers. Text only. One request at a time; four more can wait.
 - Streaming, [tools](PROVIDERS.md#freebuff-tools) (experimental), [projects](PROVIDERS.md#freebuff-projects) and continued chats work. Requests with tools or results of tools wait until you have confirmed the services that are connected to your Freebuff account, apps and custom MCP servers alike.
+- Up to 256,000 tokens. **A long history costs several messages of your Freebuff account** whenever it needs a new chat: [about one for each 45,000 tokens](PROVIDERS.md#freebuff-long-conversations).
 - The Freebuff window may be minimized or covered by others. [Leave it open and signed in](PROVIDERS.md#set-up-freebuff).
 - While a dialog is open in the Freebuff window, or a text of yours is in one of its fields, requests end with `freebuff_busy`, and nothing is sent.
 - A project name in the model works only with **By model id** on the dashboard's **Projects** tab (`QWEN_PROJECT_HEADER`).
-- Nothing is sent again after Send, with one exception: when the answer to a request with tools came whole but is of no use, the conversation can go to Freebuff [a second time](PROVIDERS.md#freebuff-tools), in a new chat. That happens only when it is certain that no service is connected, and it counts toward Freebuff's limits.
+- Nothing is sent again after Send, with one exception: when the answer to a request with tools came whole but is of no use, the conversation can go to Freebuff [a second time](PROVIDERS.md#freebuff-tools), in a new chat. That happens only when it is certain that no service is connected and the whole conversation fits into one message, and it counts toward Freebuff's limits.
 - The login is in `freebuff-browser`, the instructions and confirmations are in `freebuff.json`, both in the settings folder.
 
 What each state means is in [states and errors](PROVIDERS.md#freebuff-states-and-errors), and what was not tested in [what was tried](PROVIDERS.md#what-was-tried-with-freebuff).
@@ -1397,7 +1398,7 @@ Your agent gets three tools:
 | `list_qwen_models` | The base models Neura offers, with the default marked, and `freebuff/chat` while Freebuff is on. |
 | `qwen_agent` | Hands Qwen a `task` that it may solve with the tools of your [MCP servers](#let-qwen-use-tools) (`max_steps` 1 to 50, default 10; `servers` limits which). Returns the answer and a log of the tool calls. With `model` `freebuff/chat` the task goes to [Freebuff](#freebuff); each step is one message there. |
 
-`ask_qwen` and `qwen_agent` wait 300 seconds for each reply (`QWEN_PROXY_MCP_TIMEOUT`), with the time in a queue. With a `freebuff/` model they wait longer, 1,320 seconds as the settings are: twice `QWEN_PROXY_FREEBUFF_TIMEOUT` and two minutes, or `QWEN_PROXY_MCP_TIMEOUT` when that is longer. The program that calls them can have a shorter limit of its own.
+`ask_qwen` and `qwen_agent` wait 300 seconds for each reply (`QWEN_PROXY_MCP_TIMEOUT`), with the time in a queue. With a `freebuff/` model they wait longer, 1,320 seconds as the settings are: twice `QWEN_PROXY_FREEBUFF_TIMEOUT` (at least 240 seconds here) and two minutes, or `QWEN_PROXY_MCP_TIMEOUT` when that is longer. The program that calls them can have a shorter limit of its own.
 
 Set `QWEN_PROXY_MCP_MODEL` on the proxy to change the default model and `QWEN_PROXY_MCP_TIMEOUT` to change how long it waits for each reply. When Qwen needs a captcha, the tool result tells the calling agent that a person must solve it in the Chrome window.
 
@@ -1720,7 +1721,7 @@ These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warni
 | `QWEN_PROXY_FREEBUFF` | `0` | `1`: offer Freebuff's chat as the model `freebuff/chat`. A Chrome of its own opens with Freebuff's page, where you sign in yourself. Changed only at this computer itself |
 | `QWEN_PROXY_FREEBUFF_PORT` | `9333` | DevTools port of that Chrome, only on this computer. Used the next time it starts |
 | `QWEN_PROXY_FREEBUFF_TIMEOUT` | `600` | Seconds one answer of Freebuff may take before it is stopped and the request ends with an error |
-| `QWEN_PROXY_FREEBUFF_MAX_CHARS` | `180000` | Longest message to Freebuff; a longer conversation ends with an error. Its page takes 200000 |
+| `QWEN_PROXY_FREEBUFF_MAX_CHARS` | `180000` | Longest message to Freebuff. A longer conversation goes into a new chat [in several messages](PROVIDERS.md#freebuff-long-conversations), at most 8. Its page takes 200000 |
 
 </details>
 

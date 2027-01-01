@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from freebuff_fakes import pieces, whole
 from qwen_proxy.freebuff import prompt
-from qwen_proxy.freebuff.prompt import BATCH, RESULT, ToolNames, read, write
+from qwen_proxy.freebuff.prompt import BATCH, RESULT, ToolNames, confirmed, parts, read, units, write
 from qwen_proxy.freebuff.stream import RunStream
 
 
@@ -87,6 +88,68 @@ def test_a_real_work_order_for_one_of_twenty_tools_is_read():
 
 def test_json_that_is_no_order_stays_text():
     assert read('An example:\n\n{"steps": [{"name": "bake", "minutes": 5}]}', [tool("read_file")], ToolNames(["read_file"])) is None
+
+
+@pytest.mark.parametrize("text", ["a line of text\n" * 3_000, "no end of a line " * 2_500, "x" * 40_000, "\n\n  indented\n\n\n" * 2_500, "é\u4e2d\U0001f600\n" * 9_000])
+@pytest.mark.parametrize("offered", [[], [tool("read_file")]])
+def test_parts_carry_every_character_once(text, offered):
+    messages = [{"role": "user", "content": "start " + text}, {"role": "assistant", "content": "kept"}, {"role": "user", "content": "the\nnewest\none"}]
+    sent = parts(messages, offered, ToolNames([t["function"]["name"] for t in offered]), 10_000, instructions="In Dutch.")
+    found = pieces(sent)
+    assert len(sent) > 3 and max(map(len, sent)) <= 10_000
+    assert "".join(found) == whole([{"role": "system", "content": "In Dutch.\n"}, *messages])
+    assert "[User]\nthe\nnewest\none" in found[-1] and "In Dutch." in found[0]
+    assert all(part.endswith(f"Reply with exactly: OK {n}") for n, part in enumerate(sent[:-1], 1)) and "Reply with exactly" not in sent[-1]
+    assert [("read_file(" in part) for part in sent] == [False] * (len(sent) - 1) + [bool(offered)]
+    if text.startswith("a line"):
+        assert all(piece.endswith("\n") for piece in found[:-1])
+
+
+@pytest.mark.parametrize("length", [200, 50_000, 95_000, 120_000, 175_000])
+def test_long_lines_leave_no_part_half_empty(length):
+    text = "\n".join([("word " * (length // 5))[:length - 1]] * (1_010_000 // length))
+    messages = [{"role": "user", "content": text}, {"role": "assistant", "content": "kept"}, {"role": "user", "content": "the question"}]
+    sent = parts(messages, [], ToolNames([]), 180_000)
+    found = pieces(sent)
+    assert len(sent) <= 7 and "".join(found) == whole(messages) and all(piece.endswith((" ", "\n")) for piece in found[:-1])
+
+
+@pytest.mark.parametrize("text", ["\U0001f600" * 40_000, "\U0001f600 " * 25_000, "ab\U0001f600\n" * 12_000, "x" * 30_000 + "\U0001f600" * 20_000, "\U0001f600" * 20_000 + "x" * 30_000])
+def test_parts_are_as_long_as_the_page_counts_them(text):
+    offered = [{"type": "function", "function": {"name": "look", "description": "\U0001f50e" * 200}}]
+    messages = [{"role": "user", "content": text}, {"role": "user", "content": "the question"}]
+    sent = parts(messages, offered, ToolNames(["look"]), 10_000)
+    assert max(map(units, sent)) <= 10_000 and "".join(pieces(sent)) == whole(messages)
+    assert min(map(units, sent[:-2])) > 8_000  # the one before the last has what is left
+
+
+def test_no_cut_goes_through_a_pair():
+    assert units("a\U0001f600") == 3 and units("\ud83d") == 1
+    for shift in range(2):  # halves that came as characters of their own
+        found = pieces(parts([{"role": "user", "content": "x" * shift + "\ud83d\ude00" * 15_000}], [], ToolNames([]), 10_000))
+        assert len(found) > 2 and not any("\udc00" <= piece[0] <= "\udfff" for piece in found[1:])
+
+
+@pytest.mark.parametrize("letter", ["e\u0301", "\U0001f44d\U0001f3fd", "\U0001f469\u200d\U0001f680"])
+def test_no_cut_divides_what_is_one_character(letter):
+    messages = [{"role": "user", "content": "x" * shift + letter * 15_000} for shift in range(3)]
+    for message in messages:
+        found = pieces(parts([message], [], ToolNames([]), 10_000))
+        assert "".join(found) == whole([message]) and len(found) > 2
+        assert all(piece[0] == letter[0] and piece[-1] != "\u200d" for piece in found[1:])
+
+
+def test_what_fits_stays_one_message_and_a_list_without_room_gives_none():
+    messages = [{"role": "user", "content": "a\n" * 400}, {"role": "user", "content": "b"}]
+    names = ToolNames(["read_file"])
+    assert parts(messages, [tool("read_file")], names, 10_000) == [write(messages, [tool("read_file")], names)]
+    many = [tool(f"tool_{n}") for n in range(300)]
+    assert parts(messages, many, ToolNames([t["function"]["name"] for t in many]), 10_000) == []
+
+
+def test_only_the_confirmation_itself_counts():
+    assert all(confirmed(text, 2) for text in ("OK 2", " ok 2.\n", "**OK 2**", "`OK 2`"))
+    assert not any(confirmed(text, 2) for text in ("OK 1", "OK 21", "OK", "", "OK 2, and the answer is 5", "It is OK 2"))
 
 
 def test_without_tools_nothing_is_added():

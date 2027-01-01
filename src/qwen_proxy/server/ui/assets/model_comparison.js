@@ -1,13 +1,12 @@
-import { badge, el, fill, fmtDuration, fmtFull, fmtInt, plural, setText } from "./dom.js";
+import { badge, el, fill, fmtDuration, fmtFull, fmtInt, join, plural, setText } from "./dom.js";
 import { stopOnly } from "./local_devices.js";
 
 const SOURCES = { __proto__: null, managed: "Neura cache", huggingface: "Hugging Face cache", folder: "Local folder" };
-const join = (...parts) => parts.filter(Boolean).join(" · ");
 const note = (text) => el("p", { class: "panel-sub", text });
 const lower = (value) => typeof value === "string" ? value.toLowerCase() : "";
 const variant = (row) => JSON.stringify([row.engine, lower(row.repo), lower(row.revision),
   row.engine === "llama" && lower(row.quant), row.settings?.model_file || ""]);
-const known = (n) => Number.isFinite(n) && n >= 0;
+export const known = (n) => Number.isFinite(n) && n >= 0;
 
 export function measure(n, unit = "") {
   if (!known(n)) return "Unavailable";

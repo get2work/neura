@@ -54,6 +54,8 @@ export function none(text = "none") {
   return el("span", { class: "muted", text });
 }
 
+export const option = (value, text) => el("option", { value, text });
+
 const BADGE = { __proto__: null, ok: "badge-ok", warn: "badge-warn", bad: "badge-bad", unknown: "", accent: "badge-accent", outline: "badge-outline" };
 
 export function badge(text, kind = "unknown", title) {
@@ -190,6 +192,8 @@ export function fmtDuration(ms) {
   return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
 }
 
+export const fmtRate = (n) => n > 0 && n < 0.01 ? "<0.01 tok/s" : `${fmtInt(+n.toFixed(2))} tok/s`;
+
 export function fmtSpan(seconds) {
   if (seconds === null || seconds === undefined) return "";
   const s = Math.max(0, Math.round(seconds));
@@ -243,6 +247,9 @@ export function plural(n, word, many = `${word}s`) {
   return `${fmtInt(n)} ${n === 1 ? word : many}`;
 }
 
+/** The parts that are there, in one line. */
+export const join = (...parts) => parts.filter(Boolean).join(" · ");
+
 // ---- polling ----
 
 /** The standalone verification page: "#verify", or "#verify/<account id>" for one added account. */
@@ -270,6 +277,26 @@ export function watchDashboard(render) {
   document.addEventListener("visibilitychange", sync);
   dashboardWatchers.add(sync);
   sync();
+}
+
+/** Runs `load` when the dashboard comes into view and, while it is, `ms` after each run. */
+export function pollWhileVisible(load, ms) {
+  let timer = null;
+  function schedule() {
+    clearTimeout(timer);
+    timer = !dashboardVisible() ? null : setTimeout(async () => {
+      await load();
+      schedule();
+    }, ms);
+  }
+  watchDashboard((visible) => {
+    if (!visible) {
+      clearTimeout(timer);
+      timer = null;
+    } else {
+      load().then(schedule);
+    }
+  });
 }
 
 /** Runs fn every `interval` ms without overlapping runs. `interval` may be a function. */

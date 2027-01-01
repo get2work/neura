@@ -36,6 +36,9 @@ QWEN_BASE_URL = "https://chat.qwen.ai"
 # Whose login a token is, as chat.qwen.ai itself asks (FE 0.3.74). Its own /api/v1/auths/ refuses good logins
 # and its /api/v2/auths/ names nobody (seen 2026-12-24).
 AUTHS_URL = "https://auth.qwen.ai/api/v2/auths/"
+REFRESH_URL = "https://auth.qwen.ai/api/v2/auths/refresh"
+# Used until the page tells us its own FE version (the live SPA sent 0.3.65 on 2026-12-17).
+FE_VERSION = "0.3.65"
 DEFAULT_MODEL = "qwen4-max"
 
 CHAT_TYPES: tuple[str, ...] = (

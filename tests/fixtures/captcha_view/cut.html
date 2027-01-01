@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- As shade.html, but of the captcha only a part of 200x150 is drawn, or nothing:
+     ?contain and ?willchange (its parent cuts it), ?clip (the old property), ?collapse (not visible), ?details (in a closed one) -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>punish (fake, cut)</title>
+<style>
+  body { margin: 0; }
+  .box { position: absolute; left: 0; top: 0; width: 420px; height: 320px; background: #fff; }
+  #place { position: absolute; left: 300px; top: 90px; }
+  .small { width: 200px; height: 150px; }
+</style>
+</head>
+<body><div id="place"></div>
+<script>
+  const how = location.search.slice(1), place = document.getElementById('place');
+  const add = (parent, tag, name, css = '') => {
+    const el = document.createElement(tag);
+    el.className = name;
+    el.style.cssText = css;
+    return parent.appendChild(el);
+  };
+  const box = {
+    contain: () => add(add(place, 'div', 'small', 'contain:paint'), 'div', 'box'),
+    willchange: () => add(add(place, 'div', 'small', 'will-change:transform;overflow:hidden'), 'div', 'box', 'position:fixed'),
+    clip: () => add(place, 'div', 'box', 'clip:rect(0px, 200px, 150px, 0px)'),
+    collapse: () => add(place, 'div', 'box', 'visibility:collapse'),
+    details: () => add(add(place, 'details', 'small'), 'div', 'box'),
+  }[how]();
+  add(box, 'span', '').id = 'handle';
+</script>
+<script src="slide.js"></script>
+</body>
+</html>

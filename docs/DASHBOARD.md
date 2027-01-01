@@ -350,7 +350,7 @@ go back into the box; later turns are removed).
 | Managed profiles, last verified configuration and benchmark results | `local-profiles/`, `local_last_working.json`, `local_benchmarks.json` in the proxy configuration directory | across restarts; up to 64 benchmark records |
 | Active local inference settings and saved managed configurations | `local_inference.json` and `local_model_settings.json` in the proxy configuration directory | across restarts; up to 64 managed configurations |
 | Freebuff's login | `freebuff-browser/` in the proxy configuration directory, the profile of its Chrome | until you sign out there or delete the folder |
-| Instructions of Freebuff's projects, and which connected services were confirmed | `freebuff.json` in the proxy configuration directory | until changed |
+| Instructions of Freebuff's projects, which connected services were confirmed, and the hash of a text of Neura while it is in Freebuff's message box and not sent | `freebuff.json` in the proxy configuration directory | until changed |
 | The chat's API key | this page's memory only | until Clear, a reload or closing the tab (New chat keeps it) |
 | The dashboard token (`/ui/api/session`) | `api.js` module memory | until a reload |
 
@@ -451,7 +451,7 @@ For the [Freebuff card](#providers) (`server/freebuff_api.py`). Only for this co
 
 | Route | From | Body, and what it does |
 |---|---|---|
-| `GET /ui/api/freebuff` | this computer, WireGuard | Looks at the window if it is open. Starts no Chrome and sends no message. When somebody is signed in, no request runs and the connected services were not read since the window opened or somebody signed in, it also starts reading them, in a covered or minimized window too, once, for which Freebuff's page is loaded anew. The answer does not wait for that. |
+| `GET /ui/api/freebuff` | this computer, WireGuard | Looks at the window if it is open. Starts no Chrome and sends no message. When somebody is signed in, no request runs and the connected services were not read since the window opened or somebody signed in, it also starts reading them, in a covered or minimized window too, once, for which Freebuff's page is loaded anew. When that fails it does not try again by itself; a request with tools does. The answer does not wait for that. |
 | `PUT /ui/api/freebuff` | this computer only | `{"on": bool}`. Saved and used at once. `false` closes the window, and an answer that runs there ends with an error. 409 `overridden` when a flag, environment or `.env` value is in force. |
 | `POST /ui/api/freebuff/open` | this computer only | `{}`. Starts the Chrome or brings its window to the front. When no request runs, it goes back from another view to the message box, but not away from a dialog or a text that somebody writes. When somebody is signed in, it then reads the connected services and goes to a new chat. |
 | `POST /ui/api/freebuff/confirm` | this computer only | `{"connected": [name, ...]\|null}`, exactly the value that was shown. 409 `stale` when it is another one now. `null` confirms "cannot be read". That holds until a list can be read that is not empty; a list holds until it changes. |

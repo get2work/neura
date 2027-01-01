@@ -22,11 +22,11 @@ from .. import data_migration, settings
 from ..code.auth import _try_lock
 from ..providers.errors import ProviderError
 from ..tools import _DIRECT_DECODER
+from ..wireguard import _PRIVATE
 
 P = ParamSpec("P")
 T = TypeVar("T")
-_FLAGS = {"allow_inference", "allow_management", "allow_automatic"}
-_PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+_FLAGS = ("allow_inference", "allow_management", "allow_automatic")
 _LIMIT = 128 * 1024
 MAX_MCP_TOOLS = 256
 

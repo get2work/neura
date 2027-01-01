@@ -3,7 +3,6 @@ between them is missing (qwen3.8-max, 2026-12-21), with or without the ``tool_ca
 recovered or none of it."""
 
 import json
-import logging
 import math
 import time
 from unittest.mock import AsyncMock

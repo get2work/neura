@@ -14,6 +14,7 @@ from ..server import eventlog
 from . import compatibility, results, runtime_options
 from .config import Config
 from .messages import Prepared, prepare
+from .results import _number
 from .service import LocalService
 
 _HEADERS = ("x-local-device", "x-local-route", "x-local-allow", "x-local-bindings")
@@ -100,10 +101,6 @@ def _prepare(turn: Turn) -> Prepared:
     if prepared.payload["stream"]:
         prepared.payload["stream_options"] = {"include_usage": prepared.include_usage}
     return prepared
-
-
-def _number(value) -> bool:
-    return type(value) in (int, float) and 0 <= value < 1e15
 
 
 def _metric(data: dict, config: Config, goal: str, prepared: Prepared, latency: float) -> float | None:

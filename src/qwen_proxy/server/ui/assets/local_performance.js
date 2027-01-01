@@ -1,9 +1,8 @@
 // Per-model measurements from the local service's recent requests, oldest first.
-import { el, fill, setText, fmtInt, fmtDuration, fmtFull, plural } from "./dom.js";
+import { el, fill, setText, fmtInt, fmtDuration, fmtFull, fmtRate, plural } from "./dom.js";
 
 const PLOTTED = 30;
 const known = (value) => Number.isFinite(value) && value >= 0;
-const rate = (n) => n > 0 && n < 0.01 ? "<0.01 tok/s" : `${fmtInt(+n.toFixed(2))} tok/s`;
 const time = (ms) => ms < 1000 ? `${fmtInt(ms)} ms` : fmtDuration(ms);
 
 function measurement(sample, index) {
@@ -73,7 +72,7 @@ function requestTable(rows, model) {
     el("thead", {}, el("tr", {}, columns.map((text, i) => el("th", { scope: "col", class: i >= 2 ? "num" : null, text })))),
     el("tbody", {}, rows.map((row) => el("tr", {},
       el("td", { text: `#${row.number} · ${row.when}` }), el("td", { class: row.ok ? null : "inline-error", text: row.result }),
-      cell(row.prompt), cell(row.completion), cell(row.speed, rate), cell(row.first_ms, ms), cell(row.duration_ms, ms)))));
+      cell(row.prompt), cell(row.completion), cell(row.speed, fmtRate), cell(row.first_ms, ms), cell(row.duration_ms, ms)))));
 }
 
 export function createLocalPerformance() {
@@ -111,7 +110,7 @@ export function createLocalPerformance() {
     const recent = measured.slice(-PLOTTED);
     const range = recent.length === 1 ? "One recent request." : `Charts show the last ${fmtInt(recent.length)} requests, oldest first.`;
     fill(charts, el("dl", { class: "tiles local-charts" },
-      graph(recent, "speed", "Output speed", rate), graph(recent, "first_ms", "Time to first token", time), graph(recent, "duration_ms", "Total time", time)),
+      graph(recent, "speed", "Output speed", fmtRate), graph(recent, "first_ms", "Time to first token", time), graph(recent, "duration_ms", "Total time", time)),
       el("p", { class: "inline-note" }, range, " Speed is output tokens divided by total seconds, including the wait for the first token. ",
         "Times include errors; speed only includes successful requests."));
     fill(table, requestTable(measured, model.value));

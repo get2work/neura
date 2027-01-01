@@ -1,4 +1,4 @@
-import { el, fill, fmtDuration, fmtInt, fmtTime } from "./dom.js";
+import { el, fill, fmtDuration, fmtInt, fmtRate, fmtTime } from "./dom.js";
 
 const WINDOW = 24;
 const STALE_MS = 20000;
@@ -6,7 +6,6 @@ const known = (n) => Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGE
 const percent = (n) => known(n) && n <= 100 ? n : null;
 const pct = (n) => `${fmtInt(n)}%`;
 const gib = (n) => `${fmtInt(+n.toFixed(2))} GiB`;
-const speed = (n) => n > 0 && n < 0.01 ? "<0.01 tok/s" : `${fmtInt(+n.toFixed(2))} tok/s`;
 
 function reading({ telemetry: live, hardware }) {
   const total = hardware?.ram_gb;
@@ -153,7 +152,7 @@ export function deviceGraphs() {
     const last = rows.at(-1);
     const caption = [last.failed ? "Last request failed" : "Last request", fmtTime(last.at)].filter(Boolean).join(" · ");
     fill(replies, el("div", { class: "device-caption", text: caption }),
-      metric(rows, "rate", "Output", speed, null, "Output tokens per second, including the initial wait"),
+      metric(rows, "rate", "Output", fmtRate, null, "Output tokens per second, including the initial wait"),
       metric(rows, "first", "First token", fmtDuration, null, "Time to first token"),
       metric(rows, "total", "Total time", fmtDuration));
   }

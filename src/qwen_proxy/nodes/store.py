@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 
 from .. import accounts
-from ..accounts import BROWSER, CODE, DEFAULT
+from ..accounts import CODE, DEFAULT
 from ..errors import AccountDisabled, ConfigError, InvalidRequest
 from ..local import devices, pair_store
 from ..providers.errors import ProviderError

@@ -2,7 +2,7 @@
 // GET /usage is what the server read last; POST /usage/refresh reads Qwen when that is over 3 min old.
 
 import { get, post } from "./api.js";
-import { el, fill, setText, setTitle, badge, none, fmtInt, fmtFull, plural, copyButton, dashboardVisible, watchDashboard } from "./dom.js";
+import { el, fill, setText, setTitle, badge, none, fmtInt, fmtFull, plural, copyButton, dashboardVisible, pollWhileVisible } from "./dom.js";
 import { openDialog } from "./dialog.js";
 import { ring } from "./charts.js";
 import { icon } from "./icons.js";
@@ -293,23 +293,7 @@ export function createUsage(slot) {
     changed();
   }
 
-  let timer = null;
-  function schedule() {
-    clearTimeout(timer);
-    timer = !dashboardVisible() ? null : setTimeout(async () => {
-      await load();
-      schedule();
-    }, POLL_MS);
-  }
-
-  watchDashboard((visible) => {
-    if (!visible) {
-      clearTimeout(timer);
-      timer = null;
-    } else {
-      load().then(schedule);
-    }
-  });
+  pollWhileVisible(load, POLL_MS);
 
   // ---- the dialog ----
 

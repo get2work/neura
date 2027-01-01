@@ -29,7 +29,7 @@ from qwen_proxy.errors import (
 from qwen_proxy.local import devices, pair_network, pair_store, pairing
 from qwen_proxy.nodes import store, wire
 from qwen_proxy.chat_log import CHATS
-from qwen_proxy.projects import PROJECTS, ProjectDetails
+from qwen_proxy.projects import ProjectDetails
 from qwen_proxy.server import eventlog, moving, node_code, node_peer
 from qwen_proxy.server.app import create_app
 from qwen_proxy.settings import Settings, config_dir, set_settings

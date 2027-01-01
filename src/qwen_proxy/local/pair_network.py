@@ -18,9 +18,9 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 from uvicorn.server import ServerState
 
 from ..providers.errors import ProviderError
+from ..wireguard import _PRIVATE
 from . import transport
 
-_PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 _CONNECTIONS = 32
 _HEADER_SECONDS = 10
 _PAIR_LIMIT = 16384

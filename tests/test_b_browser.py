@@ -415,7 +415,7 @@ async def test_is_a_transport_and_reads_fe_version_from_existing_tab(chrome, tra
 async def test_version_falls_back_when_page_has_none(chrome, transport):
     chrome.tab().version = None
     await transport.start()
-    assert transport.fe_version == browser_mod._FE_VERSION
+    assert transport.fe_version == browser_mod.FE_VERSION
 
 
 async def test_new_tab_gets_age_cookie_navigation_and_warm_up():

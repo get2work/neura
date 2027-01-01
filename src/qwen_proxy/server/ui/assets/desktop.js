@@ -2,7 +2,7 @@
 // even a read talks to the app. Only the app can make an install offer, never the background update reporter.
 
 import { get, post } from "./api.js";
-import { el, fill, setText, toggle, fmtFull, fmtTime, dashboardVisible } from "./dom.js";
+import { el, setText, toggle, fmtFull, fmtTime, dashboardVisible } from "./dom.js";
 import { createInstall } from "./install.js";
 
 const SHA = /^[0-9a-f]{40}$/;

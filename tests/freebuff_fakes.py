@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from types import SimpleNamespace
 
 import httpx
 
 from qwen_proxy import cdp
+from qwen_proxy.freebuff import prompt as prompts
 from qwen_proxy.freebuff import session as session_mod
 from qwen_proxy.freebuff.page import Finished, PageState, ProjectInfo, RunInfo
 from qwen_proxy.freebuff.prompt import BATCH
@@ -35,8 +37,13 @@ class FakePage:
         self.chat: str | None = None
         self.project: str | None = None
         self.posted = self.closed = False
+        self.left = ""
         self.native: str | None = None
-        self.exact, self.full = True, False
+        self.exact = True
+        self.tokens: dict[str, float] = {}  # chat -> what it holds
+        self.density, self.compacts_at, self.compactions = 0.25, 300_000, 0
+        self.parts: dict[int, object] = {}  # what it says to a part, where that is not the confirmation
+        self.waits: list[float] = []
         self.send_error: Exception | None = None
         self.elsewhere = False
 
@@ -82,9 +89,12 @@ class FakePage:
         self.posted = True
         self.chat = self.chat or f"t{len(self.sent) + 1}"
         self.sent.append((self.chat, self.project, text))
+        self.tokens[self.chat] = self.tokens.get(self.chat, 10_700) + len(text) * self.density
 
     async def reply(self, timeout: float):
-        items = self.replies.pop(0)
+        self.waits.append(timeout)
+        part = re.search(r"Reply with exactly: OK (\d+)$", self.sent[-1][2])
+        items = self.replies.pop(0) if part is None else self.parts.get(int(part[1]), f"OK {part[1]}")
         text, native = [], self.native
         for item in [Delta(items)] if isinstance(items, str) else items:
             if isinstance(item, Exception):
@@ -100,7 +110,7 @@ class FakePage:
         self.posted = False
         last = f"m{len(self.sent)}"
         self.alive[self.chat] = last
-        yield Finished(self.chat, last, "".join(text), self.exact, native, self.full,
+        yield Finished(self.chat, last, "".join(text), self.exact, native, int(self.tokens[self.chat]), self.compacts_at, self.compactions,
                        {"input_tokens": 11, "output_tokens": 5, "total_tokens": 16}, RunInfo("fbc/some-model", "running"))
 
     async def stop(self) -> bool:
@@ -173,6 +183,16 @@ def tool(name: str = "read_file", **schema) -> dict:
 
 def calls(*items: tuple[str, dict]) -> str:
     return json.dumps({BATCH: [{"name": name, "arguments": arguments} for name, arguments in items]})
+
+
+def pieces(sent: list[str]) -> list[str]:
+    """What the parts carry of the conversation."""
+    return [re.search(r"=== Part \d+ of \d+ ===\n(.*)\n=== End of part \d+ of \d+ ===", text, re.S)[1] for text in sent]
+
+
+def whole(messages: list, tools: list | None = None) -> str:
+    """The conversation as one message has it, without what goes around it."""
+    return prompts.render_history(prompts._plain(messages, prompts.ToolNames([t["function"]["name"] for t in tools or ()])))
 
 
 def events(text: str) -> list:

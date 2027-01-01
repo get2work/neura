@@ -4,7 +4,7 @@ import { ask } from "./asking.js";
 import { field } from "./dialog.js";
 import { badge, copyButton, el, fill, fmtDuration, fmtTime, plural, poller, setText } from "./dom.js";
 import { onThisComputer } from "./offline.js";
-import { peerID } from "./pairing.js";
+import { who } from "./pairing.js";
 
 const PATH = "/paired-mcp";
 const LOCAL = "Open Neura directly on each computer to share or run MCP tools.";
@@ -13,7 +13,6 @@ const note = (text) => el("p", { class: "panel-sub", text });
 const status = () => el("div", { class: "inline-note", role: "status" });
 const local = () => el("a", { class: "btn-link", href: "#local", text: "Local models" });
 const button = (text, onclick, style = "") => el("button", { class: `btn btn-small ${style}`, type: "button", text, onclick });
-const who = (row) => `${row.name} (${peerID(row.id)})`;
 const key = (value) => typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value);
 const text = (value) => typeof value === "string" && !!value.trim();
 const unique = (list, check, id) => Array.isArray(list) && list.every(check) && new Set(list.map(id)).size === list.length;

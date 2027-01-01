@@ -8,6 +8,13 @@ function node(tag, attrs = {}) {
   return n;
 }
 
+export function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 /**
  * A sparkline over a series (oldest first). `update(values, label)` redraws it; values that are not numbers are
  * skipped. Returns the plotted coordinates in viewBox units for callers with their own tooltip.

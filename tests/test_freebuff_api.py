@@ -84,6 +84,55 @@ async def test_the_services_are_read_once_after_a_sign_in(world, services):
     assert view["connected"] == (None if services is None else list(services)) and world.page.log.count("connected") == 1
 
 
+@pytest.mark.parametrize("failure", [None, FreebuffError("freebuff_unclear", "x")])
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_after_a_failed_reading_of_the_card_a_request_with_tools_reads_by_itself(world, monkeypatch, failure, confirmed):
+    world.page.services, reads = None, world.page.connected
+
+    async def connected():
+        world.page.log.append("connected")
+        raise failure
+
+    await act(world, "POST", "/open", {})
+    if confirmed:
+        world.session.store.confirm(None)
+    await world.session.close()
+    world.page.log.clear()
+    await world.session._ready()
+    if failure is not None:
+        monkeypatch.setattr(world.page, "connected", connected)
+    for _ in range(3):  # the card tries once
+        await act(world, "GET")
+        await world.session._reading
+    assert world.page.log.count("connected") == 1 and (await act(world, "GET"))[1]["state"] == "ready"
+    monkeypatch.setattr(world.page, "connected", reads)
+    world.page.replies = ["fine", "fine"]
+    for _ in range(2):  # the list still cannot be read: one reading for both
+        response = await world.ask(tools=[tool()])
+        assert response.status_code == (200 if confirmed else 409) and world.page.log.count("connected") == 2, response.text
+    world.page.services, world.page.replies = (), ["fine"]
+    world.session._connected_at -= 31
+    response = await world.ask(tools=[tool()])
+    assert response.status_code == 200 and world.page.log.count("connected") == (2 if confirmed else 3)
+
+
+async def test_a_request_with_tools_right_after_a_failed_reading_goes_through(world):
+    await signed_in(world, None)
+    world.page.services, world.page.replies = (), ["fine"]
+    assert (await world.ask(tools=[tool()])).status_code == 200 and world.session.connected == ()
+
+
+def test_the_hash_of_a_text_that_is_stuck_is_kept_beside_the_rest():
+    store = Store()
+    store.instruct("Work", "Be short.")
+    store.leave("abc")
+    store.confirm(("Gmail",))
+    again = Store()
+    assert again.left == "abc" and again.instructions == {"Work": "Be short."} and again.confirmed(("Gmail",))
+    again.leave("")
+    assert Store().left == "" and "left" not in json.loads((config_dir() / "freebuff.json").read_text("utf-8")) and Store().confirmed(("Gmail",))
+
+
 async def test_while_somebody_writes_the_window_stays_ready(world, monkeypatch):
     from qwen_proxy.freebuff.page import NotSent
 

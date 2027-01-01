@@ -11,7 +11,7 @@ import { createPairedQwen } from "./paired_qwen.js";
 import { clockText, liveText, pauseLive, resumeLive } from "./limits.js";
 import { createNodes, merged } from "./nodes.js";
 import { DEFAULT, ROTATE, eventText, learn, nameOf, noteText } from "./rotation.js";
-import { askedText, atServer, failureText, fromCodeLogin, isWaiting, signinSteps, stateText, where } from "./signin.js";
+import { askedText, failureText, fromCodeLogin, isWaiting, signinSteps, stateText, where } from "./signin.js";
 import { CAPTCHA_WAIT, CODE_MODE, createSwap } from "./swap.js";
 
 export { accountState, limitText };

@@ -32,6 +32,7 @@ class ViewTab(FakeTab):
         self.mark, self.field, self.nc = "first", False, False
         self.why: dict | None = None         # what the script says of one that it found no box for
         self.zoom, self.scale, self.scroll = 1.0, 1, 0.0
+        self.screen = 1.0                    # the device scale
         self.view = (1200.0, 800.0)
         self.jpeg = b"picture 1"
         self.log: list[tuple[str, dict]] = []
@@ -48,7 +49,7 @@ class ViewTab(FakeTab):
         if expression == captcha_view._LOOK_JS:
             box = self.edges if self.captcha in ("slider", "puzzle") else None
             return {"kind": self.captcha, "load": self.load, "mark": self.mark, "box": None if self.why else box, "field": self.field,
-                    "blocked": self.nc, "why": self.why, "ratio": self.zoom, "known": {"aliyunCaptcha-img": self.edges}}
+                    "blocked": self.nc, "why": self.why, "ratio": self.zoom * self.screen, "known": {"aliyunCaptcha-img": self.edges}}
         if expression == captcha._RELOADED_JS:
             return {"load": self.load, "kind": self.captcha}
         return super().evaluate(expression)

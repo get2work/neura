@@ -450,7 +450,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "How long one answer of Freebuff may take, before it is stopped and the request ends with an error.",
                 off=600, soft=True, minimum=30, maximum=3600, unit="s"),
     SettingSpec("QWEN_PROXY_FREEBUFF_MAX_CHARS", "int", "freebuff_max_chars", 180_000,
-                "The longest message that is sent to Freebuff; a longer conversation ends with an error. Its page takes 200000.",
+                "The longest message that is sent to Freebuff. A longer conversation goes into a new chat in several messages, at most 8. Its "
+                "page takes 200000.",
                 off=180_000, soft=True, minimum=10_000, maximum=200_000, step=10_000, unit="chars"),
     SettingSpec("QWEN_PROXY_MAX_CONCURRENT", "int", "max_concurrent", 4,
                 "How many chat turns are sent to Qwen at once; more wait their turn (0 = no limit).",

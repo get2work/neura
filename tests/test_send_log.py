@@ -52,7 +52,7 @@ from test_code_empty import empty_raw
 from test_code_router import call_then_leave, held_open
 from test_code_wiring import QUOTA, code, fake, post  # noqa: F401  (fixtures)
 from test_file_parts import PDF, PNG, STS, ask as attached, data_url, file_part, file_qwen, fresh, sts  # noqa: F401
-from test_integration_chat import LOOKUP, FakeQwen, frames, jwt, project_routes, qwen_sse, serve
+from test_integration_chat import LOOKUP, FakeQwen, jwt, project_routes, qwen_sse, serve
 from test_model_limit import after, bare, captured
 from test_rollover_wiring import CAP, RollQwen, cross_the_cap
 from test_stall_guard import StallQwen, clock, reply, stalled  # noqa: F401  (fixture)

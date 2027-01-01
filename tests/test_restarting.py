@@ -9,7 +9,6 @@ import os
 import socket
 import stat
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager

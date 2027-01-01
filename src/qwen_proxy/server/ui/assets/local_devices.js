@@ -2,7 +2,7 @@
 import { ask } from "./asking.js";
 import { deviceGraphs } from "./device_graphs.js";
 import { field } from "./dialog.js";
-import { el, fill, fmtBytes, fmtInt, poller, setText } from "./dom.js";
+import { el, fill, fmtBytes, fmtInt, join, option, poller, setText } from "./dom.js";
 import { createPairing, peerID } from "./pairing.js";
 
 const KEY = "qwen-proxy.local-device";
@@ -12,7 +12,6 @@ const ROUTES = {
   latency: "Low latency", throughput: "Throughput", power: "Power efficiency",
 };
 export const idOK = (id) => typeof id === "string" && id.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
-const join = (...items) => items.filter(Boolean).join(" · ");
 const units = (n, unit) => Number.isFinite(n) ? `${fmtInt(n)} ${unit}` : "";
 export const label = ({ id, name, address }) => id === HERE ? "This proxy (here)" : join(`${name || peerID(id)} (${peerID(id)})`, address);
 export const bound = (row) => row.id === HERE || (typeof row.binding === "string" && /^[0-9a-f]{64}$/.test(row.binding));
@@ -20,7 +19,6 @@ export const stopOnly = (remote, settings) => remote && Boolean(settings?.runtim
 const canManage = (row) => row?.allow_management === true && bound(row);
 const sameHost = (row, other) => row.id === other?.id && row.binding === other.binding && label(row) === label(other);
 const note = (text) => el("p", { class: "panel-sub", text });
-const option = (value, text) => el("option", { value, text });
 const select = (id, onchange) => el("select", { class: "select", id: `local-device-${id}`, autocomplete: "off", onchange });
 
 function selectedDevice() {

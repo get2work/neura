@@ -28,18 +28,18 @@ from ..identity import env
 from ..providers.errors import ProviderError
 from ..settings import config_dir
 from ..tools import _DIRECT_DECODER
+from ..wireguard import _PRIVATE
 from . import transport
 from .adapter import _Stream
 from .config import Config
+from .pair_store import _FLAGS
 from .service import OPTIMIZE_OPTIONS, valid_benchmark_target, valid_config_stamp
 from .stream import events
 
 PEER_PATH = "/ui/local-peer"
 PEER_HEADER = "X-QP-Local-Peer"
 _MAX_DEVICES = 32
-_PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
-_FLAGS = ("allow_inference", "allow_management", "allow_automatic")
 _SETTINGS = {f.name for f in fields(Config)} - {"url"}
 _SELECTION = ("runtime_id", "weights_id")
 _ACTIONS = {

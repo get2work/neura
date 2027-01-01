@@ -1,7 +1,7 @@
 """Which chat turns go to Qwen Code (QWEN_CODE_MODE), and serving them.
 
 Public API: MODES, PREFIX, DEFAULT_MODELS, DEFAULT_RESERVE, USAGE_MAX_AGE, PCT_MAX_AGE, parse_mode, parse_models,
-check_reserve, wanted, Route, Unserved, Instruction, in_time, note_route, UseWeb, CodeState, CodeRoute, CODE, should_use_code,
+wanted, Route, Unserved, Instruction, in_time, note_route, UseWeb, CodeState, CodeRoute, CODE, should_use_code,
 inject_instruction.
 
 Modes: ``off``; ``explicit`` (only ``code/<model>`` ids); ``prefer`` (every plain text turn whose model is in
@@ -25,14 +25,13 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any, TypeVar
 
 from .. import accounts, rotation, timing
 from ..account_runtime import DEFAULT_WEB
 from ..attachments import FILE_PARTS, FilePart, file_part, inline_text_files
 from ..contracts import DEFAULT_MODEL
-from ..errors import InvalidRequest, ProjectError, QwenError, classify
+from ..errors import InvalidRequest, ProjectError, QwenError, classify, iso_time
 from ..models import parse_model_id
 from ..providers.errors import ProviderError
 from ..send_log import CODE as CODE_ROUTE, SENDS
@@ -43,7 +42,7 @@ from .backend import (CodeAnswer, CodeBackend, CodeQuotaExhausted, CodeRateLimit
 
 __all__ = [
     "MODES", "PREFIX", "DEFAULT_MODELS", "DEFAULT_RESERVE", "USAGE_MAX_AGE", "PCT_MAX_AGE", "parse_mode",
-    "parse_models", "check_reserve", "wanted", "Route", "Unserved", "Instruction", "in_time", "note_route", "UseWeb",
+    "parse_models", "wanted", "Route", "Unserved", "Instruction", "in_time", "note_route", "UseWeb",
     "CodeState", "CodeRoute", "CODE", "should_use_code", "inject_instruction",
 ]
 
@@ -95,11 +94,6 @@ def parse_models(value: str) -> dict[str, str]:
     return mapping
 
 
-def check_reserve(value: int) -> None:
-    if not 0 <= value <= 100:
-        raise ValueError("must be a percentage from 0 to 100")
-
-
 def _setting(attr: str, default: Any) -> Any:
     from ..settings import get_settings
 
@@ -123,12 +117,6 @@ def current_models() -> dict[str, str]:
         return parse_models(_setting("code_models", DEFAULT_MODELS))
     except ValueError:
         return parse_models(DEFAULT_MODELS)
-
-
-def _iso(epoch: float | None) -> str | None:
-    if epoch is None:
-        return None
-    return datetime.fromtimestamp(epoch, timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
 def remaining_pct(usage: Any = None) -> float | None:
@@ -350,7 +338,7 @@ class CodeState:
             now = self._wall()
             until = exc.reset_at if exc.reset_at is not None and exc.reset_at > now else now + UNKNOWN_RESET
             if self.exhausted_until != until:
-                log.warning("Qwen Code's weekly limit is used up until %s; turns go to the web route", _iso(until))
+                log.warning("Qwen Code's weekly limit is used up until %s; turns go to the web route", iso_time(until))
             self.exhausted_until = until
         elif isinstance(exc, CodeRateLimited):
             self.cooldown_until = self._wall() + (exc.retry_after or RATE_COOLDOWN)
@@ -415,10 +403,10 @@ class CodeRoute:
             return route
         target = route.model
         if self.state.exhausted():
-            return Route("web", f"Qwen Code's weekly limit is used up until {_iso(self.state.exhausted_until)}",
+            return Route("web", f"Qwen Code's weekly limit is used up until {iso_time(self.state.exhausted_until)}",
                          event="code_quota")
         if self.state.cooling():
-            return Route("web", f"Qwen Code is rate-limited until {_iso(self.state.cooldown_until)}", event="code_rate")
+            return Route("web", f"Qwen Code is rate-limited until {iso_time(self.state.cooldown_until)}", event="code_rate")
         if mode == "fallback" and not (stalled or (self._web_down() if web_down is None else web_down)):
             return Route("web", "the web route is up (QWEN_CODE_MODE=fallback)")
         self._read_usage_if_stale(transport)
@@ -859,10 +847,10 @@ class CodeRoute:
         exhausted = self.state.exhausted()
         return {
             "mode": current_mode(), "logged_in": status["logged_in"], "plan": status["plan"],
-            "reserve": current_reserve(), "remaining_pct": remaining_pct(usage), "remaining_read_at": _iso(usage.updated_at),
+            "reserve": current_reserve(), "remaining_pct": remaining_pct(usage), "remaining_read_at": iso_time(usage.updated_at),
             "remaining_pct_age_s": None if (age := remaining_age(usage)) is None else round(age),
-            "exhausted_until": _iso(self.state.exhausted_until) if exhausted else None,
-            "cooldown_until": _iso(self.state.cooldown_until) if self.state.cooling() else None,
+            "exhausted_until": iso_time(self.state.exhausted_until) if exhausted else None,
+            "cooldown_until": iso_time(self.state.cooldown_until) if self.state.cooling() else None,
             "requests": self.state.requests, "fallbacks": self.state.fallbacks,
             "empty_replies": self.state.empty_replies, "last_error": self.state.last_error,
             "prompt_tokens": self.state.prompt_tokens, "cached_tokens": self.state.cached_tokens,

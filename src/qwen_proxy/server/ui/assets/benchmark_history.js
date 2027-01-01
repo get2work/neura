@@ -1,22 +1,13 @@
-import { badge, el, fill, fmtFull, fmtInt, setText } from "./dom.js";
-import { contextUsage, measure, modelName, promptTested, trialName, trialNotes, trialNumbers } from "./model_comparison.js";
-import { button } from "./setup_parts.js";
+import { badge, el, fill, fmtFull, fmtInt, join, setText } from "./dom.js";
+import { contextUsage, known, measure, modelName, promptTested, trialName, trialNotes, trialNumbers } from "./model_comparison.js";
+import { button, picker } from "./setup_parts.js";
 
-const known = (value) => Number.isFinite(value) && value >= 0;
-const join = (...parts) => parts.filter(Boolean).join(" · ");
 const note = (text) => el("p", { class: "panel-sub", text });
 const optimized = (row) => row.objective === "optimize";
 const lower = new Set(["ttft_ms", "total_ms", "context_ttft_ms", "peak_ram_gb", "peak_vram_gb", "peak_gpu_shared_gb",
   "peak_swap_gb", "mean_power_w", "peak_power_w", "peak_temperature_c"]);
 const higher = new Set(["generation_tps", "prompt_tps", "throughput_tps", "sustained_tps", "context_input_tps", "context_prompt_tps",
   "verified_context", "cache_hit_rate", "tokens_per_watt"]);
-
-function picker(label, options, onchange) {
-  const select = el("select", { class: "select", "aria-label": label, onchange },
-    options.map(([value, text]) => el("option", { value, text })));
-  select.value = options[0][0];
-  return select;
-}
 
 function timestamp({ at }) {
   const value = typeof at === "number" ? (at < 1e12 ? at * 1000 : at) : Date.parse(at);

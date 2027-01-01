@@ -6,6 +6,9 @@
        (Aliyun's window), sheet (shade with an opaque page)
      the chat shows through or lies on it: round (corners), gap (between the picture and the slider), glass (half transparent), faded
        (fading in), toast (on top), bare (no surface at all)
+     cut in a rare way: in:NAME (shade with cut.html?NAME), contain and willchange (by a dialog with round corners)
+     strip: a line of the chat, 12 px high, across it; column: one of 12 px from top to bottom; dot: a button of 30x30
+     held: #held, of 200x150, cuts the captcha if it holds it
      an ordinary dialog, with &radius=, a half transparent border and a shadow: framed (the frame has them), dialog (the window), clipped
        (its background ends before the border), halves (picture and slider each have two of the corners), uneven (and one is narrower),
        pill (a wide part with its corners in %)
@@ -51,12 +54,26 @@
   else if (kind === 'round') frame('box', 'frame.html', captcha, 'border-radius:18px');
   else if (kind === 'framed') frame('box', 'frame.html', captcha, `${edge};background:none`);
   else if (kind === 'shade') frame('whole', 'shade.html');
+  else if (kind.startsWith('in:')) frame('whole', `cut.html?${kind.slice(3)}`);
   else if (kind === 'loose') frame('large', 'shade.html', captcha, 'width:780px;border:0');
   else if (kind === 'sheet') frame('whole', 'shade.html?white');
   else if (kind === 'big') frame('', 'frame.html', add('div', '', captcha, 'overflow:hidden;background:none', 'box'), 'width:700px;height:500px;border:0');
   else if (kind === 'page' || kind === 'grown') {
     const large = kind === 'grown' && add('div', 'baxia-nc-container', captcha, '', 'large');
     add('span', 'handle', add('div', large ? '' : 'baxia-nc-container', large || captcha, '', 'box'));
+    script();
+  } else if (kind === 'contain' || kind === 'willchange') {
+    const wrap = add('div', '', captcha, 'position:fixed;left:61px;top:47px');
+    const dialog = add('div', '', wrap, `width:420px;height:320px;border-radius:50px;${kind === 'contain' ? 'contain:paint' : 'will-change:transform;overflow:hidden'}`, 'baxia-dialog');
+    add('span', 'handle', add('div', 'baxia-nc-container', dialog, 'position:absolute;left:0;top:0', 'box'));
+    script();
+  } else if (kind === 'strip' || kind === 'column' || kind === 'dot') {
+    add('span', 'handle', add('div', 'baxia-nc-container', captcha, '', 'box'));
+    add('div', '', document.body, `position:fixed;background:#f00;z-index:9;${{ strip: 'left:0;top:66px;width:100vw;height:12px',
+      column: 'left:152px;top:0;width:12px;height:100vh', dot: 'left:361px;top:300px;width:30px;height:30px;border-radius:15px' }[kind]}`);
+    script();
+  } else if (kind === 'held') {
+    add('span', 'handle', add('div', 'baxia-nc-container', add('div', 'held', captcha), 'left:0;top:0', 'box'));
     script();
   } else {
     add('div', 'aliyunCaptcha-mask', captcha);

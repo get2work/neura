@@ -1,6 +1,7 @@
 """What Neura keeps about Freebuff in ``freebuff.json``: the instructions of projects, and which connected services were confirmed.
 
-Public API: Store, UNCONFIRMED. No login, no message and nothing else of the account is in it.
+Public API: Store, UNCONFIRMED. No login, no message and nothing else of the account is in it. While a text of Neura is in the
+message box and not sent, its hash is.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ class Store:
     def __init__(self) -> None:
         self._instructions: dict[str, str] | None = None
         self._confirmed: Any = UNCONFIRMED
+        self._left = ""
 
     def _load(self) -> dict[str, str]:
         if self._instructions is None:
@@ -34,6 +36,7 @@ class Store:
             try:
                 saved = json.loads((config_dir() / "freebuff.json").read_text(encoding="utf-8"))
                 projects, confirmed = saved.get("instructions", {}), saved.get("confirmed", UNCONFIRMED)
+                self._left = str(saved.get("left") or "")
                 self._instructions = {name: text for name, text in projects.items() if isinstance(text, str) and text}
                 if confirmed is None or isinstance(confirmed, list) and all(isinstance(name, str) for name in confirmed):
                     self._confirmed = None if confirmed is None else tuple(sorted(confirmed))
@@ -47,6 +50,8 @@ class Store:
         data: dict[str, Any] = {"instructions": instructions}
         if confirmed is not UNCONFIRMED:
             data["confirmed"] = confirmed
+        if self._left:
+            data["left"] = self._left
         try:
             _write_atomic(config_dir() / "freebuff.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         except OSError as exc:
@@ -61,6 +66,23 @@ class Store:
         """Empty ``text`` removes the instructions of the project."""
         kept = {**self._load(), name: text}
         self._save({key: value for key, value in kept.items() if value}, self._confirmed)
+
+    @property
+    def left(self) -> str:
+        """The hash of what Neura left in the message box: another Neura, or a new connection to the window, knows its text by it."""
+        self._load()
+        return self._left
+
+    def leave(self, left: str) -> None:
+        before = self.left
+        if left == before:
+            return
+        self._left = left
+        try:
+            self._save(self._load(), self._confirmed)
+        except QwenError:
+            self._left = before
+            raise
 
     def confirmed(self, connected: Connected) -> bool:
         self._load()

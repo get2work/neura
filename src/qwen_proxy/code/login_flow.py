@@ -1,6 +1,6 @@
 """A Qwen Code device login the server runs in the background (startup offer, dashboard button).
 
-Public API: LoginFlow, LOGIN, STATES.
+Public API: LoginFlow, LOGIN.
 
 :meth:`LoginFlow.start` asks auth.qwen.ai for a device code, opens the approval page (:mod:`.tab`) and polls in a
 task through :meth:`CodeAuth.login` (its back-off, save and plan check). One flow per login; a second start while
@@ -18,11 +18,9 @@ from typing import Any
 from ..errors import QwenError, classify
 from .auth import CodeAuth, Device, DeviceExpired
 
-__all__ = ["STATES", "LoginFlow", "LOGIN"]
+__all__ = ["LoginFlow", "LOGIN"]
 
 log = logging.getLogger(__name__)
-
-STATES = ("idle", "pending", "ok", "failed", "expired")
 
 
 class LoginFlow:

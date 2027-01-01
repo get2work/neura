@@ -54,8 +54,10 @@ from .captcha import AGAIN, _NoCaptchaAppeared, block_error, clear_block, is_cha
 from .cdp import DEFAULT_PORT, CDPPage
 from .contracts import (
     AUTHS_URL,
+    FE_VERSION,
     MEMBER_HOST,
     QWEN_BASE_URL,
+    REFRESH_URL,
     ChatMode,
     HttpMethod,
     JsonDict,
@@ -94,10 +96,7 @@ __all__ = ["BrowserTransport", "REFRESH_URL", "RUNNING_ONLY"]
 
 log = logging.getLogger(__name__)
 
-REFRESH_URL = "https://auth.qwen.ai/api/v2/auths/refresh"
 _REFRESH_PARAM = "qwen_proxy_refresh"
-# Used until the page tells us its own FE version (the live SPA sent 0.3.65 on 2026-12-17).
-_FE_VERSION = "0.3.65"
 _HEAD = 800
 # An open tab keeps its helper across proxy restarts; a new version makes it re-install.
 _HELPER_VERSION = 4
@@ -374,7 +373,7 @@ class BrowserTransport:
         self._proc: Any = None
         self._lock = asyncio.Lock()
         self._refresh_lock = asyncio.Lock()
-        self._version = _FE_VERSION
+        self._version = FE_VERSION
         self._announced = False
         self._ids = itertools.count(1)
         self._prefix = uuid.uuid4().hex[:6]

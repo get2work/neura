@@ -6,9 +6,9 @@ import { field, openDialog } from "./dialog.js";
 import { badge, el, fill, fmtBytes, fmtInt, plural, setBadge, setText } from "./dom.js";
 import { stopOnly } from "./local_devices.js";
 import { addGuide } from "./local_options.js";
-import { createComparison, measure, ranked, rankingSummary, trialNotes, TRIAL_METRICS, trialMetric } from "./model_comparison.js";
+import { createComparison, known, measure, ranked, rankingSummary, trialNotes, TRIAL_METRICS, trialMetric } from "./model_comparison.js";
 import { createTrialOptions, optionSummary, sameTrials, supportsOptions, trialPlan } from "./trial_options.js";
-import { button, outcome } from "./setup_parts.js";
+import { button, outcome, picker } from "./setup_parts.js";
 
 // Leave room for the 120 s device relay and Windows worker cleanup on server changes.
 export const CONTROL_TIMEOUT = 150000;
@@ -41,7 +41,6 @@ const METRICS = {
   peak_cpu_percent: ["Peak CPU", "%"], peak_gpu_percent: ["Peak GPU", "%"],
   ...TRIAL_METRICS,
 };
-const known = (value) => Number.isFinite(value) && value >= 0;
 const note = (text) => el("p", { class: "panel-sub", text });
 const toolbar = (...items) => el("div", { class: "toolbar" }, items);
 const context = (value) => known(value) ? `${fmtInt(value)} tokens` : "";
@@ -50,13 +49,6 @@ const runtime = ({ engine, accelerator, version }) => [ENGINES[engine] || engine
 const describe = (row) => [runtime(row), row.quant, context(row.context)].filter(Boolean).join(" · ");
 const OPTIMIZE = "Optimize for context";
 const goal = (name) => name === "optimize" ? OPTIMIZE : GOALS[name] || name;
-
-function picker(label, options, onchange) {
-  const select = el("select", { class: "select", "aria-label": label, onchange },
-    options.map(([value, text]) => el("option", { value, text })));
-  select.value = options[0][0];
-  return select;
-}
 
 const SOURCES = { __proto__: null, managed: "Managed by Neura", huggingface: "Hugging Face cache", folder: "Local folder" };
 

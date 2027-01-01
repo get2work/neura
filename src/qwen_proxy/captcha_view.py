@@ -62,16 +62,19 @@ _KNOWN = {
     "aliyunCaptcha-window": '[id^="aliyunCaptcha-window"]', "aliyunCaptcha-img": "#aliyunCaptcha-img",
     "aliyunCaptcha-img-box": "#aliyunCaptcha-img-box", "aliyunCaptcha-sliding-body": "#aliyunCaptcha-sliding-body",
     "aliyunCaptcha-sliding-slider": "#aliyunCaptcha-sliding-slider", "aliyunCaptcha-mask": "#aliyunCaptcha-mask"}
+# And every word of the script: it runs in the page's own world, which could make it say anything.
+_WORDS = ("hidden", "other origin", "fading", "effect", "background picture", "no part in the window", "transparent", "fills the window",
+          "too many parts", "not filled", "picture outside", "covered", "script failed", "filled")
 
 # The box is a part of the window that the captcha's own opaque surfaces fill without a gap and nothing else lies on: a frame or a
 # wrapper may be larger than what it shows, and the chat would be seen through the rest. No such part: no box. A thing of the page
-# that lies on it and takes no clicks is not noticed. ``why``: a fixed word and measurements, never what the page says.
+# that lies on it and takes no clicks, or is smaller than 30 by 10 pixels, may go unnoticed. ``why``: a fixed word and measurements, never what the page says.
 _FIND_JS = r"""(look, kind) => {
   const no = (word, more) => { look.why = {word, ...more}; };
   const css = (el) => el.ownerDocument.defaultView.getComputedStyle(el);
   const seen = (el) => {
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && css(el).visibility !== 'hidden';
+    return r.width > 0 && r.height > 0 && css(el).visibility === 'visible';
   };
   const ALIYUN = '[id^="aliyunCaptcha"]';
   let frame = null, scope, belongs, inside, img = null;
@@ -126,23 +129,34 @@ _FIND_JS = r"""(look, kind) => {
     const off = (n, i, j) => Math.max(radii[i][n], radii[j][n]) * fit * 0.3;
     return [a[0] + off(0, 0, 3), a[1] + off(1, 0, 1), a[2] - off(0, 1, 2), a[3] - off(1, 2, 3)];
   };
+  // Without its border, which is whole pixels of the screen; the client sizes are rounded to those of the page.
   const inner = (el) => {
-    const a = area(el), x = (a[2] - a[0]) / (el.offsetWidth || 1), y = (a[3] - a[1]) / (el.offsetHeight || 1);
-    const left = a[0] + el.clientLeft * x, top = a[1] + el.clientTop * y;
-    return [left, top, left + el.clientWidth * x, top + el.clientHeight * y];
+    const a = area(el), s = css(el), x = (a[2] - a[0]) / (el.offsetWidth || 1), y = (a[3] - a[1]) / (el.offsetHeight || 1);
+    const line = (side) => parseFloat(s[`border${side}Width`]);
+    return [a[0] + Math.max(el.clientLeft, line('Left')) * x, a[1] + Math.max(el.clientTop, line('Top')) * y,
+      Math.min(a[0] + (el.clientLeft + el.clientWidth) * x, a[2] - line('Right') * x),
+      Math.min(a[1] + (el.clientTop + el.clientHeight) * y, a[3] - line('Bottom') * y)];
   };
   const coloured = (s) => s.backgroundColor.startsWith('rgb(');  // with any transparency it is rgba()
   if (frame) {
     const a = area(frame), s = css(frame), x = (a[2] - a[0]) / frame.offsetWidth, y = (a[3] - a[1]) / frame.offsetHeight;
-    const left = a[0] + (frame.clientLeft + parseFloat(s.paddingLeft)) * x, top = a[1] + (frame.clientTop + parseFloat(s.paddingTop)) * y;
-    hole = [left, top, left + frame.contentWindow.innerWidth * x, top + frame.contentWindow.innerHeight * y, x, y];
+    const edge = (side) => parseFloat(s[`border${side}Width`]) + parseFloat(s[`padding${side}`]);
+    const left = a[0] + edge('Left') * x, top = a[1] + edge('Top') * y;
+    hole = [left, top, Math.min(left + frame.contentWindow.innerWidth * x, a[2] - edge('Right') * x),
+      Math.min(top + frame.contentWindow.innerHeight * y, a[3] - edge('Bottom') * y), x, y];
     const html = css(frame.contentDocument.documentElement), body = frame.contentDocument.body;
     paper = solid(html) && (coloured(html) || html.backgroundColor === 'rgba(0, 0, 0, 0)' && html.backgroundImage === 'none' && body && coloured(css(body)));
   }
   function solid(s) {
     return s.opacity === '1' && s.clipPath === 'none' && (s.maskImage || s.webkitMaskImage || 'none') === 'none' && s.mixBlendMode === 'normal'
-      && !/opacity|blur|url/.test(s.filter) && (s.rotate || 'none') === 'none' && /^(none|matrix\([^,]+, 0, 0, .*\))$/.test(s.transform);
+      && s.clip === 'auto' && (s.contentVisibility || 'visible') === 'visible' && !/opacity|blur|url/.test(s.filter) && (s.rotate || 'none') === 'none' && /^(none|matrix\([^,]+, 0, 0, .*\))$/.test(s.transform);
   }
+  // Whether an element holds (and so may cut) what is fixed or absolute in it: what Chrome does, not every value that could matter.
+  const HOLDING = ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdrop-filter', 'offset-path'];
+  const holds = (s, position) => HOLDING.some((name) => (s.getPropertyValue(name) || 'none') !== 'none')
+    || s.transformStyle === 'preserve-3d' || /layout|paint|content|strict/.test(s.contain)
+    || s.willChange.split(', ').some((name) => name === 'position' ? position === 'absolute'
+      : [...HOLDING, 'offset', 'transform-style', 'contain'].includes(name.replace('-webkit-', '')));
   const up = (el) => el.parentElement || (frame && el.ownerDocument !== document ? frame : null);
   const fails = new Map();
   // The part of the window that an opaque element fills, after what its ancestors cut off; null when something shows through it.
@@ -164,11 +178,10 @@ _FIND_JS = r"""(look, kind) => {
         position = s.position;
         continue;
       }
-      const moved = s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none';
-      if (position === 'fixed' && !moved || position === 'absolute' && s.position === 'static' && !moved) continue;
+      if ((position === 'fixed' || position === 'absolute' && s.position === 'static') && !holds(s, position)) continue;
       const html = e.ownerDocument.documentElement;
       const window_ = e === html || e === e.ownerDocument.body && css(html).overflow === 'visible';  // that cuts at the window
-      if (!window_ && s.overflow !== 'visible') a = cut(a, round(e, inner(e)));
+      if (!window_ && s.overflow !== 'visible' || /paint|content|strict/.test(s.contain)) a = cut(a, round(e, inner(e)));
       position = s.position;
     }
     return size(a) > 0 ? a : not('no part in the window');
@@ -224,17 +237,29 @@ _FIND_JS = r"""(look, kind) => {
     const a = cut(area(e), whole);
     if (!covers(a) && size(cut(a, box)) >= size(box) && gapless(a)) box = a;
   }
+  // The frame may cut off what is in it in a way that is not known here.
+  const drawn = (x, y) => {
+    if (fills.has(frame)) return true;
+    const at = [(x - hole[0]) / hole[4], (y - hole[1]) / hole[5]], page = frame.contentDocument;
+    return fills.has(page.elementFromPoint(...at)) || page.elementsFromPoint(...at).some((e) => fills.has(e));
+  };
+  // Each row begins 10 pixels beside the last: what is 10 pixels thin and 30 long is hit, and a look stays as short as it can.
+  const columns = Math.ceil((box[2] - box[0]) / 30), rows = Math.ceil((box[3] - box[1]) / 10);
   let points = 0, by = null;
-  for (let i = 0.5; i < 12; i++) for (let j = 0.5; j < 9; j++) {
-    const at = [box[0] + (box[2] - box[0]) * i / 12, box[1] + (box[3] - box[1]) * j / 9], opaque = (e) => e === frame || fills.has(e);
+  for (let j = 0; j < rows; j++) for (let i = (j % 3 + 0.5) / 3; i < columns; i++) {
+    const at = [box[0] + (box[2] - box[0]) * i / columns, box[1] + (box[3] - box[1]) * (j + 0.5) / rows];
+    const opaque = (e) => e === frame ? drawn(...at) : fills.has(e);
     if (opaque(document.elementFromPoint(...at))) continue;  // the whole stack takes ten times as long
     const stack = document.elementsFromPoint(...at), ground = stack.findIndex(opaque);
     const foreign = ground < 0 ? null : stack.slice(0, ground).find((e) => !belongs(e));
     if (ground < 0 || foreign) points++;
     if (foreign) by = by || foreign.tagName;
   }
-  if (points) return no(by ? 'covered' : 'not filled', {...found, box, points, by});
-  look.box = box;
+  if (points) return no(by ? 'covered' : 'not filled', {...found, box, points, of: columns * rows, by});
+  // Under a transform an edge may lie between two pixels of the screen, which then mix it with what is beside it.
+  const shifted = (e) => e && (['transform', 'translate', 'scale'].some((name) => (css(e)[name] || 'none') !== 'none') || shifted(up(e)));
+  const less = mains.some(([e]) => shifted(e)) ? 1 / devicePixelRatio : 0;
+  look.box = [box[0] + less, box[1] + less, box[2] - less, box[3] - less];
 }"""
 
 # A read only, without a user gesture. ``mark`` tells one captcha from the next in the same box.
@@ -300,8 +325,10 @@ async def look(page: CDPPage) -> Look:
         return Look("blocked", load)
     if kind is None:
         return Look(None, load)
+    if kind not in captcha._KINDS:
+        raise TransportError("the page could not be read")
     metrics = await page.send("Page.getLayoutMetrics", timeout=_CDP_TIMEOUT)
-    box = _box(seen["box"], metrics) if seen["box"] is not None and not seen["field"] else None
+    box = _box(seen["box"], metrics, seen["ratio"]) if seen["box"] is not None and not seen["field"] else None
     if box is None:
         return Look("elsewhere", load, seen["mark"], why=_why(seen, metrics["cssVisualViewport"]))
     return Look(kind, load, seen["mark"], box)
@@ -315,8 +342,9 @@ def _why(seen: dict[str, Any], view: dict[str, Any]) -> str:
 
     found = seen["why"] or {}
     zoom, pinch = float(view.get("zoom") or 1), float(view.get("scale", 1))
-    word = ("block page" if seen["kind"] == "block" else "text field" if seen["field"] else found.get("word")
-            or ("pinch zoom" if pinch != 1 else "no part in the window"))
+    word = ("block page" if seen["kind"] == "block" else "text field" if seen["field"] else
+            (found["word"] if found["word"] in _WORDS else "unknown") if found.get("word") else
+            "pinch zoom" if pinch != 1 else "no part in the window")
     said = [f"{word}; {seen['kind']}", f"window {view['clientWidth']:g}x{view['clientHeight']:g}, zoom {zoom:.3g}, "
             f"scale {seen['ratio'] / zoom:.3g}, pinch {pinch:.3g}"]
     said += [f"{name} {place(seen['known'][name])}" for name in _KNOWN if name in seen["known"]]
@@ -325,26 +353,28 @@ def _why(seen: dict[str, Any], view: dict[str, Any]) -> str:
     if parts := found.get("parts"):
         said.append("parts " + " + ".join(map(place, parts)))
     if counts := found.get("counts"):
-        said.append("elements: " + ", ".join(f"{count:d} {name}" for name, count in counts.items()))
+        said.append("elements: " + ", ".join(f"{count:d} {name}" for name, count in counts.items() if name in _WORDS))
     if points := found.get("points"):
         tag = str(found.get("by") or "")
-        said.append(f"{points:d} of 108 points" + (f" under {tag}" if re.fullmatch("[A-Za-z0-9-]{1,30}", tag) else ""))
+        said.append(f"{points:d} of {found['of']:d} points" + (f" under {tag}" if re.fullmatch("[A-Za-z0-9-]{1,30}", tag) else ""))
     return "; ".join(said)
 
 
-def _box(edges: list[float], metrics: dict[str, Any]) -> Box | None:
+def _box(edges: list[float], metrics: dict[str, Any], ratio: float) -> Box | None:
     view = metrics["cssVisualViewport"]
     zoom = float(view.get("zoom") or 1)
     if view.get("scale", 1) != 1:
         return None  # pinched larger: positions mean something else then
     width, height = float(view["clientWidth"]), float(view["clientHeight"])
-    # Whole pixels inside the captcha: no edge of what is beside it gets into the picture.
-    left, top = (math.ceil(max(0.0, edge) * zoom - 1e-3) for edge in edges[:2])
-    right, bottom = (math.floor(min(edge, whole) * zoom + 1e-3) for edge, whole in zip(edges[2:], (width, height), strict=True))
+    # Whole pixels of the screen inside the captcha: no edge of what is beside it gets into the picture.
+    scale = round(ratio / zoom, 5)  # the page has its ratio as a 32-bit float
+    drawn = zoom * scale
+    left, top = (math.ceil(max(0.0, edge) * drawn - 1e-3) for edge in edges[:2])
+    right, bottom = (math.floor(min(edge, whole) * drawn + 1e-3) for edge, whole in zip(edges[2:], (width, height), strict=True))
     if right <= left or bottom <= top:
         return None
-    return Box(left / zoom, top / zoom, (right - left) / zoom, (bottom - top) / zoom, (width, height),
-               (left + view["pageX"] * zoom, top + view["pageY"] * zoom, right - left, bottom - top))
+    return Box(left / drawn, top / drawn, (right - left) / drawn, (bottom - top) / drawn, (width, height),
+               (left / scale + view["pageX"] * zoom, top / scale + view["pageY"] * zoom, (right - left) / scale, (bottom - top) / scale))
 
 
 async def capture(page: CDPPage, box: Box) -> bytes:

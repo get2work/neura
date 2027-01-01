@@ -1,6 +1,6 @@
 // One check for the whole server. Opening the panel only reads; only the buttons can start or answer it.
 import { get, post } from "./api.js";
-import { el, fill, poller, setText } from "./dom.js";
+import { el, fill, option, poller, setText } from "./dom.js";
 import { field, openDialog } from "./dialog.js";
 
 const PATH = "/live-check";
@@ -32,7 +32,6 @@ function guidance(name) {
 }
 
 const button = (text, onclick, style = "") => el("button", { type: "button", class: `btn ${style}`.trim(), text, onclick });
-const option = (value, text) => el("option", { value, text });
 const active = (data) => ["running", "asking", "stopping"].includes(data?.state);
 const words = (text) => typeof text === "string" && text.trim();
 

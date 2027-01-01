@@ -1,5 +1,5 @@
 import { benchmarkGraphs } from "./device_graphs.js";
-import { el, fill, fmtInt, fmtTime, plural, setText } from "./dom.js";
+import { el, fill, fmtInt, fmtTime, join, plural, setText } from "./dom.js";
 import { contextUsage } from "./model_comparison.js";
 import { optionSummary } from "./trial_options.js";
 
@@ -16,7 +16,6 @@ const STAGES = {
   restoring: ["Restore", "Restoring the original server"],
   cancelling: ["Cancel", "Cancelling the benchmark"],
 };
-const join = (...parts) => parts.filter(Boolean).join(" · ");
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 const positive = (n) => count(n) && n > 0;
 const sequence = (index, total) => positive(index) && positive(total) && index <= total;

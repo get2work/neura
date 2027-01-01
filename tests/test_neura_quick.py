@@ -1,11 +1,12 @@
 """Quick optimization: synthetic workers, real planning, grading boundaries and persistence."""
 
 import asyncio
+import threading
 from dataclasses import asdict
 
 import pytest
 
-from qwen_proxy.local import benchmark, optimizer, quality, results, tool_checks, workload
+from qwen_proxy.local import benchmark, optimizer, quality, results, telemetry, tool_checks, workload
 from qwen_proxy.local.workload import measure as measure_stream
 from qwen_proxy.providers.errors import ProviderError
 from test_local_benchmark import rig  # noqa: F401
@@ -92,17 +93,34 @@ async def test_optimization_load_excludes_crossing_polls_quality_and_speed(rig, 
     bench = await rig.ready()
     measure, evaluate = workload.measure, quality.evaluate
     late, outside = [], []
+    loop = asyncio.get_running_loop()
 
     async def crossing():
-        task = asyncio.create_task(bench._monitor.sample())
-        await asyncio.sleep(0)  # Enter sample, but don't let its thread result come back yet.
-        return task
+        entered, gate = asyncio.Event(), threading.Event()
+
+        def held(benchmark=False):
+            reading = rig.sample()
+            loop.call_soon_threadsafe(entered.set)
+            # A quick thread could otherwise finish the whole poll before the phase changes.
+            assert gate.wait(60)
+            return reading
+
+        with monkeypatch.context() as patch:
+            patch.setattr(telemetry, "sample", held)
+            task = asyncio.create_task(bench._monitor.sample())
+            await asyncio.wait_for(entered.wait(), 60)
+
+        async def finish():
+            gate.set()
+            await task
+
+        return finish
 
     async def observe(*args, **kwargs):
         result = await measure(*args, **kwargs)
         early = await crossing()
         kwargs["progress"](workload.STREAMING)
-        await early
+        await early()
         outside.append(context_load(bench.snapshot()["progress"]))
         if kwargs["context"]:
             rig.reading.update(cpu_percent=90, gpu_percent=90)
@@ -114,7 +132,7 @@ async def test_optimization_load_excludes_crossing_polls_quality_and_speed(rig, 
         return result
 
     async def check(*args, **kwargs):
-        await late.pop()
+        await late.pop()()
         await bench._monitor.sample()
         outside.append(context_load(bench.snapshot()["progress"]))
         return await evaluate(*args, **kwargs)

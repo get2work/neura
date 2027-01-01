@@ -18,7 +18,7 @@ from ..apikey import looks_like_api_key
 from ..chat_cache import ChatCache
 from ..contracts import ChatRequest, DoneEvent, Message, StreamEvent, UsageEvent
 from ..errors import InvalidRequest, ModelUnavailable
-from ..freebuff.backend import FreebuffBackend
+from ..freebuff.backend import FreebuffBackend, context_length
 from ..freebuff.session import FreebuffSession
 from ..projects import ProjectRef, project_from_request
 from ..server import eventlog
@@ -30,7 +30,7 @@ from .errors import ProviderError
 from .idempotency import Idempotency
 
 MODEL = "freebuff/chat"
-_CHAT_CHARS = 900_000  # of one chat; Freebuff says when it is full before that
+_CHAT_CHARS = 1_500_000  # of one chat; how much it really holds is told by Freebuff, in tokens
 
 
 def is_freebuff(model: Any) -> bool:
@@ -165,8 +165,7 @@ class FreebuffAdapter:
             return []
         names = dict.fromkeys([*settings.projects_allowed, *settings.project_map.values(), *self.session.store.instructions,
                                *self.session.projects]) if settings.project_header and settings.list_project_models else ()
-        # One message at most, which a conversation has to fit into when its chat is gone.
-        context = settings.freebuff_max_chars // 4
+        context = context_length()
         return [{"id": model, "object": "model", "owned_by": self.id, "created": int(time.time()), "context_length": context,
                  "max_input_tokens": context, "capabilities": {"chat": True, "stream": True, "tools": True}}
                 for model in (MODEL, *(f"{MODEL}@{name}" for name in names if name))]

@@ -17,6 +17,7 @@ from . import compatibility, context, fit_search, managed, model_queue, optimize
 from . import runtime_options, trial_resume, weights, workload
 from .benchmark_progress import Progress
 from .config import Config
+from .results import _number
 
 if TYPE_CHECKING:
     from .service import LocalService
@@ -31,10 +32,6 @@ _PEAKS = {"ram_used_gb": "peak_ram_gb", "vram_used_gb": "peak_vram_gb", "swap_us
 
 def _error(message: str) -> ProviderError:
     return ProviderError("local_benchmark", message, 409)
-
-
-def _number(value) -> bool:
-    return type(value) in (int, float) and 0 <= value < 1e15
 
 
 class _Monitor:

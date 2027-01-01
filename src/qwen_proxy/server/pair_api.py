@@ -16,6 +16,7 @@ from starlette.types import Message, Receive, Scope, Send
 
 from ..errors import InvalidRequest, QwenError, UnsupportedMediaType, classify
 from ..local import devices, transport
+from ..local.pair_store import _FLAGS
 from ..mcp.sharing import PREVIEW_ERRORS
 from ..nodes import wire
 from ..providers.errors import ProviderError
@@ -32,7 +33,6 @@ _ACTIONS = {
     "invite": ("name", "address", "grants"), "cancel": (), "join": ("code", "name"),
     "permissions": ("id", "grants", "expected"), "revoke": ("id",), "forget": ("id",),
 }
-_GRANTS = {"allow_inference", "allow_management", "allow_automatic"}
 
 
 async def _body(request: Request, limit: int) -> dict:
@@ -78,7 +78,7 @@ def _arguments(body: dict, fields: tuple[str, ...]) -> list:
         raise InvalidRequest("Invalid pairing fields.")
     for key, value in body.items():
         if key in ("grants", "expected"):
-            if (not isinstance(value, dict) or value.keys() != _GRANTS
+            if (not isinstance(value, dict) or value.keys() != set(_FLAGS)
                     or not all(type(flag) is bool for flag in value.values())):
                 raise InvalidRequest("Specify all three permissions as booleans.")
         elif not isinstance(value, str) or key != "address" and not value.strip():
