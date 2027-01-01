@@ -367,7 +367,10 @@ class QwenClient:
             while True:
                 timing.failed()
                 model = plan.current
-                known = usage.model_limit(model) if own else None  # Qwen said this model's limit is used up: it is not sent
+                # Qwen said this model's limit is used up: it is not sent.
+                known: QwenError | None = usage.model_limit(model) if own else None
+                if known is None and model == plan.requested:
+                    known = request.gone
                 if known is None:
                     if not budget.take():
                         # Only a re-run (the server's after a 401) starts with nothing left.

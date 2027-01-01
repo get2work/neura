@@ -391,6 +391,7 @@ class BrowserTransport:
         self._utc_offset: int | None = None
         self._busy = 0            # in-page requests running
         self._humans = 0          # captcha waits running
+        self.viewed = False       # somebody solves its captcha on another device (captcha_view)
         self._activity: asyncio.Task | None = None
         self._closed = False      # set under _lock by close(): no activity tick starts after it
         self._pointer = (400, 300)
@@ -582,11 +583,15 @@ class BrowserTransport:
             return
         # A fresh tab that fires API calls with no user activity is likelier to be challenged.
         for _ in range(10):
+            if self.viewed:
+                return
             await page.send("Input.dispatchMouseEvent", {
                 "type": "mouseMoved", "x": random.randint(80, 900), "y": random.randint(80, 600),
             })
             self._last_input = time.monotonic()
             await asyncio.sleep(self._WARMUP_PAUSE)
+        if self.viewed:
+            return
         await self._call(page, "scroll", {"dy": 260})
         await asyncio.sleep(self._WARMUP_PAUSE)
         await self._call(page, "scroll", {"dy": -260})
@@ -664,7 +669,7 @@ class BrowserTransport:
         # A stray mouse move during a person's drag breaks the drag.
         # The auto-login, too: it clicks. Its own state, as a request that gave up leaves it running.
         state = self.account.captcha
-        return bool(self._humans or state.pending or self.account.relogin.running or self.account.signing_in)
+        return bool(self._humans or self.viewed or state.pending or self.account.relogin.running or self.account.signing_in)
 
     async def _keep_active(self) -> None:
         """Until :meth:`close`: QWEN_PROXY_ACTIVITY mouse movements a minute over the tab, and a focus event

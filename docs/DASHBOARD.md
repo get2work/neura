@@ -19,13 +19,21 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   only the open tab keeps its name beside its icon). The top bar shows the usage strip (Agent limit, chat limit, reset cards) and the
   update notice on every tab; the captcha and "not responding" banners sit under it.
 - **[Verification from a phone](GUIDE.md#verification-from-a-phone).** The banner's **Verification page** link
-  opens `/ui#verify`. This status-only view shares the dashboard's access, status polling and browser controls.
+  opens `/ui#verify`. This page shares the dashboard's access, status polling and browser controls.
   It shows **Recheck proxy tab** only during a local cooldown. Refreshing status never resends a request.
   `/ui#verify/<account id>` is the page of one added account. It stays with that account while others get a captcha, says
   when it is solved, and then offers the next one that waits. `/ui#verify` is the default account's page; while that one
   needs nothing it shows whichever account does. So it is for an unknown id and for a viewer that is not shown the
   added accounts. *Get an alert on your phone next time* opens **Settings → Phone & WireGuard**. The verification page itself
   never asks for the topic.
+- **[Captchas on your phone](GUIDE.md#solve-it-from-your-phone).** A part of the verification page (`captcha_view.js`). At the computer itself it has the card
+  *Solve it on your phone* with the switch. While that is on and the account shown has a captcha that can be solved there, the page has *Solve it here*, before
+  *Open Jump Desktop*. Opened on a phone by the link of an alert, it shows the captcha at once. The view names the computer and, with several accounts, the account.
+  Below the live picture are *Reload the page* and *Done*; *Connect again* comes after a lost connection, a session that is over or when another device had it open.
+  A view that ended by itself says "This view has ended. It does after a pause, and after 10 minutes at the latest." When the connection never opened, also because the
+  computer refused the device, it says "The connection could not be opened" and to open the page at the computer's own WireGuard address: a browser does not tell the page why.
+  Without WireGuard the switch can be switched off, but not on. With a value from outside the page (`can_change` false) it is fixed.
+  The page sends each event of the finger once and at once, and adds and drops none. The routes are [below](#captcha-view).
 - **Accounts.** The browser and [Qwen Code accounts](ACCOUNTS.md) with their state, group and current limits; the groups with their
   accounts in order of use and their projects; what moves a turn at a limit, or that no group has a second account that is on; and the
   latest moves. *New group*, *Edit* and *Delete* change the groups, the
@@ -45,7 +53,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   whole group. The default accounts have no switch. With a damaged `accounts.json` the page shows what is wrong and changes nothing.
   - *Adjust moving* has the settings for a move at a limit as switches, buttons and two sliders ([what each one sets](ACCOUNTS.md#adjust-moving)). A slider saves once, when it is let go of (`swap.js`).
 - **[Accounts of another device](ACCOUNTS.md#accounts-of-another-device).** Only on the dashboard of this computer itself, and once a device is paired (`nodes.js`). *Main node* chooses which computer sends
-  its requests to the accounts of others, and says the order for Qwen4-max in words. *Accounts on other devices* shows, on the main, each allowed account with its state, limits, estimate and
+  its requests to the accounts of others, and says the order for Qwen4-max in words, with the backup models that count now, also those of a rule of your own. The second switch for the backup model names them too. *Accounts on other devices* shows, on the main, each allowed account with its state, limits, estimate and
   *Use it for*. *What other computers may use here* gives and takes the three permissions (*Allow something*, *Change*, *Revoke*). The page reads `GET /ui/api/nodes` every 15 s, and every 5 s while a turn,
   a captcha or a sign-in waits at a device. Accounts of devices stand in the order lists under *Groups* too.
 - **Text chat through another computer.** A separate feature, in the last card of **Accounts**. On the host, *Share from this computer* lets you share one signed-in browser account with a particular paired hub. Sharing is off by default, even for hubs with *Manage*. Keep the account's browser running on the host. Use *Switch account* or *Revoke* here to change it. On the hub, *Refresh sharing* and choose *Chat* under *Chat through another computer*. See the [Z13 and Mac walkthrough](LOCAL.md#qwen-on-separate-computers).
@@ -361,6 +369,7 @@ address so its API requests use that same origin. `--no-ui` disables the dashboa
 | `GET /ui/api/session` | `Sec-Fetch-Site` absent or `same-origin`, and no `Origin` other than the page's own → else 403 `forbidden` |
 | other `GET /ui/api/*` | `Sec-Fetch-Site` absent (curl, scripts), `same-origin` or `none` (typed in the address bar) → else 403 `forbidden` |
 | every POST/PUT/DELETE | `X-QP-Token` (403 `bad_ui_token`, constant-time compare) AND the same-origin check below |
+| the WebSocket of the [captcha view](#captcha-view) | exact `Host` and `Origin` of the dashboard, from this computer or a trusted WireGuard peer. Any other WebSocket path is refused |
 
 The primary listener requires `Sec-Fetch-Site: same-origin` for writes. Browsers can omit Fetch Metadata over
 private HTTP, so the WireGuard listener requires the exact `Origin` (e.g. `http://10.77.0.5:8090`) for every
@@ -371,6 +380,56 @@ No dashboard GET starts a model or MCP server or writes settings. That is why li
 from making changes by accident. Reading local status can run short hardware probes. Reading [paired Qwen status](#paired-qwen-api) or the [accounts of other devices](#accounts-of-other-devices-api) can check this computer's default browser login with Qwen; it doesn't send a chat message.
 
 The token is `secrets.token_urlsafe(32)`, made when the app is built and kept only in memory.
+
+### Captcha view
+
+A captcha live on another device, for its owner to [solve there](GUIDE.md#solve-it-from-your-phone) (`server/captcha_view_api.py`, `captcha_view.py`). Off until `QWEN_PROXY_CAPTCHA_VIEW` is on. Only for this computer itself and trusted WireGuard peers, without a pairing. Paired devices, main nodes and `/mcp` cannot reach these routes.
+
+| Route | From | What it does |
+|---|---|---|
+| `GET /ui/api/captcha-view` | this computer, WireGuard | `{"on", "can_change", "wireguard", "here", "computer", "accounts": [{"id", "label", "kind"}]}`. `accounts` are those whose Chrome shows a captcha now; `kind` is `slider`, `puzzle` or `elsewhere` (has to be solved at the computer, see below; a hard block too). The default account's `id` is `default`. `wireguard`: an address is set. `here`: asked at the computer itself. `can_change`: `here`, and no flag, environment or `.env` value overrides the setting. Switched off it is still 200, with `on` false and no `accounts`, and the page in Chrome is not read. It returns no picture and starts no Chrome. 403 `forbidden` for anybody else. |
+| `PUT /ui/api/captcha-view` | this computer only | `{"on": bool}` → the same object. Saved and used at once; `false` also ends an open view. 403 `not_here` for a WireGuard peer, 400 `invalid_request` for another body, 409 `overridden` when a flag, environment or `.env` value is in force. Needs the [dashboard write checks](#tokens-and-origins). |
+| `WS /ui/api/captcha-view/socket` | this computer, WireGuard | The picture and the person's events, below. |
+
+There is no HTTP error `off`: that the view is off is a state of the socket, or `on` false in the GET.
+
+**The socket.** A handshake that `server/guard.py` refuses gets HTTP 403 and no state. The page's first message, within 5 seconds, is `{"account": id}`. One viewer at a time: the next one gets `busy`. Opening a session brings the Qwen tab to the front, as a minimized window has no picture, and pauses the [simulated activity](GUIDE.md#running-unattended) of that tab until it ends.
+
+A session ends with `expired` after 2 minutes without input, after 10 minutes in all, when nothing came from the page for 4 seconds, and when more than 64 messages wait for a page that does not read them; then the next viewer can come. While the pointer is down, 2 seconds of silence are enough to release the button; the session goes on.
+
+Server to page:
+
+| Message | Meaning |
+|---|---|
+| `{"state", "account", "label", "computer"}` | One of the states below. After all but `live`, `changed` and `loading` the server closes the socket. |
+| `{"picture": n, "width", "height"}`, then one binary message | The captcha's box in CSS pixels, and that picture as JPEG. Sent only when it changed. |
+| `{"pong": true}` | At once for each `ping`. |
+
+| `state` | When |
+|---|---|
+| `live` | The captcha is on show. |
+| `changed` | Another captcha, or it moved: a new press on a new picture is needed. |
+| `loading` | The page was reloaded from here. |
+| `solved` | The captcha is gone, without a new load of the page. |
+| `gone` | There is none: at the start, within 20 seconds after a reload from here, or after one at the computer. After a reload from here `health.captcha.last_outcome` is `reloaded`, not `solved`. Also for an account whose Chrome is not attached. |
+| `blocked` | A hard block. |
+| `elsewhere` | It has to be solved at the computer: it has a visible text field, is in a frame of another origin, is transparent, fading or covered by something else, or has no part in the window that can be shown alone; the page is pinch-zoomed; or a sign-in is running there. Said after 1 second, as it may still be loading (a sign-in at once). No picture is sent. The log has [one line that says why](GUIDE.md#solve-it-from-your-phone). |
+| `busy` | Another viewer has it. |
+| `expired` | See above. |
+| `refused` | The first message was missing or wrong, a later one is not in the table below or longer than 1024 characters, or more than 3000 came within a second. |
+| `off` | Switched off, or Neura stops. |
+| `lost` | The tab was closed, Chrome refused a command, or the page could not be read for 5 seconds (20 after a reload). |
+
+Page to server:
+
+| Message | Meaning |
+|---|---|
+| `{"t": "down"\|"move"\|"up", "u", "v", "at", "picture"}` | One event of the person's pointer. A `down` is dropped when a last look finds the captcha gone or another one in its place. `u` and `v` are fractions of the picture, also outside 0 to 1 during a drag. `at` is the event's own time in ms (`event.timeStamp`), `picture` the number of the one shown. Events that the browser put together (`getCoalescedEvents()`, only on https and localhost) go out one by one. |
+| `{"t": "cancel"}` | The browser took the pointer away, or the page was hidden: the button is released where it was last. |
+| `{"t": "ping"}` | Once a second. After 4 seconds without any message from the server the page says that the connection broke off. |
+| `{"t": "reload"}`, `{"t": "done"}` | Load the Qwen page again; close. |
+
+There is no message for keys, the wheel, the right button, an address or the clipboard. The person's positions and the pictures are in no log and no file.
 
 ### MCP server copies
 
@@ -417,7 +476,7 @@ For the [main node and its permissions](ACCOUNTS.md#accounts-of-another-device).
 | `PUT /ui/api/nodes/grant` | `{"device", "use": [{"kind","id"}], "manage": [{"kind","id"}], "tools": ["git"], "expected": {"use","manage","tools"}, "logins": [{"kind","id","stamp"}], "confirm": true}`. What is left out is taken away |
 | `POST /ui/api/nodes/confirm` | `{"device"}`, one of `inbound`. For when its permissions are opened: asks Qwen whose the default Qwen Code login is, for at most 20 s. Changes no permission. When Qwen does not say, the answer is still a 200, with the `reason` in `local` |
 | `POST /ui/api/nodes/manage` | `{"device","kind","account","action": "enable"\|"disable"\|"signin"\|"cancel_signin"}`. `cancel_signin` ends only a sign-in that this computer asked for, else 403 `not_granted` |
-| `PUT /ui/api/nodes/fallback` | `{"on": true\|false}`: adds or removes the rule `qwen4-max=qwen3.8-max` in `QWEN_PROXY_FALLBACK_MODELS` and keeps the others |
+| `PUT /ui/api/nodes/fallback` | Exactly one of two. `{"on": true\|false}` adds or removes the rule `qwen4-max=qwen3.8-max` in `QWEN_PROXY_FALLBACK_MODELS` and keeps the others. `{"devices": true\|false}` sets `QWEN_PROXY_ROTATE_BACKUP_DEVICES` |
 
 The GET returns `{"name","main","damaged","notice","members","local","servers","inbound","outbound","fallback"}`:
 
@@ -425,7 +484,7 @@ The GET returns `{"name","main","damaged","notice","members","local","servers","
 - `local` and `servers`: what this computer could allow. `reason`: null or why a new tick is refused. `stamp` stands for the login that the person sees; send it back in `logins`. `local[].manageable` is false for the default Qwen Code login (`code`, `default`): it can be in `use`, not in `manage` (409 `node_grant`).
 - `inbound`: the computers that can ask this one. `use`, `manage` and `tools` each have a revision `rev` (for `expected`), what is allowed (`accounts` or `servers`) and `void`: what was, until its login or target changed or it was removed. `reverse`: null or why this computer cannot use that one.
 - `outbound`: the devices this computer can ask. `state`: `online`, `not_granted`, `offline`, `unsupported`, `unpaired`, `error`, or `not_asked` while this computer is not the main node. `status` has the allowed accounts with their state, limits, models, estimate and sign-in state. `seen`: when the device last answered, in epoch seconds. While it is offline, `status` is the last one known. `unpaired`: the device refuses this computer, because the pairing was removed there or its dashboard is switched off (`QWEN_PROXY_UI=0`); the page says both.
-- `fallback`: `{"on","can_change","rule","message"}`. `can_change` is false when a rule of your own or the environment decides it.
+- `fallback`: `{"on","can_change","rule","message","models","devices","devices_can_change"}`. `models`: the backup models that stand in for `qwen4-max` at a limit now, in their order, whatever rule gives them. Empty when there is none, when the rules cannot be read or when `QWEN_PROXY_FALLBACK_ON` has no `rate_limit`. `can_change` is false when a rule of your own, the command line, the environment or a `.env` file decides `on`. `devices`: whether the backup model is [tried on the other accounts too](ACCOUNTS.md#which-account-and-model-answers). `devices_can_change` is false when that comes from the command line, the environment or a `.env` file.
 
 No email, login fingerprint, address, token, path, sign-in link or code is in any answer. Errors: 409 `local_stale` (the pairing, login or revision changed: read again), `node_grant` (that cannot be allowed), `not_main`, `node` (the device refused it) or `fallback`; 403 `not_granted`; 503 `offline`, `nodes` or `nodes_store`; 504 `unknown` (the connection was lost, so nobody knows whether it was done: look before you repeat it).
 
@@ -861,7 +920,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   `QWEN_PROXY_UI`, `QWEN_CHROME`, `QWEN_BROWSER_PROFILE`, `QWEN_PROXY_MCP_CONFIG`, `QWEN_PROXY_URL`, `QWEN_PROXY_DUMP_SSE`,
   `QWEN_PROXY_ALLOW_API_RESET`, `QWEN_PROXY_UPDATE_REPO` (`dashboard.LOCKED`).
   **(Addition)** Only this computer or a trusted WireGuard peer changes `QWEN_PROXY_WIREGUARD`, `QWEN_PROXY_BROWSER_PATH`, `QWEN_PROXY_NTFY_URL`,
-  `QWEN_PROXY_NTFY_TARGET` and the `QWEN_PROXY_MLX_*` other than the timeout (`setup_api.TRUSTED`); others get 403 `not_allowed`. Where a slip
+  `QWEN_PROXY_NTFY_TARGET` and the `QWEN_PROXY_MLX_*` other than the timeout (`setup_api.TRUSTED`); others get 403 `not_allowed`. `QWEN_PROXY_CAPTCHA_VIEW` is changed only at this computer itself, not by a peer. Where a slip
   costs something the answer is a 409 `needs_confirmation`, and nothing is saved: `message` is the question, and the same request with
   `"confirm": true` is the yes. Asked about are: the managed local model and another model for it, its automatic updates, the review of replies, every change of
   the WireGuard address, a new topic in place of one, and another browser. `QWEN_PROXY_BROWSER_PATH` takes `chrome`, `edge`, `brave` or `chromium` when it is

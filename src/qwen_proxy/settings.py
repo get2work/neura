@@ -283,6 +283,7 @@ _LABELS = {
     "QWEN_PROXY_NTFY_TARGET": "Where a tap on an alert leads",
     "QWEN_PROXY_NTFY_DEVICE": "This computer's name on alerts",
     "QWEN_PROXY_SHARE_VERIFICATION": "Share verification status with paired hubs",
+    "QWEN_PROXY_CAPTCHA_VIEW": "Captchas on your phone",
     "QWEN_PROXY_ROTATE": "Move at a limit",
     "QWEN_PROXY_ROTATE_ON": "Which limits",
     "QWEN_PROXY_ROTATE_CAPTCHA": "At a captcha",
@@ -290,6 +291,7 @@ _LABELS = {
     "QWEN_PROXY_ROTATE_ORDER": "Order of the accounts",
     "QWEN_PROXY_ROTATE_RETURN": "Go back to the first account",
     "QWEN_PROXY_ROTATE_RESERVE": "Count Qwen Code's reserve as a limit",
+    "QWEN_PROXY_ROTATE_BACKUP_DEVICES": "Also try the backup model on other devices",
     "QWEN_PROXY_HANDOFF": "Conversations too long to move",
 }
 
@@ -485,6 +487,10 @@ SETTINGS: tuple[SettingSpec, ...] = (
     SettingSpec("QWEN_PROXY_ROTATE_RESERVE", "bool", "rotate_reserve", True,
                 "Count Qwen Code's reserve as a limit, so the next account's allowance is used before anyone's reserve.",
                 soft=True),
+    SettingSpec("QWEN_PROXY_ROTATE_BACKUP_DEVICES", "bool", "rotate_backup_devices", True,
+                "Also try the backup model on other devices, and on the other accounts of this computer, when it is out here too or "
+                "this computer's account is at a limit for all its models. Without a backup model for the one asked for, or a web "
+                "account of another device in the list, it does nothing.", off=False, soft=True),
     SettingSpec("QWEN_PROXY_HANDOFF", "str", "handoff", "auto",
                 "What happens when a limit sends a conversation to another account or a backup model that cannot take all of "
                 "it. Without a value it follows account rotation (QWEN_PROXY_ROTATE): summarize for a turn that has another "
@@ -575,6 +581,9 @@ SETTINGS: tuple[SettingSpec, ...] = (
     SettingSpec("QWEN_PROXY_CAPTCHA_SOUND", "bool", "captcha_sound", True, "Beep while a captcha waits for you."),
     SettingSpec("QWEN_PROXY_CAPTCHA_FOCUS", "bool", "captcha_focus", True,
                 "Bring the browser window to the front when a captcha needs you."),
+    SettingSpec("QWEN_PROXY_CAPTCHA_VIEW", "bool", "captcha_view", False,
+                "Let any device on your WireGuard network show a captcha live and pass your finger on to it. "
+                "You solve it yourself. Only the captcha is shown, not the chat.", off=False, soft=True),
     SettingSpec("QWEN_PROXY_NTFY_URL", "secret", "ntfy_url", "",
                 "Send alerts to ntfy web notifications or the mobile app when verification needs you. "
                 "Set the full HTTPS topic URL or leave empty to disable alerts.",
@@ -701,6 +710,7 @@ class Settings:
     rotate_order: str = "list"
     rotate_return: bool = False
     rotate_reserve: bool = True
+    rotate_backup_devices: bool = True
     handoff: str = "auto"
     allow_api_reset: bool = False
     send_log: bool = True
@@ -722,6 +732,7 @@ class Settings:
     mlx_review: str = "off"
     captcha_sound: bool = True
     captcha_focus: bool = True
+    captcha_view: bool = False
     ntfy_url: str = field(default="", repr=False)
     ntfy_target: str = "verify"
     ntfy_device: str = field(default="", repr=False)

@@ -19,7 +19,8 @@ account: ``handoff``. Qwen Code: ``code_moving``.
 
 An account of a paired device (``nodes.members``) is one more account to go to. Its device gives the turn its login, project and
 chat; what the project holds is read on this computer. It is asked how its accounts are only once a turn may need them. A captcha
-there is left to the person there.
+there is left to the person there. With one in the list a backup model goes on to the other accounts too, when it is out here
+(``QWEN_PROXY_ROTATE_BACKUP_DEVICES``).
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from ..account_runtime import DEFAULT_WEB, RUNTIMES, Chosen, web_of
 from ..accounts import BROWSER
 from ..attachments import IMAGE_PARTS, file_part
 from ..breaker import BREAKER, HOLD
-from ..contracts import ChatBackend, ChatRequest, ErrorEvent, StreamEvent
+from ..contracts import ChatBackend, ChatRequest, ErrorEvent, ReasoningEvent, StreamEvent
 from ..errors import (
     AccountDisabled,
     AccountError,
@@ -185,14 +186,17 @@ class Moving:
     one (``home``: the account it comes from), ``run`` its events (``app._turn_events``). Before that ``reach(member, home,
     fits, start)`` gets an account to move to ready; ``fits`` is asked with the length of the project's instruction first,
     and without ``start`` nothing is started or waited for. ``home`` is always an account of this computer: for a conversation
-    on a paired device the group's first one, or None when it has none here."""
+    on a paired device the group's first one, or None when it has none here. ``backups``: the backup models of the one asked for.
+
+    ``code_next``: Qwen Code was left out as the web looked up (QWEN_CODE_MODE=fallback). When the web accounts cannot take the turn
+    after all (:attr:`over`), it is asked before a backup model is: :meth:`before_code`, then :meth:`again`."""
 
     def __init__(self, chosen: Chosen, rules: Rules, ask: Ask, messages: Sequence[Mapping[str, Any]],
                  request: Callable[[], ChatRequest],
                  prepare: Callable[[Member, Any, Member | None, Carried | None], Awaitable[Prepared]],
                  run: Callable[[Prepared], AsyncIterator[StreamEvent]], enter: Callable[[Any], None],
                  reach: Callable[[Member, Member | None, Callable[[int], None], bool], Awaitable[None]] | None = None,
-                 answering: Any = None) -> None:
+                 answering: Any = None, backups: Sequence[str] = ()) -> None:
         assert chosen.group is not None and chosen.known is not None
         self.group = chosen.group.name
         self.messages = messages
@@ -206,8 +210,13 @@ class Moving:
         self._tools = _tool_run() if self._remote else None
         self._files = any(map(_binary, _parts(messages)))
         rules = rotation.returning(rules, everyone, replace(ask, new_file=self._files), messages)
+        further = bool(self._remote) and get_settings().rotate_backup_devices
         self.turn = Turn(self.group, rotation.ordered(everyone, rules, home), ask, rules, home=home, look=self._look,
-                         backup_on=self._here if self._remote else None)
+                         backup_on=self._here if self._remote else None, backups=backups,
+                         after=[m for m in everyone if m != self._here] if further else ())
+        self.turn.hold_back = self.before_code
+        self.over = self.code_next = False
+        self._ended: QwenError | None = None  # with this, when the breaker ended it
         self._size: int | None = None
         self._leaving: handoff.Leaving | None = None  # the conversation, when it goes on with a summary
         self._posted = 0  # turns posted before the current account got this one
@@ -253,6 +262,8 @@ class Moving:
 
     async def events(self) -> AsyncIterator[StreamEvent]:
         try:
+            if self._stopped and self._ended is not None:
+                raise self._ended
             if self._ready is None:
                 await self._next()
             async with contextlib.aclosing(self._attempts()) as attempts:
@@ -262,10 +273,28 @@ class Moving:
             self._scout_back()
             self._at_captchas(None)
 
+    def before_code(self) -> bool:
+        """Whether Qwen Code comes next: the conversation's own account has a captcha or a block. For one on a device, any here."""
+        own = self.turn.own
+        if not (self.code_next and self._remote) or own is None:
+            return False
+        ahead = {m: self._look(m, self.turn.ask) for m in self.turn._queue}  # the account here can come before the conversation's own
+        return any(t is not None and t.event in _WALLS and (m == own or own.remote) for m, t in {**ahead, **self.turn.troubles}.items())
+
+    def again(self) -> AsyncIterator[StreamEvent]:
+        """:meth:`events` once more, after Qwen Code could not take the turn either: with a backup model, or to the same end."""
+        self.over, self.code_next, self._ready = False, False, None
+        self.turn._may_go = True
+        return self.events()
+
     async def _attempts(self) -> AsyncIterator[StreamEvent]:
+        from ..client import _ANSWER_EVENTS
+
         while True:
             assert self._ready is not None
             events, began, self._posted = self._run(self._ready), False, self.budget.posted
+            # An account of this computer says so itself (client), a device does not know that it is a backup.
+            note = self.turn.further and self.turn.ask is not self.turn.asked and get_settings().fallback_note
             self._at_captchas(self.turn.current)
             try:
                 with waits.answering():
@@ -275,6 +304,9 @@ class Moving:
                                 raise event.error  # nothing went out yet
                             began = True
                             self._landed()
+                        if note and isinstance(event, _ANSWER_EVENTS):
+                            note = False
+                            yield ReasoningEvent(f"[{self.turn.ask.model} answered instead of {self.turn.asked.model}: rate_limit]\n\n")
                         yield event
                 return
             except QwenError as exc:
@@ -309,6 +341,7 @@ class Moving:
         try:
             return self.turn.next()
         except QwenError:
+            self.over = True
             self._enter(self.turn.own)  # the error is told on the conversation's own account
             raise
         finally:
@@ -321,9 +354,11 @@ class Moving:
         from . import host_tools
 
         for member, trouble in self.turn.troubles.items():
-            if member.remote:
+            if member.remote and not (self.turn.further and member == self.turn.current):
                 why = trouble.error.message if trouble.event == "tools" else rotation._says(trouble, time.time())
-                host_tools.skipped(self._tools, member.label, f"is at a limit {why}" if why.startswith("until ") else why)
+                # Named, as it can answer with a backup model later.
+                limit = f"its {self.turn.asked.model.capitalize()} limit" if trouble.event == "model_limit" else "a limit"
+                host_tools.skipped(self._tools, member.label, f"is at {limit} {why}" if why.startswith("until ") else why)
 
     async def _try(self, member: Member) -> bool:
         """Prepare the turn for ``member``; False when it goes on elsewhere."""
@@ -348,7 +383,7 @@ class Moving:
                     await self._still(member)()
                 if self._reach is not None and member != here:
                     await self._reach(member, here, partial(self._fits, member) if self._is_new_on(member) else _any_length, needed)
-                if needed and member != own:
+                if needed and member != own and not (self.turn.further and not member.remote):  # its limit is why it is asked
                     self._scout = await SCOUTS.go(member, self.turn.ask.model, lambda: self._look(member, self.turn.ask))
                 ready = await self._prepare(member, self._answering, None if member == here else here, self._carried)
                 await self._address(member, ready)
@@ -406,6 +441,7 @@ class Moving:
             error.message += (f"; two accounts met a captcha or a block, so for up to {HOLD / 60:g} minutes no turn goes to another "
                               "account because of one")
             error.args = (error.message,)
+            self.over, self._ended = True, error
         return error
 
     # -- captchas and blocks ----------------------------------------------------
@@ -430,8 +466,10 @@ class Moving:
             self.turn.rules = replace(rules, captcha="never", events=rules.events - {"block"})
 
     def _others(self) -> bool:
+        """Whether another account can take the turn, with accounts of a device in the list also with a backup model."""
         here = self.turn.current or self.turn.own
-        return any(m != here and self._look(m, self.turn.ask) is None for m in self.turn._queue)
+        return (any(m != here and self._look(m, self.turn.ask) is None for m in self.turn._queue)
+                or bool(self._remote) and self.turn.more())
 
     def _leaves_captcha(self, posting: bool) -> str | None:
         """``captcha.LEAVES``. A turn that a captcha or a block has already moved once does not wait at the next one."""
@@ -493,6 +531,8 @@ class Moving:
         """What the turn gets from this module for ``member``. A ConversationTooLong when an account it would move to, or come
         to from Qwen Code, is not sent that much: the whole prompt with what the project there adds to it."""
         assert self.turn.own is not None
+        if self.turn.ask is not self.turn.asked:
+            ready.chat = replace(ready.chat, model=self.turn.ask.model)
         moved, carried = member != self.turn.own, ready.project.carried
         if not moved and self._carried is not None and self._carried.project == ready.project.name:
             carried = self._carried
@@ -502,7 +542,7 @@ class Moving:
             if mine is not None and mine.project == ready.project.name and mine.instruction.strip() not in ("", there.strip()):
                 carried = mine
             ready.project = replace(ready.project, instruction=there, carried=carried)
-        ready.chat = replace(ready.chat, sends=self.budget, hold=self._holds, all_files=moved, may_send=self._still(member),
+        ready.chat = replace(ready.chat, sends=self.budget, hold=self._holds, gone=self.turn.gone, all_files=moved, may_send=self._still(member),
                              preface=carried.instruction if carried and not member.remote else None)
         arrives = self._is_new_on(member) if member.remote else (
             not moved and self.from_code and self.turn.home is None and not _has_chat(ready))
@@ -517,8 +557,8 @@ class Moving:
             self._must_fit(member, ready.chat.model, new_chat_chars(ready.chat) + more)
 
     def _is_new_on(self, member: Member) -> bool:
-        """Whether ``member`` does not have the conversation: it would be sent all of it."""
-        return member != self.turn.own or self.turn.home is None
+        """Whether ``member`` does not have the conversation: it would be sent all of it. A device has a chat for each model."""
+        return member != self.turn.own or self.turn.home is None or self.turn.ask is not self.turn.asked
 
     def _source(self, own: Member) -> ChatRequest:
         """A scoped summary must match the project and preface on the account it LEAVES."""
@@ -546,11 +586,12 @@ class Moving:
                 asked = replace(asked, token=login.token, account=login.account)
             old = own.runtime if member != own and not own.remote else None
             self._leaving = handoff.Leaving(asked, self.budget, old, backend, any_project=True)
-        self._leaving.spare = member.remote and (self.turn.ask.backup or any(
-            not m.remote and m != member and self._look(m, self.turn.ask) is None for m in self.turn._queue))
+        self._leaving.spare = member.remote and (self.turn.ask.backup and not self.turn.further or any(
+            not m.remote and m != member and self._look(m, self.turn.ask) is None for m in self.turn._queue)
+            or any(not m.remote and self.turn._stands_in(m, None) for m, _ in self.turn._after))
         return self._leaving.carry(handoff.web_target(member.runtime, ready.chat, ready.backend, more=more))
 
-    def _summary_fits(self, member: Member, more: int = 0) -> bool:
+    def _summary_fits(self, member: Member, more: int, model: str) -> bool:
         """Whether an account that is not sent the whole conversation (and ``more`` with it) can go on with a summary."""
         if not handoff.enabled(moves=True):
             return False
@@ -558,14 +599,15 @@ class Moving:
         assert own is not None
         asked = self._source(own) if scope.scoped() else replace(self._request(), account=own.runtime.id)
         return handoff.Leaving(asked, self.budget, None if own.remote else own.runtime, any_project=True).carry(
-            handoff.web_target(member.runtime, asked, more=more)) is not None
+            handoff.web_target(member.runtime, replace(asked, model=model), more=more)) is not None
 
-    def _fits(self, member: Member, more: int = 0) -> None:
+    def _fits(self, member: Member, more: int = 0, model: str | None = None) -> None:
         """A ConversationTooLong when the account can be sent neither the conversation, with ``more``, nor a summary of it."""
+        model = model or self.turn.ask.model
         try:
-            self._must_fit(member, self.turn.ask.model, self._chars() + more)
+            self._must_fit(member, model, self._chars() + more)
         except ConversationTooLong:
-            if not self._summary_fits(member, more):
+            if not self._summary_fits(member, more, model):
                 raise
 
     def _must_fit(self, member: Member, model: str, size: int) -> None:
@@ -577,7 +619,7 @@ class Moving:
     def _holds(self, exc: QwenError) -> bool:
         if not self.budget.left:
             return False
-        if self.turn.current not in (self.turn.own, self.turn.backup_on) and self.budget.posted == self._posted:
+        if not self.turn.backup and self.turn.current not in (self.turn.own, self.turn.backup_on) and self.budget.posted == self._posted:
             return True  # nothing went out there: another account takes the model before a backup model does
         return self.turn.holds(exc)
 
@@ -624,7 +666,7 @@ class Moving:
         if starting is not None:
             return starting
         try:
-            self._fits(member)
+            self._fits(member, model=ask.model)
         except ConversationTooLong as exc:
             return Trouble("too_long", exc)
         return None

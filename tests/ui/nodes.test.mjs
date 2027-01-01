@@ -192,6 +192,104 @@ test("the order in words is that of the real state", () => {
   assert.match(say(macNodes(), whole)[0], /Mac mini is at a limit for all its models, so Qwen3\.8-max does not answer there now either/);
 });
 
+const withDevices = (more) => ({ on: true, can_change: true, rule: null, message: null, devices: true, devices_can_change: true, ...more });
+
+test("with the backup on the devices too, the order goes on there, each model with its own reasons", () => {
+  const say = (nodes, accounts = macAccounts()) => orderText({ ...nodes, fallback: nodes.fallback.devices === undefined ? withDevices() : nodes.fallback }, accounts).map((item) => [item.text, ...item.skipped].join(" "))[0];
+  const there = (more) => macNodes({ outbound: [online([far("default", "default", more)])] });
+  const until = now() + 3600;
+  assert.equal(say(macNodes()), "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.8-max: Mac mini, then Flow Z13.");
+  assert.equal(say(macNodes({ members: [member({ position: 0 })] })), "Qwen4-max: Flow Z13, then Mac mini. Then Qwen3.8-max: Mac mini, then Flow Z13.", "this computer is first with the backup");
+  assert.equal(say(macNodes({ fallback: withDevices({ devices: false }) })), "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.8-max: Mac mini.");
+  assert.match(say(macNodes({ fallback: withDevices({ on: false }) })), /Flow Z13\. After that you get the limit as an error\.$/);
+  // Two accounts there, in the order of the list.
+  const two = macNodes({ members: [member(), member({ id: "node-2", account: FAR, position: 0 })], outbound: [online([far("default", "default"), far(FAR, "spare")])] });
+  assert.match(say(two), /Then Qwen3\.8-max: Mac mini, then Flow Z13 \(spare\), then Flow Z13 \(default\)\.$/);
+  // Reasons: the same for both models once, else for the model they are about.
+  assert.match(say(macNodes({ outbound: [online([], { state: "offline", status: null })] })), /then Flow Z13\. Flow Z13 is skipped now: offline\.$/);
+  assert.match(say(there({ limits: [{ kind: "model", model: "qwen4-max", until }] })), /then Flow Z13\. Flow Z13 is skipped for Qwen4-max now: at its limit until [^.]+\.$/);
+  assert.match(say(there({ limits: [{ kind: "model", model: "qwen3.8-max", until }] })), /then Flow Z13\. Flow Z13 is skipped for Qwen3\.8-max now: at its limit until [^.]+\.$/);
+  const limited = macAccounts({ browser: [browser("default", "default", { limits: [{ kind: "model", model: "qwen4-max", until: new Date(until * 1000).toISOString() }] })] });
+  assert.match(say(macNodes(), limited), /Mac mini is skipped for Qwen4-max now: at its limit/);
+  assert.match(orderText(macNodes(), limited)[0].skipped[0], /^Mac mini is skipped now: at its limit/, "without the devices as before");
+  // This computer's whole account at its limit.
+  const whole = macAccounts({ browser: [browser("default", "default", { limits: [{ kind: "chat", until: null }] })] });
+  assert.match(say(macNodes(), whole), /Mac mini is at a limit for all its models, so Qwen3\.8-max goes on to the other accounts\.$/);
+  assert.match(say(there({ captcha: true }), whole), /Mac mini is at a limit for all its models, and no other account can take Qwen3\.8-max now, so you get the limit as an error\.$/);
+  const still = macAccounts();
+  still.rotation.on = false;
+  assert.match(say(macNodes(), still), /^Qwen4-max: Mac mini\. Then Qwen3\.8-max: Mac mini\. Moving at a limit is off/);
+});
+
+test("with an account of a device in the list, this computer's other accounts take the backup too, in the order of the list", () => {
+  const mixed = (own = {}, work = {}) => macAccounts({ browser: [browser("default", "default", own), browser(WORK, "work", work)], groups: [{ name: "office", browser: ["default", WORK], code: [], projects: [], other_projects: true }] });
+  const say = (accounts, more) => orderText(macNodes({ members: [member({ group: "office" })], fallback: withDevices(), ...more }), accounts).map((item) => [item.text, ...item.skipped].join(" "))[0];
+  assert.equal(say(mixed()), "Qwen4-max: Mac mini (default), then Mac mini (work), then Flow Z13. Then Qwen3.8-max: Mac mini (default), then Mac mini (work), then Flow Z13.");
+  assert.match(say(mixed(), { members: [member({ group: "office", position: 1 })] }), /Then Qwen3\.8-max: Mac mini \(default\), then Flow Z13, then Mac mini \(work\)\.$/);
+  const alone = /Then Qwen3\.8-max: Mac mini \(default\)\.$/;
+  assert.match(say(mixed(), { fallback: withDevices({ devices: false }) }), alone);
+  assert.match(say(mixed(), { members: [] }), alone, "no account of a device in the list");
+  const until = new Date((now() + 3600) * 1000).toISOString();
+  assert.match(say(mixed({}, { limits: [{ kind: "model", model: "qwen4-max", until }] })), /Flow Z13\. Mac mini \(work\) is skipped for Qwen4-max now: at its limit until [^.]+\.$/);
+  assert.match(say(mixed({}, { enabled: false })), /Flow Z13\. Mac mini \(work\) is skipped now: switched off\.$/);
+  // Only the other account of this computer is left.
+  const offline = { outbound: [online([], { state: "offline", status: null })] };
+  assert.match(say(mixed({ limits: [{ kind: "chat", until: null }] }), offline), /Mac mini \(default\) is at a limit for all its models, so Qwen3\.8-max goes on to the other accounts\.$/);
+});
+
+const ownRule = (models, more) => withDevices({ on: false, can_change: false, rule: `qwen4-max=${models.join(",")}`, message: "Your own rule decides this already.", models, ...more });
+
+test("the order names the model of an own rule", () => {
+  const say = (fallback, accounts = macAccounts(), more = {}) => orderText(macNodes({ fallback, ...more }), accounts).map((item) => [item.text, ...item.skipped].join(" "))[0];
+  const rule = ownRule(["qwen3.7-plus"]);
+  assert.equal(say(rule), "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.7-plus: Mac mini, then Flow Z13.");
+  assert.equal(say({ ...rule, devices: false }), "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.7-plus: Mac mini.");
+  const until = now() + 3600;
+  const limited = (model) => ({ outbound: [online([far("default", "default", { limits: [{ kind: "model", model, until }] })])] });
+  assert.match(say(rule, macAccounts(), limited("qwen3.7-plus")), /Flow Z13\. Flow Z13 is skipped for Qwen3\.7-plus now: at its limit until [^.]+\.$/);
+  assert.match(say(ownRule(["Qwen3.7-Plus"]), macAccounts(), limited("qwen3.7-plus")), /Flow Z13 is skipped for Qwen3\.7-Plus now/, "a rule can be written in capitals");
+  assert.doesNotMatch(say(rule, macAccounts(), limited("qwen3.8-max")), /skipped/);
+  const whole = macAccounts({ browser: [browser("default", "default", { limits: [{ kind: "chat", until: null }] })] });
+  assert.match(say(rule, whole), /all its models, so Qwen3\.7-plus goes on to the other accounts\.$/);
+  assert.match(say({ ...rule, devices: false }, whole), /all its models, so Qwen3\.7-plus does not answer there now either\.$/);
+});
+
+test("with several backup models an account goes through all of them before the next one", () => {
+  const say = (models, accounts = macAccounts(), more = {}) => orderText(macNodes({ fallback: ownRule(models), ...more }), accounts).map((item) => [item.text, ...item.skipped].join(" "))[0];
+  const two = ["qwen3.8-max", "qwen3.7-plus"];
+  assert.equal(say(two), "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.8-max, then Qwen3.7-plus, both on one account before the next: Mac mini, then Flow Z13.");
+  assert.match(say([...two, "qwen3.6-plus"]), /Then Qwen3\.8-max, then Qwen3\.7-plus, then Qwen3\.6-plus, all on one account before the next: Mac mini, then Flow Z13\.$/);
+  assert.match(say(two, macAccounts(), { fallback: ownRule(two, { devices: false }) }), /Then Qwen3\.8-max, then Qwen3\.7-plus: Mac mini\.$/);
+  const there = (more) => ({ outbound: [online([far("default", "default", more)])] });
+  const until = now() + 3600;
+  const limits = (...models) => there({ limits: models.map((model) => ({ kind: "model", model, until })) });
+  assert.match(say(two, macAccounts(), limits("qwen4-max", "qwen3.8-max")), /Flow Z13\. Flow Z13 is skipped for Qwen4-max and Qwen3\.8-max now: at its limit until [^.]+\.$/);
+  assert.match(say(two, macAccounts(), limits("qwen4-max", ...two)), /Flow Z13\. Flow Z13 is skipped now: at its limit until [^.]+\.$/);
+  const whole = macAccounts({ browser: [browser("default", "default", { limits: [{ kind: "chat", until: null }] })] });
+  assert.match(say(two, whole), /so Qwen3\.8-max and Qwen3\.7-plus go on to the other accounts\.$/);
+  assert.match(say(two, whole, limits("qwen3.8-max")), /go on to the other accounts\.$/, "one of them is enough");
+  assert.match(say(two, whole, limits(...two)), /and no other account can take Qwen3\.8-max or Qwen3\.7-plus now, so you get the limit as an error\.$/);
+});
+
+test("no models, or an older server that does not name them, is as the first switch says", () => {
+  const say = (fallback) => orderText(macNodes({ fallback }), macAccounts())[0].text;
+  assert.match(say(withDevices({ models: [] })), /After that you get the limit as an error\.$/);
+  assert.match(say(withDevices({ models: ["qwen3.8-max"] })), /Then Qwen3\.8-max: Mac mini, then Flow Z13\.$/);
+  assert.match(say(withDevices()), /Then Qwen3\.8-max: Mac mini, then Flow Z13\.$/);
+  assert.match(say(withDevices({ on: false, can_change: false, rule: "qwen4-max=qwen3.7-plus", message: "Your own rule decides this already." })), /After that you get the limit as an error\.$/);
+});
+
+test("a Qwen Code account of a device does not take the backup model", () => {
+  const nodes = macNodes({ members: [member({ kind: "code", account: "code-cccccccccccc" })], outbound: [online([far("code-cccccccccccc", "coder", { kind: "code" })])], fallback: withDevices() });
+  assert.equal(orderText(nodes, macAccounts(), "prefer")[0].text, "Qwen4-max: Mac mini (Qwen Code), then Flow Z13 (Qwen Code), then Mac mini. Then Qwen3.8-max: Mac mini.");
+});
+
+test("a backup that is set elsewhere still answers, one that is off for limits does not", () => {
+  const say = (fallback) => orderText(macNodes({ fallback }), macAccounts())[0].text;
+  assert.match(say({ on: true, can_change: false, rule: null, message: "It comes from the environment." }), /Then Qwen3\.8-max: Mac mini\.$/);
+  assert.match(say({ on: true, can_change: true, rule: null, message: "Backup models are off for limits." }), /After that you get the limit as an error\.$/);
+});
+
 test("with Qwen Code first, its accounts come first, and groups are named", () => {
   const accounts = macAccounts({ browser: [browser("default", "default"), browser(WORK, "work")], groups: [{ name: "office", browser: ["default", WORK], code: [], projects: [], other_projects: true }] });
   const nodes = macNodes({ members: [member({ group: "office" }), member({ id: "node-2", kind: "code", account: "code-cccccccccccc", group: "office" })], outbound: [online([far("default", "default"), far("code-cccccccccccc", "coder", { kind: "code" })])] });
@@ -742,6 +840,98 @@ test("the backup switch goes through its own route and says what else a backup a
   await settle();
   assert.equal(p.key("backup").disabled, true);
   assert.match(p.text(), /A rule of your own decides it\./);
+});
+
+const DEVICES = "backup:devices";
+const DEVICES_TEXT = /Then try Qwen3\.8-max on the other accounts and devices too/;
+
+test("the second backup switch takes the backup to the devices and back, and keeps the focus", async (t) => {
+  const p = await page(t, { nodes: macNodes({ fallback: withDevices({ devices: false }) }), answer: (method, path, sent, server) => { server.nodes.fallback.devices = sent.devices; } });
+  assert.match(p.text(), /on this computerA backup model also answers.*or a refusal\.Then try Qwen3\.8-max on the other accounts and devices too/);
+  assert.deepEqual([p.key(DEVICES).checked, p.key(DEVICES).disabled], [false, false]);
+  p.key(DEVICES).focus();
+  flip(p.key(DEVICES));
+  assert.equal(p.key(DEVICES).disabled, true, "off while it is saved");
+  await settle();
+  assert.deepEqual(p.writes, [["PUT", "/nodes/fallback", { devices: true }]]);
+  assert.equal(p.key(DEVICES).checked, true);
+  assert.equal(document.activeElement, p.key(DEVICES));
+  assert.match(p.text(), /Then Qwen3\.8-max: Mac mini, then Flow Z13\./);
+  assert.match(p.text(), /Qwen3\.8-max is tried on the other accounts and devices too now\./);
+  flip(p.key(DEVICES));
+  await settle();
+  assert.deepEqual(p.writes[1], ["PUT", "/nodes/fallback", { devices: false }]);
+  assert.match(p.text(), /Then Qwen3\.8-max: Mac mini\./);
+  assert.match(p.text(), /Qwen3\.8-max is used only on this computer's own account now\./);
+});
+
+test("with an own rule the second switch works and names its models, and the first one stays locked", async (t) => {
+  for (const [models, label, said] of [
+    [["qwen3.7-plus"], "Then try Qwen3.7-plus on the other accounts and devices too", "Qwen3.7-plus is tried on the other accounts and devices too now."],
+    [["qwen3.7-plus", "qwen3.6-plus"], "Then try Qwen3.7-plus and Qwen3.6-plus on the other accounts and devices too", "Qwen3.7-plus and Qwen3.6-plus are tried on the other accounts and devices too now."],
+  ]) {
+    const p = await page(t, { nodes: macNodes({ fallback: ownRule(models, { devices: false }) }), answer: (method, path, sent, server) => { server.nodes.fallback.devices = sent.devices; } });
+    assert.deepEqual([p.key("backup").checked, p.key("backup").disabled], [false, true]);
+    assert.match(p.text(), /use Qwen3\.8-max on this computer.*Your own rule decides this already\./);
+    assert.equal(p.key(DEVICES).getAttribute("aria-label"), label);
+    assert.ok(p.text().includes(label));
+    assert.equal(p.key(DEVICES).disabled, false);
+    flip(p.key(DEVICES));
+    await settle();
+    assert.deepEqual(p.writes, [["PUT", "/nodes/fallback", { devices: true }]]);
+    assert.ok(p.text().includes(said));
+    p.tab.hide();
+    p.panel.remove();
+  }
+});
+
+test("the second backup switch says why it cannot be used", async (t) => {
+  const code = [member({ kind: "code", account: "code-cccccccccccc" })];
+  const needs = /Only when this computer is the main node and uses a web account of another device\./;
+  for (const [more, why] of [
+    [{ fallback: withDevices({ devices_can_change: false }) }, /Set outside the dashboard, which cannot change it\./],
+    [{ fallback: withDevices({ on: false }) }, /Only while the switch above is on\./],
+    [{ fallback: withDevices({ on: false, models: [] }) }, /Only while the switch above is on\./],
+    [{ fallback: withDevices({ models: [] }) }, /Only while Qwen4-max has a backup model that answers at a limit\./],
+    [{ fallback: withDevices({ models: ["qwen3.8-max"], devices_can_change: false }) }, /Set outside the dashboard, which cannot change it\./],
+    [{ fallback: withDevices({ models: ["qwen3.7-plus"] }), members: [] }, needs],
+    [{ fallback: withDevices(), members: [] }, needs], [{ fallback: withDevices(), members: code }, needs], [{ fallback: withDevices(), main: null }, needs],
+  ]) {
+    const p = await page(t, { nodes: macNodes(more), accounts: macAccounts({ browser: [browser("default", "default"), browser(WORK, "work")] }) });
+    const card = p.panel.querySelector(".swap");
+    card.open = true; // closed at first when this computer is not the main node
+    card.dispatchEvent(new Event("toggle"));
+    await settle();
+    const box = p.key(DEVICES);
+    assert.deepEqual([box.disabled, box.checked], [true, true]);
+    const note = p.panel.querySelectorAll("p").find((node) => node.id === box.getAttribute("aria-describedby"));
+    assert.match(note.textContent, why);
+    assert.equal(p.key("backup").disabled, false, "the first one is not touched");
+    p.tab.hide();
+    p.panel.remove();
+  }
+});
+
+test("an older server shows no second backup switch", async (t) => {
+  const p = await page(t);
+  assert.ok(p.key("backup"));
+  assert.equal(p.key(DEVICES), undefined);
+  assert.doesNotMatch(p.text(), DEVICES_TEXT);
+  assert.match(p.text(), /Then Qwen3\.8-max: Mac mini\./);
+});
+
+test("a second backup switch that is not saved goes back, with the reason beside it", async (t) => {
+  const p = await page(t, { nodes: macNodes({ fallback: withDevices({ devices: false }) }), answer: () => refusal("The settings file cannot be written.") });
+  p.key(DEVICES).focus();
+  flip(p.key(DEVICES));
+  await settle();
+  assert.equal(p.key(DEVICES).checked, false);
+  assert.equal(p.key(DEVICES).disabled, false);
+  assert.equal(document.activeElement, p.key(DEVICES));
+  assert.match(p.key(DEVICES).closest(".swap-part").textContent, /Not saved: The settings file cannot be written\./);
+  assert.doesNotMatch(p.key("backup").closest(".swap-part").textContent, /Not saved/);
+  assert.match(p.text(), /Then Qwen3\.8-max: Mac mini\./);
+  assert.equal(p.writes.length, 1);
 });
 
 test("the control that was pressed has the focus again after its change", async (t) => {

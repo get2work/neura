@@ -97,6 +97,8 @@ class _NextToWeb:
         self.group = chosen.group.name
         self.web: moving.Moving | None = None  # the web route's turn, when that one can move
         self.troubles: dict[Member, Trouble] = {}  # why no account here took the turn that went to the web route
+        self.left_out = False  # QWEN_CODE_MODE=fallback: nothing but that the web looked up kept the turn from Qwen Code
+        self._web_over = False
         self._chosen = chosen
         self._body = body
         self._messages = messages
@@ -148,6 +150,21 @@ class _NextToWeb:
         if event is not None and self._web_moves(event) and not wanted(self._body).explicit:
             with waits.waiting():
                 await nodes.refresh(devices)
+
+    def takes_over(self, exc: BaseException) -> bool:
+        """Whether Qwen Code is asked after the web route ended with ``exc``: it was left out, and now every web account has a captcha,
+        a block or something else in the way, one of a paired device among them. Of none can Qwen have the turn."""
+        return (self.left_out and self.web is not None and self.web.over and self.web.before_code()
+                and isinstance(exc, QwenError))
+
+    def web_over(self) -> None:
+        """From now on the web route counts as down."""
+        self.left_out, self._web_over = False, True
+
+    def again(self) -> AsyncIterator[StreamEvent]:
+        """The web route once more, when Qwen Code did not take the turn over: a backup model there, or the error, told with both."""
+        assert self.web is not None
+        return self._events(self.web.again())
 
     async def then(self, web_turn: Callable[[], Awaitable[tuple[AsyncIterator[StreamEvent], Any]]],
                    ) -> tuple[AsyncIterator[StreamEvent], Any]:
@@ -225,6 +242,7 @@ class CodeMoving(_NextToWeb):
         if route.backend == "web" or not (stalled or route.explicit or current_mode() != "fallback" or await self._web_ended()):
             if self._chosen.code is not None:
                 self._enter(self._chosen.code)
+            self.left_out = route.backend != "web"
             note_route(route if route.backend == "web" else replace(
                 route, backend="web", reason="the web route of the group is up (QWEN_CODE_MODE=fallback)"), stalled=stalled)
             return None
@@ -283,6 +301,8 @@ class CodeMoving(_NextToWeb):
             return None
 
     async def _web_ended(self) -> bool:
+        if self._web_over:
+            return True
         await self._ask_devices()
         return self._web_is_down()
 
@@ -425,7 +445,8 @@ class CodeMoving(_NextToWeb):
                         for m, t in self.troubles.items())
         why = f"no Qwen Code account of {said(self.group)} can take it" + (f" ({why})" if why else "")
         note(backend="web", backend_reason=f"web route stalled; {why}" if stalled else why)
-        log.info("%s; the turn %s", why, "ends with the web route's stall" if stalled else "goes to the web route")
+        log.info("%s; the turn %s", why, "ends with the web route's stall" if stalled else
+                 "goes back to the web route" if self._web_over else "goes to the web route")
 
     # -- the project --------------------------------------------------------------------------
 
@@ -480,18 +501,19 @@ class OneCode(_NextToWeb):
 
     async def ask(self, *, stalled: bool) -> None:
         """To be awaited before :meth:`web_down`: what that needs to know of paired devices."""
-        if not stalled and current_mode() == "fallback":
+        if not (stalled or self._web_over) and current_mode() == "fallback":
             await self._ask_devices()
 
     def web_down(self, *, stalled: bool) -> bool | None:
         """For ``CodeRoute.serve``; None: it does not matter for this turn."""
-        self._down = None if stalled or current_mode() != "fallback" else self._web_is_down()
+        self._down = None if stalled or current_mode() != "fallback" else self._web_over or self._web_is_down()
         return self._down
 
     def not_served(self) -> None:
         """The account did not take the turn. When it is back is told with the web accounts' limits, and at once by a group
         without a web account: the turn could go nowhere else."""
         route = wanted(self._body)
+        self.left_out = self._down is False and route.backend != "web"
         if route.backend == "web" or self._down is False:
             return
         member = next(m for m in self._members(CODE, self._runtime) if m.enabled and not m.remote)

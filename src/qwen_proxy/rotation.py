@@ -8,8 +8,9 @@ verdict, Homes.
 A turn starts at its conversation's *home* (:class:`Homes`), else at the group's first account, and :class:`Turn` hands out
 one account after the other: only members of the group, none twice for the same model, none once output began. When every
 account is out of the model asked for, a backup model may answer once, on the conversation's own account, as it would
-without a group (with accounts of paired devices in the group: on this computer). When nothing is left the turn ends with the
-error of the account that is back first (:func:`verdict`).
+without a group (with accounts of paired devices in the group: on this computer, and when that is out of it too, on the other
+accounts, one after the other). When nothing is left the turn ends with the error of the account that is back first
+(:func:`verdict`).
 """
 
 from __future__ import annotations
@@ -348,19 +349,26 @@ class Turn:
     conversation is on). :meth:`next` gives the first and each further one, and nothing once :meth:`may_leave` refused the
     error of the current one or it began to answer (:meth:`landed`): the caller raises :meth:`final` then. ``look`` is
     :func:`why_not`. Another list of the group is another Turn; :func:`verdict` takes the :attr:`troubles` of both. ``backup_on``:
-    where a backup model answers, None for the turn's own account. A paired device has none for a turn from here."""
+    where a backup model answers, None for the turn's own account. ``after``: the accounts that the ``backups`` are asked of once
+    those are out there too, or that account is as a whole. One of this computer goes through its backup models by itself, as
+    ``backup_on`` does; a paired device runs the one it is asked for, so each of them is a turn of its own (:attr:`ask` has it then).
+    ``hold_back``: whether something else has to be tried before any backup model, here or there."""
 
     def __init__(self, group: str, queue: Sequence[Member], ask: Ask, rules: Rules, *, home: str | None = None,
                  look: Callable[[Member, Ask], Trouble | None] = why_not, clock: Callable[[], float] = time.time,
-                 backup_on: Member | None = None) -> None:
+                 backup_on: Member | None = None, backups: Sequence[str] = (), after: Sequence[Member] = ()) -> None:
         self.group = group
-        self.ask = ask
+        self.ask = self.asked = ask
         self.rules = rules
         self.current: Member | None = None
         self.began = False
         self.backup = False  # the one attempt of a backup model: the account in use is out of the model asked for
+        self.further = False  # it is asked of an account in ``after``
+        self.hold_back: Callable[[], bool] | None = None
+        self._backups = tuple(backups)
+        self._after = [(m, model) for m in after for model in (self._backups if m.remote else self._backups[:1] and (None,))]
         self._queue = list(dict.fromkeys(queue))
-        self._alone = sum(m.enabled for m in self._queue) < 2
+        self._alone = sum(m.enabled for m in self._queue) < 2 and not self._after
         # Where the turn belongs, and ends as it would without a group.
         self._own = next((m for m in self._queue if m.id == home and m.enabled), None) or first(self._queue)
         self.home = home if self._own is not None and self._own.id == home else None
@@ -401,13 +409,72 @@ class Turn:
         if self.backup_on is not None and self._backup_can_answer():
             self.current, self.backup = self.backup_on, True
             return self.backup_on
+        if (member := self._next_backup()) is not None:
+            return member
         raise verdict(self.group, self.troubles, self._own, self._clock)
+
+    def _next_backup(self) -> Member | None:
+        """The next one in ``after`` that can be asked for a backup model. None after one on this computer failed in another way
+        than at a limit: that is what happened to the turn."""
+        if not (self._after and self.ask.backup and self.rules.on) or self._held_back():
+            return None
+        if self.backup and self.current is not None and not self.current.remote and not self._is_out(self.current):
+            return None
+        while self._after:
+            member, model = self._after.pop(0)
+            ask = self.asked if model is None else replace(self.asked, model=model)
+            trouble = None if model is None else self._look(member, ask)
+            if model is not None and trouble is not None and trouble.event in _OF_THE_MODEL:
+                self._note(member, self._as_asked(member, trouble), model)  # when it is back counts too
+            if self._stands_in(member, model):
+                self.current, self.ask, self.backup, self.further = member, ask, True, True
+                return member
+        return None
+
+    def more(self) -> bool:
+        """Whether another account than the current one (before the first: than the turn's own) can still answer with a backup model."""
+        here = self.current or self._own
+        left = [*self._after, *([(self.backup_on, None)] if self.backup_on is not None and not self.backup else [])]
+        return self.ask.backup and self.rules.on and any(m != here and self._stands_in(m, model) for m, model in left)
+
+    @property
+    def gone(self) -> QwenError | None:
+        """What the account said of the model asked for, when it is asked again for a backup model only. Unlike a limit no account
+        remembers that it does not have a model."""
+        met = self._notes.get((self.current, _key(self.asked.model))) if self.backup and not self.further else None
+        return met.error if met is not None and isinstance(met.error, ModelUnavailable) else None
+
+    def _stands_in(self, member: Member, model: str | None) -> bool:
+        """Whether nothing but the model asked for is the matter with ``member``, as far as this turn met it or it is known."""
+        if (member, None) in self._notes or member in self._failed:
+            return False
+        if model is not None:
+            return self._look(member, replace(self.asked, model=model)) is None
+        limit = self._notes.get((member, _key(self.asked.model))) or self._look(member, self.asked)
+        return limit is not None and limit.event == "model_limit" and not self._is_out(member)
+
+    def _is_out(self, member: Member) -> bool:
+        """Whether an account of this computer is out of every backup model, or as a whole."""
+        if (member, None) in self._notes:
+            return True
+        found = [self._look(member, replace(self.asked, model=model)) for model in self._backups]
+        return all(t is not None and (t.event in _OF_A_LIST[member.kind] or t.event == "no_model") for t in found)
+
+    def _as_asked(self, member: Member, trouble: Trouble) -> Trouble:
+        """The limit of a backup model as that of the model the client asked for, with the time the backup model is back."""
+        known = self._notes.get((member, _key(self.asked.model)))
+        if trouble.event != "model_limit" or known is None or known.event != "model_limit":
+            return trouble
+        return replace(trouble, error=known.error)
 
     def _backup_can_answer(self) -> bool:
         """Once per turn, and only when nothing but the model asked for is the matter with the account it would answer on."""
         limit = self._notes.get((self.backup_on, _key(self.ask.model)))
         return (self.ask.backup and self.rules.on and not self.backup and (self.backup_on, None) not in self._notes
-                and limit is not None and limit.event == "model_limit")
+                and limit is not None and limit.event == "model_limit" and not self._held_back())
+
+    def _held_back(self) -> bool:
+        return self.hold_back is not None and self.hold_back()
 
     def _note(self, member: Member, trouble: Trouble, model: str) -> None:
         self._notes[member, _key(model) if trouble.event in _OF_THE_MODEL else None] = trouble
@@ -456,7 +523,8 @@ class Turn:
                                     else "not_movable" if self.current.remote and isinstance(exc, InvalidRequest) else "failed"), exc)
         else:
             model = exc.model if self.backup and isinstance(exc, ModelQuotaExhausted) else None
-            self._note(self.current, Trouble(event, exc, _back_at(exc, self._clock())), model or self.ask.model)
+            trouble = Trouble(event, exc, _back_at(exc, self._clock()))
+            self._note(self.current, trouble if self.ask is self.asked else self._as_asked(self.current, trouble), model or self.ask.model)
         self._may_go = not (self.began or self._alone) and self._leaves(exc, event, sent)
         return self._may_go
 
@@ -501,6 +569,8 @@ class Turn:
         if self.current is not self.backup_on or any(self._look(m, self.ask) is None for m in self._queue):
             return True
         self._note(self.current, Trouble("model_limit", exc, _back_at(exc, self._clock())), self.ask.model)
+        if self._held_back():
+            return True
         self.backup = True
         return False
 

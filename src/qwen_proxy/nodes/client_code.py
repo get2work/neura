@@ -115,7 +115,7 @@ class RemoteCodeRuntime:
         from ..server import host_tools
 
         if (run := _run()) is not None:
-            host_tools.skipped(run, self.name, exc.message if isinstance(exc, wire.NodeTools) else exc.said or exc.message)
+            host_tools.skipped(run, self.name, exc.message if isinstance(exc, wire.NodeTools) else exc.said or "could not take the turn")
 
 
 def _run() -> Any:
@@ -211,7 +211,7 @@ class RemoteCodeRoute:
 
     def _ended(self, exc: QwenError, route: Route) -> Unserved:
         """What an attempt without output leaves to ``code_moving``: an automatic turn may go on after a refusal alone."""
-        exc = _as_here(exc)
+        exc = _as_here(exc, self.runtime.label)
         event = event_of(exc, CODE)
         if event is not None:
             self.state.note_failure(exc)
@@ -220,12 +220,12 @@ class RemoteCodeRoute:
         return Unserved(classify(exc).code, event, exc)
 
 
-def _as_here(exc: QwenError) -> QwenError:
-    """A limit as the class that Qwen Code's errors have here: the marks, and the code that clients know."""
+def _as_here(exc: QwenError, label: str) -> QwenError:
+    """A limit as the class that Qwen Code's errors have here: the marks, the code that clients know, and words of this computer."""
     if isinstance(exc, QuotaExhausted):
-        limit: QwenError = CodeQuotaExhausted(exc.message, reset_at=exc.recovers_at)
+        limit: QwenError = CodeQuotaExhausted(f"the weekly Qwen Code limit of account {label} is used up", reset_at=exc.recovers_at)
     elif isinstance(exc, RateLimited):
-        limit = CodeRateLimited(exc.message, retry_after=getattr(exc, "retry_after", None))
+        limit = CodeRateLimited(f"Qwen Code rate-limits account {label}", retry_after=getattr(exc, "retry_after", None))
     else:
         return exc
     limit.posted, limit.taken = exc.posted, exc.taken
@@ -401,7 +401,7 @@ class _RemoteTurn:
                 try:
                     event = reading.result()
                 except QwenError as exc:
-                    exc = _as_here(exc)
+                    exc = _as_here(exc, self._runtime.label)
                     self._route.state.note_failure(exc)
                     # Refused when it was asked again: the client has nothing but thinking, and Qwen Code has no turn.
                     if event_of(exc, CODE) is None or self._watch.answering() or not goes_on:

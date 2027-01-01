@@ -42,7 +42,7 @@ log = logging.getLogger("qwen_proxy.server")
 
 _PATH = "/ui/api/nodes"
 _MAX_BODY = 64 * 1024
-_FALLBACK = "QWEN_PROXY_FALLBACK_MODELS"
+_FALLBACK, _DEVICES = "QWEN_PROXY_FALLBACK_MODELS", "QWEN_PROXY_ROTATE_BACKUP_DEVICES"
 _MODEL, _BACKUP = "qwen4-max", "qwen3.8-max"
 _RULE = f"{_MODEL}={_BACKUP}"
 _STATUS = ("name", "busy", "servers", "accounts")
@@ -277,25 +277,32 @@ def _ours(rule: str) -> bool:
     return re.sub(r"\s", "", rule).lower() == _RULE
 
 
+def _fixed_by(key: str) -> str | None:
+    """Where ``key`` comes from when that is not the settings file, which the page could not change."""
+    return {"flag": "the command line", "env": "the environment", ".env": "a .env file"}.get(get_settings().winning_source(key))
+
+
 def _backup() -> dict[str, Any]:
     settings = get_settings()
-    text, source = settings.fallback_models, settings.winning_source(_FALLBACK)
-    shown: dict[str, Any] = {"on": False, "can_change": False, "rule": None, "message": None}
+    text, where = settings.fallback_models, _fixed_by(_FALLBACK)
+    shown: dict[str, Any] = {"on": False, "can_change": False, "rule": None, "message": None, "models": [],
+                             "devices": settings.rotate_backup_devices, "devices_can_change": _fixed_by(_DEVICES) is None}
     try:
         shown["rule"] = _deciding(text)
     except ValueError:
         return {**shown, "message": f"{_FALLBACK} cannot be read. Correct it under Settings first."}
-    shown["on"] = [model.lower() for model in fallback.parse_chain(text).chain_for(_MODEL)[:1]] == [_BACKUP]
-    if source in ("flag", "env", ".env"):
-        where = {"flag": "the command line", "env": "the environment"}.get(source, "a .env file")
-        return {**shown, "message": f"{_FALLBACK} comes from {where}, so it can only be changed there."}
-    if shown["rule"] is not None and not _ours(shown["rule"]):
-        return {**shown, "message": f"Your own rule {shown['rule']!r} in {_FALLBACK} decides this already. Change it under Settings."}
-    shown["can_change"] = True
+    chain = fallback.parse_chain(text).chain_for(_MODEL)
+    shown["on"] = [model.lower() for model in chain[:1]] == [_BACKUP]
     try:
         limits = "rate_limit" in fallback.parse_reasons(settings.fallback_on)
     except ValueError:
         limits = False
+    shown["models"] = chain if limits else []
+    if where is not None:
+        return {**shown, "message": f"{_FALLBACK} comes from {where}, so it can only be changed there."}
+    if shown["rule"] is not None and not _ours(shown["rule"]):
+        return {**shown, "message": f"Your own rule {shown['rule']!r} in {_FALLBACK} decides this already. Change it under Settings."}
+    shown["can_change"] = True
     if not limits:
         shown["message"] = "Backup models are off for limits (rate_limit in QWEN_PROXY_FALLBACK_ON), so this does nothing until they are on."
     return shown
@@ -324,6 +331,20 @@ def _set_backup(app: FastAPI, on: bool) -> None:
     except ConfigError as exc:
         raise InvalidRequest(str(exc)) from None
     log.info("dashboard: %s as the backup of %s switched %s", _BACKUP, _MODEL, "on" if on else "off")
+
+
+def _set_backup_devices(app: FastAPI, on: bool) -> None:
+    from .dashboard import _save_settings
+
+    if get_settings().rotate_backup_devices is on:
+        return
+    if (where := _fixed_by(_DEVICES)) is not None:
+        raise _error("fallback", f"{_DEVICES} comes from {where}, so it can only be changed there.")
+    try:
+        _save_settings(app.state.ui, {_DEVICES: "1" if on else "0"})
+    except ConfigError as exc:
+        raise InvalidRequest(str(exc)) from None
+    log.info("dashboard: backup models on the accounts of other devices switched %s", "on" if on else "off")
 
 
 # ---------------------------------------------------------------------------
@@ -501,10 +522,11 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
         log.info("dashboard: accounts of paired devices to use here: %d", len(rows))
 
     async def backup(app: FastAPI, body: Mapping[str, Any]) -> None:
-        [on] = _fields(body, "on")
+        name = "devices" if "devices" in body else "on"
+        [on] = _fields(body, name)
         if not isinstance(on, bool):
-            raise InvalidRequest("on must be true or false")
-        _set_backup(app, on)
+            raise InvalidRequest(f"{name} must be true or false")
+        (_set_backup if name == "on" else _set_backup_devices)(app, on)
 
     async def manage(app: FastAPI, body: Mapping[str, Any]) -> None:
         await _manage(body)

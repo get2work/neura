@@ -4,29 +4,36 @@ test_node_routing's ``Device`` in place of the connection. Not here: a real devi
 
 from __future__ import annotations
 
+import asyncio
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from account_fakes import CODE_A, ID_A, ID_B
+from account_fakes import CODE_A, CODE_B, ID_A, ID_B
+from code_fakes import stream_of
 from node_hostile import MINE, TOOL, Evil, Mac, agent_run, web
 from qwen_proxy import accounts, captcha
 from qwen_proxy.account_runtime import RUNTIMES
 from qwen_proxy.accounts import BROWSER, DEFAULT, Group
-from qwen_proxy.errors import ProjectError
+from qwen_proxy.errors import CaptchaRequired, ModelUnavailable, ProjectError, TransportError
 from qwen_proxy.nodes import client, client_code, store, wire
+from qwen_proxy.server import app as app_module
 from qwen_proxy.server import eventlog, host_tools
 from qwen_proxy.settings import config_dir
-from test_code_moving import asked, codes, group, says  # noqa: F401 (fixture: codes)
+from test_code_empty import empty_raw
+from test_code_moving import CODE_C, asked, codes, error, group, out, says  # noqa: F401 (fixture: codes)
 from test_code_moving import said as said_by_code
 from test_file_parts import fresh  # noqa: F401 (autouse)
+from test_handoff import limited
 from test_integration_chat import qwen_sse
 from test_moving import BOTH, WORK, ask, row, said, talk, use, world  # noqa: F401 (fixture)
 from test_node_code_order import own_call
 from test_node_routing import DEVICE, STRONG, WEAK, Z13, Device, at_home, limit, pair
 
 EVENTS = {"code_mode": "fallback", "rotate_on": "chat_limit,model_limit,block"}
+ALL_EVENTS = EVENTS | {"rotate_on": "chat_limit,model_limit,code_quota,block"}
 
 
 @pytest.fixture
@@ -106,18 +113,198 @@ async def test_the_tools_of_a_run_are_called_where_the_reply_came_from(world, co
     blocked(world)
     mac, device.it.servers = Mac(), () if there == "other tools" else ("clock",)
     refused = [{"e": "accepted"}, {"e": "error", "error": wire.encode_error(wire.NodeBusy("busy"), sent=False)}]
-    evil = Evil(refused, whole=True) if there == "it refuses" else Evil(web([("c1", TOOL)]), web(text="done"))
+    evil = Evil(refused, refused, whole=True) if there == "it refuses" else Evil(web([("c1", TOOL)]), web(text="done"))
     monkeypatch.setattr(client, "stream", evil.stream)
     if there == "offline":
         device.it.state = "offline"
     codes.one.chat = [own_call("c1"), says("done")]
     result = await agent_run(world.http, mac)
-    if there == "it refuses":  # as a second web account here that fails: the turn ends with the block
-        assert result.stopped == "error" and mac.ran == evil.asked == [] and asked(codes) == (0, 0, 0)
-        return
     assert (result.stopped, result.answer) == ("final", "done"), result.error
     assert (evil.asked, mac.ran) == ((["c1"], []) if there == "it answers" else ([], [("get_time", MINE)]))
     assert asked(codes) == ((0, 0, 0) if there == "it answers" else (2, 0, 0))
+
+
+REFUSES = {"busy": wire.NodeBusy("too many turns"), "gone": wire.NodeUnavailable("cannot be reached"), "revoked": wire.NodeRevoked("no"),
+           "a captcha": CaptchaRequired("one waits there")}
+
+
+@BOTH
+@pytest.mark.parametrize("late", [False, True], ids=["at once", "after the stream began"])
+@pytest.mark.parametrize("two", [False, True], ids=["one account", "two"])
+@pytest.mark.parametrize("why", REFUSES)
+async def test_qwen_code_is_next_when_the_device_looked_usable_and_refused(world, codes, device, monkeypatch, why, two, late, stream):  # noqa: F811
+    blocked(world)
+    use(**ALL_EVENTS, rotate_captcha="now")
+    if two:
+        group(Group("office", (ID_A,), (CODE_A, CODE_B), other_projects=True))
+        codes.one.chat, codes.two.chat = [out()], [says("from code")]
+    monkeypatch.setattr(app_module, "PREFLIGHT_SECONDS", 0.02 if late else 30)
+    device.it.refuses = REFUSES[why]
+    real = device.it.stream
+
+    async def slow(*args):
+        await asyncio.sleep(0.3 if late else 0)
+        async for frame in real(*args):
+            yield frame
+
+    device.it.stream = slow
+    reply = await ask(world, *talk("x"), stream=stream)
+    assert said_by_code(reply) == "from code" and asked(codes) == ((1, 1, 0) if two else (1, 0, 0))
+    assert len(device.it.turns) >= 1 and row()["backend"] == "code" and row()["account"] == (CODE_B if two else CODE_A)
+    assert device.it.trace == []
+
+
+@BOTH
+@pytest.mark.parametrize("cut", ["before posted", "after posted"])
+async def test_what_the_device_may_have_sent_does_not_go_to_qwen_code(world, codes, device, cut, stream):  # noqa: F811
+    blocked(world)
+    device.it.cut = cut
+    assert error(await ask(world, *talk("x"), stream=stream))["code"] == "upstream_error" and asked(codes) == (0, 0, 0)
+
+
+@BOTH
+@pytest.mark.parametrize("late", [False, True], ids=["at once", "after the stream began"])
+@pytest.mark.parametrize("rule", [True, False])
+async def test_the_weaker_model_comes_after_qwen_code(world, codes, device, monkeypatch, rule, late, stream):  # noqa: F811
+    blocked(world)
+    use(**EVENTS, **({"fallback_models": f"{STRONG}={WEAK}"} if rule else {}))
+    monkeypatch.setattr(app_module, "PREFLIGHT_SECONDS", 0.02 if late else 30)
+    device.it.out = {STRONG}
+    real = device.it.stream
+
+    async def slow(*args):
+        await asyncio.sleep(0.2 if late else 0)
+        async for frame in real(*args):
+            yield frame
+
+    async def gone(request, body):
+        device.it.trace.append("mac code")
+        return await out()(request, body)
+
+    device.it.stream, codes.one.chat = slow, [gone]
+    reply = await ask(world, *talk("x"), stream=stream)
+    if rule:
+        assert said(reply) == "z13-2" and device.it.trace == [f"z13 {STRONG}", "mac code", f"z13 {WEAK}"]
+        assert (row()["account"], row()["model_used"], row()["backend"]) == (Z13, WEAK, "web")
+    else:
+        message = error(reply)["message"]
+        assert device.it.trace == [f"z13 {STRONG}", "mac code"]
+        assert "Flow Z13 (default) until" in message and "code one (Qwen Code) until" in message
+
+
+@BOTH
+@pytest.mark.parametrize("late", [False, True], ids=["at once", "after the stream began"])
+@pytest.mark.parametrize("code", [True, False], ids=["Qwen Code answers", "Qwen Code is out"])
+@pytest.mark.parametrize("case", ["met now", "known", "no such model", "back to the first account", "not on devices"])
+async def test_qwen_code_comes_before_the_weaker_model_here_too(world, codes, device, monkeypatch, case, code, late, stream):  # noqa: F811
+    """The conversation is on the device, where a captcha waits, and this computer's account is out of the model asked for."""
+    world.a.replies = [limited(STRONG)]
+    text = said(await ask(world, *talk("1")))
+    assert text == "z13-1"
+    if case != "known":
+        RUNTIMES._web[ID_A].usage.clear()
+    use(**EVENTS, fallback_models=f"{STRONG}={WEAK}", rotate_captcha="now", rotate_return=case == "back to the first account",
+        rotate_backup_devices=case != "not on devices")
+    device.it.account = {"captcha": True}
+    client.clear()
+    await client.refresh([DEVICE])
+    monkeypatch.setattr(app_module, "PREFLIGHT_SECONDS", 0.02 if late else 30)
+    order, real = [], world.a.stream
+
+    async def here(path, payload, *, token=None):
+        order.append(payload["model"])
+        await asyncio.sleep(0.2 if late else 0)
+        if payload["model"] == STRONG and case == "no such model":
+            raise ModelUnavailable("Model not found")
+        world.a.replies = [limited(STRONG) if payload["model"] == STRONG else qwen_sse("weak here")]
+        async for chunk in real(path, payload, token=token):
+            yield chunk
+
+    async def there(request, body):
+        order.append("code")
+        return await (says("from code") if code else out())(request, body)
+
+    world.a.stream, codes.one.chat = here, [there]
+    reply = await ask(world, *talk("1", text, "2"), stream=stream)
+    first = [] if case == "known" else [STRONG]
+    if code:
+        assert said_by_code(reply) == "from code" and order == [*first, "code"] and row()["backend"] == "code"
+    else:
+        assert said(reply) == "weak here" and row()["model_used"] == WEAK and row()["account"] == ID_A
+        assert order == [*first, "code", WEAK]                                        # each once, also a model it does not have
+    assert len(device.it.turns) == 1
+
+
+@BOTH
+@pytest.mark.parametrize("late", [False, True], ids=["at once", "after the stream began"])
+@pytest.mark.parametrize("two", [False, True], ids=["one account", "two"])
+@pytest.mark.parametrize("kind", ["nothing at all", "reasoning only"])
+@pytest.mark.parametrize("rule", [True, False], ids=["backup", "no backup"])
+async def test_an_empty_reply_of_qwen_code_then_goes_on_to_the_weaker_model(world, codes, device, monkeypatch, rule, kind, two, late, stream):  # noqa: F811
+    blocked(world)
+    use(**ALL_EVENTS, **({"fallback_models": f"{STRONG}={WEAK}"} if rule else {}))
+    if two:
+        group(Group("office", (ID_A,), (CODE_A, CODE_B), other_projects=True))
+    monkeypatch.setattr(app_module, "PREFLIGHT_SECONDS", 0.02 if late else 30)
+    device.it.out, codes.one.chat = {STRONG}, [stream_of(empty_raw(kind))] * 2
+    real = device.it.stream
+
+    async def slow(*args):
+        await asyncio.sleep(0.2 if late else 0)
+        async for frame in real(*args):
+            yield frame
+
+    device.it.stream = slow
+    reply = await ask(world, *talk("x"), stream=stream)
+    assert asked(codes) == (2, 0, 0)
+    if rule:
+        assert said_by_code(reply) == "z13-2" and device.it.trace == [f"z13 {STRONG}", f"z13 {WEAK}"]
+        assert (row()["account"], row()["model_used"], row()["backend"]) == (Z13, WEAK, "web")
+    else:
+        assert error(reply)["code"] == "model_quota_exhausted" and device.it.trace == [f"z13 {STRONG}"]
+
+
+@BOTH
+@pytest.mark.parametrize("why", ["no captcha", "Qwen Code off"])
+async def test_the_weaker_model_answers_here_at_once_when_qwen_code_would_not_be_asked(world, codes, device, why, stream):  # noqa: F811
+    world.a.replies = [limited(STRONG)]
+    text = said(await ask(world, *talk("1")))
+    RUNTIMES._web[ID_A].usage.clear()
+    use(**EVENTS | {"code_mode": "off" if why == "Qwen Code off" else "fallback"}, fallback_models=f"{STRONG}={WEAK}", rotate_captcha="now")
+    device.it.account, device.it.met = {"captcha": True} if why == "Qwen Code off" else {}, {STRONG}
+    client.clear()
+    await client.refresh([DEVICE])
+    sent, world.a.replies = len(world.a.sent), [limited(STRONG), qwen_sse("weak here")]
+    assert said(await ask(world, *talk("1", text, "2"), stream=stream)) == "weak here" and asked(codes) == (0, 0, 0)
+    assert world.a.models[sent:] == [STRONG, WEAK]
+
+
+@BOTH
+@pytest.mark.parametrize("late", [False, True], ids=["at once", "after the stream began"])
+async def test_an_error_of_qwen_code_then_is_told_and_nothing_follows(world, codes, device, monkeypatch, late, stream):  # noqa: F811
+    """A device's Qwen Code account whose turn may be with Qwen."""
+    blocked(world)
+    use(**ALL_EVENTS, fallback_models=f"{STRONG}={WEAK}")
+    monkeypatch.setattr(app_module, "PREFLIGHT_SECONDS", 0.02 if late else 30)
+    real = device.it.stream
+
+    async def one(where, body, reader):
+        if body["node"]["op"] == "code":
+            raise TransportError("the connection to Flow Z13 was lost, and Qwen may have the turn already")
+        await asyncio.sleep(0.2 if late else 0)
+        async for frame in real(where, body, reader):
+            yield frame
+
+    async def status(node, mine=device.it.status):
+        state, found = await mine(node)
+        return state, replace(found, accounts=(*found.accounts, wire.NodeAccount(CODE_C, "code", "three", True, False, signed_in=True, weekly_left_pct=80.0)))
+
+    device.it.stream, device.it.status, device.it.out = one, status, {STRONG}
+    store.set_members([{"device": DEVICE, "kind": kind, "account": account, "group": "office", "position": None}
+                       for kind, account in ((BROWSER, DEFAULT), ("code", CODE_C))])
+    codes.one.chat = [out()]
+    assert "may have the turn already" in error(await ask(world, *talk("x"), stream=stream))["message"]
+    assert device.it.trace == [f"z13 {STRONG}"] and asked(codes) == (1, 0, 0)
 
 
 @BOTH

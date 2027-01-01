@@ -419,7 +419,7 @@ def _device(web: Any) -> str | None:
 def _own_turn(request: ChatRequest, **changes: Any) -> ChatRequest:
     """``request`` as a turn of the proxy's own: that model only, no tools, nothing told to the client's request."""
     return replace(request, tools=None, kind="summary", fallback=False, history=None, preface=None, all_files=False,
-                   on_model=None, on_leave=None, hold=None, carry=None, smaller=None, **changes)
+                   on_model=None, on_leave=None, hold=None, gone=None, carry=None, smaller=None, **changes)
 
 
 def _chat_writers(web: Any, request: ChatRequest, backend: ChatBackend, old: _Record, new: int, *, but: str | None,

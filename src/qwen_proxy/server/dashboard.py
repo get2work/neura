@@ -108,14 +108,15 @@ _GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
      ("QWEN_PROXY_MLX_MODE", "QWEN_PROXY_MLX_MODEL", "QWEN_PROXY_MLX_PORT", "QWEN_PROXY_MLX_URL",
       "QWEN_PROXY_MLX_MODEL_ID", "QWEN_PROXY_MLX_TIMEOUT", "QWEN_PROXY_MLX_AUTO_UPDATE", "QWEN_PROXY_MLX_REVIEW")),
     ("Captchas", "What happens when Qwen shows a captcha or blocks, and how the Qwen tab is kept looking active.",
-     ("QWEN_PROXY_CAPTCHA_SOUND", "QWEN_PROXY_CAPTCHA_FOCUS", "QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET",
+     ("QWEN_PROXY_CAPTCHA_SOUND", "QWEN_PROXY_CAPTCHA_FOCUS", "QWEN_PROXY_CAPTCHA_VIEW", "QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET",
       "QWEN_PROXY_NTFY_DEVICE", "QWEN_PROXY_SHARE_VERIFICATION", "QWEN_PROXY_BACKOFF", "QWEN_PROXY_BLOCK_BACKOFF", "QWEN_PROXY_ACTIVITY")),
     ("Pacing", "How many requests go to Qwen at once and how quickly, to stay clear of its limits.",
      ("QWEN_PROXY_MAX_CONCURRENT", "QWEN_PROXY_MIN_INTERVAL", "QWEN_PROXY_NEWCHAT_JITTER",
       "QWEN_PROXY_MAX_PER_MINUTE", "QWEN_PROXY_ACCOUNT_GAP")),
     ("Accounts", "How the accounts of a group (docs/ACCOUNTS.md) stand in for each other at a limit.",
      ("QWEN_PROXY_ROTATE", "QWEN_PROXY_ROTATE_ON", "QWEN_PROXY_ROTATE_CAPTCHA", "QWEN_PROXY_ROTATE_CAPTCHA_WAIT",
-      "QWEN_PROXY_ROTATE_ORDER", "QWEN_PROXY_ROTATE_RETURN", "QWEN_PROXY_ROTATE_RESERVE", "QWEN_PROXY_HANDOFF")),
+      "QWEN_PROXY_ROTATE_ORDER", "QWEN_PROXY_ROTATE_RETURN", "QWEN_PROXY_ROTATE_RESERVE", "QWEN_PROXY_ROTATE_BACKUP_DEVICES",
+      "QWEN_PROXY_HANDOFF")),
     ("Chats", "How conversations map to Qwen chats: reuse, titles and how the history is written.",
      ("QWEN_REUSE_CHATS", "QWEN_REUSE_MAX_CHARS", "QWEN_PROXY_ROLLOVER", "QWEN_PROXY_CHAT_TITLE",
       "QWEN_PROXY_TITLE_SKIP", "QWEN_PROXY_PROMPT_STYLE")),
@@ -1447,6 +1448,7 @@ def install_dashboard(
         log.info("dashboard: project %s removed from the settings (nothing deleted at Qwen)", name)
         return _projects_body(state, "; ".join(notes) or None)
 
+    from .captcha_view_api import add_routes as add_captcha_view_routes
     from .local_api import add_routes as add_local_routes
     from .provider_api import add_routes as add_provider_routes
     from .retitle_api import add_routes as add_retitle_routes
@@ -1458,6 +1460,7 @@ def install_dashboard(
     add_control_routes(router, writes)
     add_live_routes(router, writes, state.live)
     setup_api.add_routes(router, writes, lambda updates: _save_settings(state, updates))
+    add_captcha_view_routes(app, router, writes, lambda updates: _save_settings(state, updates), current_backend)
 
     @router.api_route("/ui/{rest:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def nothing_here(rest: str) -> None:

@@ -37,7 +37,7 @@ from ..contracts import (
 )
 from ..errors import (
     AccountDisabled, AccountError, CaptchaRequired, InvalidRequest, ModelQuotaExhausted, ProjectError, QuotaExhausted, QwenBlocked,
-    QwenError, TransportError, UploadQuotaExhausted, UpstreamStalled, UpstreamTimeout,
+    QwenError, RateLimited, TransportError, UploadQuotaExhausted, UpstreamStalled, UpstreamTimeout, WafBlocked,
 )
 from ..fallback import MAX_SENDS, SendBudget
 from ..handoff import Handoff
@@ -856,7 +856,16 @@ class RemoteBackend:
             exc = TransportError(f"{exc.message}; Qwen may have the message already, so it was not sent again")
         elif exc.posted and isinstance(exc, UpstreamStalled):
             exc = UpstreamTimeout(exc.message)  # a stall gives the turn to Qwen Code
-        if web.name not in exc.message and not isinstance(exc, wire.NodeTools):  # host_tools.skipped names the device itself
+        if isinstance(exc, RateLimited):  # a verdict over the group begins with it, so not in words of the device's choice
+            what = ("Qwen's chat limit" if isinstance(exc, QuotaExhausted) else "Qwen's daily file-upload limit" if isinstance(
+                exc, UploadQuotaExhausted) else f"Qwen's limit for {model_key(request.model)}" if isinstance(exc, ModelQuotaExhausted) else None)
+            exc.message = f"Qwen rate-limits account {web.label}" if what is None else f"{what} on account {web.label} is used up"
+            exc.args = (exc.message,)
+        elif isinstance(exc, (CaptchaRequired, WafBlocked)):  # nor here: it is told when every account has something in the way
+            exc.message = (f"a captcha waits for the person at {web.name}, in the Chrome of account {web.label}" if type(exc) is CaptchaRequired
+                           else f"Qwen is blocking requests from the Chrome of account {web.label} for now")
+            exc.args = (exc.message,)
+        elif web.name not in exc.message and not isinstance(exc, wire.NodeTools):  # host_tools.skipped names the device itself
             exc.message = f"{web.label}: {exc.message}"
             exc.args = (exc.message,)
         if isinstance(exc, QuotaExhausted):

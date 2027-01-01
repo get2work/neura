@@ -650,9 +650,9 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
   font-size: inherit;
   white-space: normal;
 }
-.verify-card > .btn, .verify-start { margin-top: var(--s-5); }
-.verify-start { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-2); }
-.verify-start p, .verify-feedback { font-size: var(--text-md); }
+.verify-card > .btn, .verify-start, .verify-here { margin-top: var(--s-5); }
+.verify-start, .verify-here { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-2); }
+.verify-start p, .verify-here p, .verify-feedback { font-size: var(--text-md); }
 .verify-feedback:has(.banner-note:not(:empty), .banner-sub:not(:empty)) { margin-top: var(--s-3); }
 .verify-feedback .btn-link { min-height: 44px; padding-inline: var(--s-2); }
 .verify-feedback .banner-note { color: var(--text); }
@@ -667,6 +667,37 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
 .verify-steps strong { font-weight: var(--weight-strong); }
 .verify-steps:not([hidden]) ~ .btn { margin-top: 0; }
 .verify-alerts { display: inline-flex; align-items: center; min-height: 44px; margin-top: var(--s-2); font-size: var(--text-md); }
+.verify-later { padding-top: var(--s-4); font-size: var(--text-md); }
+
+.verify-switch { margin-top: var(--s-4); padding: clamp(16px, 5vw, 32px); }
+.verify-switch h2 { margin-bottom: var(--s-3); outline-offset: 3px; }
+.verify-switch .check { min-height: 32px; font-size: var(--text-md); font-weight: var(--weight-medium); }
+
+/* The live captcha. The status is below the picture, so a longer sentence never moves the picture under the finger. */
+#verify[data-viewing] { grid-template-columns: minmax(0, 560px); align-content: start; }
+.captcha-view { --ratio: 1.3; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); }
+.captcha-view p { margin: 0; }
+.captcha-head h1 { font-size: var(--text-xl); font-weight: var(--weight-strong); outline: none; }
+.captcha-stage { display: grid; place-items: center; width: min(100%, (100svh - 250px) * var(--ratio)); min-height: 120px; margin-inline: auto; border-radius: var(--r-xs); background: var(--surface-2); box-shadow: 0 0 0 1px var(--border-strong); }
+.captcha-picture { display: block; width: 100%; height: auto; border-radius: inherit; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.captcha-view[data-state="loading"] .captcha-picture { opacity: 0.4; }
+.captcha-says { min-height: 3em; font-size: var(--text-lg); }
+.captcha-view[data-state="solved"] .captcha-says { color: var(--ok); }
+.captcha-view:is([data-state="blocked"], [data-state="lost"], [data-state="cut"], [data-state="unopened"], [data-state="refused"]) .captcha-says { color: var(--bad); }
+.captcha-view[data-state="changed"] .captcha-says { color: var(--warn); }
+.captcha-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.captcha-actions .btn { flex: 1 1 130px; min-height: 48px; font-size: var(--text-lg); }
+@media (orientation: landscape) and (max-height: 560px) {
+  #verify[data-viewing] { grid-template-columns: minmax(0, 1fr); padding-block: var(--s-3); }
+  .captcha-view:not(.is-over) {
+    grid-template: "stage head" auto "stage says" 1fr "stage actions" auto / minmax(0, min(100% - 200px, (100svh - 24px) * var(--ratio))) minmax(0, 1fr);
+    column-gap: var(--s-4);
+  }
+  .captcha-view:not(.is-over) > .captcha-head { grid-area: head; }
+  .captcha-view:not(.is-over) > .captcha-stage { grid-area: stage; width: 100%; align-self: start; }
+  .captcha-view:not(.is-over) > .captcha-says { grid-area: says; }
+  .captcha-view:not(.is-over) > .captcha-actions { grid-area: actions; }
+}
 
 /* ---- tables ---- */
 

@@ -264,7 +264,7 @@ class ElementNode extends NodeBase {
     this.attributes = new Map();
     this.classList = new ClassList(this);
     this.dataset = {};
-    this.style = {};
+    this.style = { setProperty(name, value) { this[name] = value; } };
     this.hidden = false;
     this.disabled = false;
     this.checked = false;
@@ -369,6 +369,10 @@ class ElementNode extends NodeBase {
   select() {}
 
   scrollIntoView() {}
+
+  setPointerCapture(id) {
+    this.captured = id;
+  }
 
   getBoundingClientRect() {
     return { top: 0, left: 0, width: 0, height: 0, right: 0, bottom: 0 };

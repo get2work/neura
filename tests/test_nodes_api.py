@@ -41,6 +41,7 @@ PLAIN = ("code", "default")
 NONE = dict.fromkeys(store.RIGHTS)
 MEMBER = {"device": FLOW["id"], "kind": "browser", "account": "default", "group": None, "position": None}
 KEY = "QWEN_PROXY_FALLBACK_MODELS"
+FURTHER = {"devices": True, "devices_can_change": True}
 ROW = {"id": "default", "kind": "browser", "label": "default", "use": True, "manage": True, "enabled": True, "signed_in": True,
        "running": True, "captcha": False, "signin": {"state": "waiting", "reason": None}, "limits": [], "models": [],
        "weekly_left_pct": None, "estimate": []}
@@ -144,7 +145,7 @@ async def test_a_look_before_anything_was_set_asks_no_device_and_writes_nothing(
     before = {path: path.read_bytes() for path in folder.iterdir()}
     shown = await desk.call()
     assert shown["main"] is None and shown["damaged"] is False and shown["notice"] is None and shown["members"] == []
-    assert shown["name"] and shown["fallback"] == {"on": False, "can_change": True, "rule": None, "message": None}
+    assert shown["name"] and shown["fallback"] == {"on": False, "can_change": True, "rule": None, "message": None, "models": [], **FURTHER}
     [out] = shown["outbound"]
     assert out == {"id": FLOW["id"], "name": "Flow Z13", "state": "not_asked", "seen": None, "status": None, "message": out["message"]}
     assert desk.node.asked == [] and {path: path.read_bytes() for path in folder.iterdir()} == before
@@ -644,10 +645,10 @@ def rules(text: str | None, **environ) -> None:
     ("qwen3.7-max = qwen3.7-plus,qwen3.8-max ;", "qwen3.7-max = qwen3.7-plus,qwen3.8-max ;qwen4-max=qwen3.8-max")])
 async def test_the_switch_adds_one_rule_and_takes_only_that_away(desk, before, on):
     rules(before)
-    assert (await desk.call())["fallback"] == {"on": False, "can_change": True, "rule": None, "message": None}
+    assert (await desk.call())["fallback"] == {"on": False, "can_change": True, "rule": None, "message": None, "models": [], **FURTHER}
     for _ in range(2):
         shown = (await desk.call("fallback", {"on": True}))["fallback"]
-        assert shown == {"on": True, "can_change": True, "rule": "qwen4-max=qwen3.8-max", "message": None}
+        assert shown == {"on": True, "can_change": True, "rule": "qwen4-max=qwen3.8-max", "message": None, "models": ["qwen3.8-max"], **FURTHER}
         assert stored() == get_settings().fallback_models == on
     for _ in range(2):
         assert (await desk.call("fallback", {"on": False}))["fallback"]["on"] is False
@@ -680,6 +681,33 @@ async def test_the_switch_and_where_the_setting_comes_from(desk):
     assert shown["can_change"] is False and shown["on"] is False and "cannot be read" in shown["message"]
     for bad in ({"on": 1}, {}, {"on": None}, {"on": True, "x": 1}):
         await desk.call("fallback", bad, code=400)
+
+
+@pytest.mark.parametrize(("text", "when", "models"), [
+    ("qwen4-max=qwen3.7-plus,qwen3.8-max", None, ["qwen3.7-plus", "qwen3.8-max"]), ("qwen3.7-plus,qwen4-max", None, ["qwen3.7-plus"]),
+    ("*=qwen3.8-max", None, ["qwen3.8-max"]), ("qwen4-max=;*=qwen3.8-max", None, []), ("qwen3.7-max=qwen3.8-max", None, []),
+    ("qwen4-max=qwen3.8-max", "refusal", []), ("qwen4-max=qwen3.8-max", "off", []), ("a=b=c", None, [])])
+async def test_the_models_that_stand_in_whatever_rule_gives_them(desk, text, when, models):
+    rules(None, **{KEY: text}, **({"QWEN_PROXY_FALLBACK_ON": when} if when else {}))
+    assert (await desk.call())["fallback"]["models"] == models
+
+
+async def test_the_switch_for_the_backup_on_other_devices(desk):
+    from qwen_proxy.settings_store import stored_values
+
+    name = "QWEN_PROXY_ROTATE_BACKUP_DEVICES"
+    rules("qwen3.7-max=qwen3.7-plus")
+    for on in (False, False, True):
+        shown = (await desk.call("fallback", {"devices": on}))["fallback"]
+        assert (shown["devices"], shown["devices_can_change"], shown["on"]) == (on, True, False)
+        assert get_settings().rotate_backup_devices is on and stored_values()[name] == ("1" if on else "0") and stored() == "qwen3.7-max=qwen3.7-plus"
+    for bad in ({"devices": 1}, {"devices": None}, {"devices": True, "on": True}, {"devices": True, "x": 1}):
+        await desk.call("fallback", bad, code=400)
+    rules(None, **{name: "0"})
+    shown = (await desk.call())["fallback"]
+    assert shown["devices"] is False and shown["devices_can_change"] is False and shown["can_change"] is True
+    await desk.call("fallback", {"devices": False})
+    assert f"{name} comes from the environment" in (await desk.call("fallback", {"devices": True}, code=409))["message"]
 
 
 async def test_a_rule_written_into_the_file_since_the_start_is_not_lost(desk):

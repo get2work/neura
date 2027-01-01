@@ -23,6 +23,7 @@ const SLOW_MS = 30000; // a device is asked for each write
 const CONFIRM_MS = 45000; // Qwen has 20 s to say whose a login is, then the devices are asked
 const SELF = "self";
 const MODEL = "qwen4-max";
+const BACKUP = "qwen3.8-max";
 const RIGHTS = ["use", "manage", "tools"];
 const ASKING = "Asking Qwen whose Qwen Code login this computer has. The permissions open after that.";
 const SHOWN_MODELS = 4;
@@ -84,25 +85,32 @@ export function farState(account, device) {
   return accountState(asLocal(account));
 }
 
-/** Why an account takes no qwen4-max now, or null. */
-function away(account) {
+/** Why an account does not take this model now, or null. */
+function away(account, model) {
   if (account.enabled === false) return "switched off";
   const [words] = accountState(account);
   if (unusedCode(account) || words === "needs sign-in" || isWaiting(account)) return "not signed in";
-  const limit = wholeLimits(account)[0] ?? limitsOf(account).find((own) => own.kind === "model" && own.model === MODEL);
+  const limit = wholeLimits(account)[0] ?? limitsOf(account).find((own) => own.kind === "model" && String(own.model).toLowerCase() === model.toLowerCase());
   if (!limit) return null;
   if (limit.kind === "captcha") return "waiting for a captcha";
   const until = clockText(limit.until);
   return `at its limit${until ? ` until ${until}` : ""}`;
 }
 
-const awayThere = (member, device, account) => {
+const awayThere = (device, account, model) => {
   if (!device) return "not paired any more";
   if (device.state !== "online") return STATE[device.state]?.[0] ?? "not reachable";
   if (unreadable(account)) return "its state is not known right now";
   if (!account?.use) return "not allowed there";
-  return away(asLocal(account));
+  return away(asLocal(account), model);
 };
+
+/** The models that stand in for qwen4-max, in their order. A server without `models` only says whether it is the one of the switch. */
+const backupModels = (fallback) => (Array.isArray(fallback?.models) ? fallback.models.filter((model) => typeof model === "string" && model) : fallback?.on ? [BACKUP] : []);
+// A message beside a switch that can be changed says that backup models are off for limits; any other leaves the backup working.
+const atLimits = (fallback) => (fallback?.can_change && fallback.message ? [] : backupModels(fallback));
+const modelName = (model) => model.replace(/^qwen/i, "Qwen");
+const joined = (models, word = "and") => models.map(modelName).join(", ").replace(/, ([^,]*)$/, ` ${word} $1`);
 
 /**
  * What happens to a qwen4-max turn now, in words: [{ title, text, skipped }], one for each order list with an account of another device, or
@@ -116,13 +124,15 @@ export function orderText({ name, members, outbound, fallback }, accounts, mode 
   const lists = [...(taker ? [] : [loose]), ...groups];
   const far = lists.filter((group) => members.some((member) => member.group === group.name));
   const here = (kind, id) => rowsOf(accounts[kind]).find((account) => account.id === id);
+  const models = atLimits(fallback);
   return (far.length ? far : lists.slice(0, 1)).map((group) => {
     const kinds = mode === "prefer" ? ["code", "browser"] : ["browser"];
     const list = kinds.flatMap((kind) => merged(listOf(group[kind]), members.filter((member) => member.kind === kind && member.group === group.name)).map(({ id, member }) => {
       const device = member && outbound.find((row) => row.id === member.device);
       const account = member ? rowsOf(device?.status?.accounts).find(same(member)) : here(kind, id);
       const where = member ? device?.name ?? "a removed device" : name ?? "This computer";
-      return { kind, far: Boolean(member), where, label: account?.label ?? id, whole: !member && Boolean(account) && wholeLimits(account).some((limit) => limit.kind !== "captcha"), why: member ? awayThere(member, device, account) : account ? away(account) : "removed",
+      const why = (model) => (member ? awayThere(device, account, model) : account ? away(account, model) : "removed");
+      return { kind, far: Boolean(member), where, label: account?.label ?? id, whole: !member && Boolean(account) && wholeLimits(account).some((limit) => limit.kind !== "captcha"), why: why(MODEL), later: models.map(why),
         unused: !member && Boolean(account) && unusedCode(account) };
     })).filter((item) => !item.unused);
     const nameOf = (item) => {
@@ -133,11 +143,26 @@ export function orderText({ name, members, outbound, fallback }, accounts, mode 
     const names = (rules.on ? list : list.slice(0, 1)).map(nameOf);
     const first = !names.length ? "Qwen4-max: no account." : rules.order === "least_used" && names.length > 1
       ? `Qwen4-max: ${names.slice(0, -1).join(", ")} or ${names.at(-1)}, the least used first.` : `Qwen4-max: ${names.join(", then ")}.`;
-    const backup = fallback?.on && !fallback.message ? list.find((item) => !item.far && item.kind === "browser" && item.why !== "switched off") : null;
-    const then = backup ? ` Then Qwen3.8-max: ${nameOf(backup)}.` : " After that you get the limit as an error.";
-    const notes = [backup?.whole ? `${nameOf(backup)} is at a limit for all its models, so Qwen3.8-max does not answer there now either.` : null, !rules.on ? "Moving at a limit is off, so nothing else is tried." : !listOf(rules.events).includes("model_limit") ? "The switch for the limit of one model is off, so that limit does not move a turn." : null];
+    const backup = models.length ? list.find((item) => !item.far && item.kind === "browser" && item.why !== "switched off") : null;
+    const web = list.filter((item) => item.kind === "browser");
+    // With an account of a device in the list, all its web accounts take the backup, those of this computer too.
+    const onward = models.length && fallback.devices === true && rules.on && web.some((item) => item.far) ? web.filter((item) => item !== backup) : [];
+    const backups = [backup, ...onward].filter(Boolean);
+    // An account goes through all the models before the next account is asked.
+    const each = models.length > 1 && backups.length > 1 ? `, ${models.length > 2 ? "all" : "both"} on one account before the next` : "";
+    const then = backups.length ? ` Then ${models.map(modelName).join(", then ")}${each}: ${backups.map(nameOf).join(", then ")}.` : " After that you get the limit as an error.";
+    const skips = (item) => {
+      // When the backup stays here, the reasons are those for Qwen4-max alone.
+      if (!onward.length || !backups.includes(item) || item.later.every((why) => why === item.why)) return item.why ? [`${nameOf(item)} is skipped now: ${item.why}.`] : [];
+      const reasons = [[MODEL, item.why], ...models.map((model, at) => [model, item.later[at]])].filter(([, why]) => why);
+      return [...new Set(reasons.map(([, why]) => why))].map((why) => `${nameOf(item)} is skipped for ${joined(reasons.filter(([, own]) => own === why).map(([model]) => model))} now: ${why}.`);
+    };
+    const full = !onward.length ? `, so ${joined(models)} ${models.length > 1 ? "do" : "does"} not answer there now either.`
+      : onward.some((item) => item.later.includes(null)) ? `, so ${joined(models)} ${models.length > 1 ? "go" : "goes"} on to the other accounts.`
+        : `, and no other account can take ${joined(models, "or")} now, so you get the limit as an error.`;
+    const notes = [backup?.whole ? `${nameOf(backup)} is at a limit for all its models${full}` : null, !rules.on ? "Moving at a limit is off, so nothing else is tried." : !listOf(rules.events).includes("model_limit") ? "The switch for the limit of one model is off, so that limit does not move a turn." : null];
     return { title: group.name === null ? "Requests in no group" : `Group ${group.name}`, text: first + then,
-      skipped: [...list.filter((item) => rules.on && item.why).map((item) => `${nameOf(item)} is skipped now: ${item.why}.`), ...notes.filter(Boolean)] };
+      skipped: [...(rules.on ? list.flatMap(skips) : []), ...notes.filter(Boolean)] };
   });
 }
 
@@ -165,7 +190,7 @@ export function createNodes({ drawn, mode }) {
   const top = el("div");
   const remote = el("div");
   const permits = el("div");
-  const backup = el("section", { "aria-label": "Backup model", tabindex: "-1", "data-card": "backup", hidden: true });
+  const backup = el("section", { "aria-label": "Backup model", tabindex: "-1", "data-card": "backups", hidden: true });
   const slots = [top, remote, permits, backup];
   const message = el("p", { class: "inline-note", role: "status" });
   let data = null;
@@ -531,7 +556,25 @@ export function createNodes({ drawn, mode }) {
     const box = toggle(`Use Qwen3.8-max when Qwen4-max is used up everywhere`, on, () => change("backup", () => put(`${PATH}/fallback`, { on: box.checked }), box.checked ? "Qwen3.8-max is the backup now." : "No backup model for Qwen4-max any more."), { "data-key": "backup", disabled: saving || !free });
     return [el("h4", { class: "subhead", text: "Backup model" }), el("div", { class: "swap-part" }, el("label", { class: "check" }, box, el("span", { text: "When Qwen4-max is used up everywhere, use Qwen3.8-max on this computer" })),
       el("p", { class: "inline-note", text: "A backup model also answers when Qwen4-max fails in other ways: it is unavailable, too many requests, an error at Qwen, or a refusal." }),
-      told && el("p", { class: "inline-note", text: told }), errorFor("backup"))];
+      told && el("p", { class: "inline-note", text: told }), errorFor("backup")), backupDevicesPart()];
+  }
+
+  /** QWEN_PROXY_ROTATE_BACKUP_DEVICES; null for a server that does not know it. */
+  function backupDevicesPart() {
+    const { on = false, can_change: above = false, models: known, devices, devices_can_change: free } = data.fallback ?? {};
+    if (typeof devices !== "boolean" || typeof free !== "boolean") return null;
+    const key = "backup:devices";
+    const models = backupModels(data.fallback);
+    const names = joined(models.length ? models : [BACKUP]);
+    const are = models.length > 1 ? "are" : "is";
+    const text = `Then try ${names} on the other accounts and devices too`;
+    const why = !free ? "Set outside the dashboard, which cannot change it." : !models.length ? (!known || above && !on ? "Only while the switch above is on." : "Only while Qwen4-max has a backup model that answers at a limit.")
+      : !isMain() || !members().some((member) => member.kind === "browser") ? "Only when this computer is the main node and uses a web account of another device." : null;
+    const box = toggle(text, devices, () => change(key, () => put(`${PATH}/fallback`, { devices: box.checked }),
+      box.checked ? `${names} ${are} tried on the other accounts and devices too now.` : `${names} ${are} used only on this computer's own account now.`),
+    { "data-key": key, disabled: saving || Boolean(why), "aria-describedby": why ? "backup-devices-why" : null });
+    return el("div", { class: "swap-part" }, el("label", { class: "check" }, box, el("span", { text })),
+      why && el("p", { class: "inline-note", id: "backup-devices-why", text: why }), errorFor(key));
   }
 
   // ---- drawing ----

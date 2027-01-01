@@ -1,6 +1,6 @@
 """Host and Origin checks on every request: the server answers local API clients only.
 
-Public API: RequestGuard, loopback_host.
+Public API: RequestGuard, loopback_host, SOCKET.
 
 Any web page can POST to ``http://127.0.0.1:<port>`` without a CORS preflight
 (``text/plain`` or a form), and DNS rebinding can point a page's own origin at the
@@ -12,6 +12,9 @@ QWEN_PROXY_ALLOWED_ORIGINS. Those origins also get CORS: preflights are answered
 and responses carry ``Access-Control-Allow-Origin``. Neither the dashboard (``/ui``)
 nor the local MCP endpoint (``/mcp``) gets CORS. The optional WireGuard socket
 has its own stricter checks and never goes through these allowlists or CORS.
+
+A browser lets any page open a WebSocket to any host, so the one path that has one (:data:`SOCKET`) takes the dashboard page of
+this computer or of a WireGuard peer only, by its exact Origin. The allowlists do not count there.
 """
 
 from __future__ import annotations
@@ -29,13 +32,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .. import wireguard
 from ..settings import Settings, get_settings
 
-__all__ = ["RequestGuard", "loopback_host"]
+__all__ = ["RequestGuard", "loopback_host", "SOCKET"]
 
 log = logging.getLogger("qwen_proxy.server")
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 # An Origin is exactly scheme://host[:port]; anything else (a path, userinfo, "localhost:8090.evil.com") is foreign.
 _ORIGIN = re.compile(r"(https?)://(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?")
+SOCKET = "/ui/api/captcha-view/socket"
 _CORS_METHODS = "GET, POST, HEAD, OPTIONS"
 _CORS_HEADERS = "authorization, content-type, x-api-key, x-qwen-project"
 
@@ -112,6 +116,25 @@ def _origin_problem(origin: str, settings: Settings) -> str | None:
     )
 
 
+def _as_request(scope: Scope) -> Scope:
+    """The GET that a WebSocket began as, for the checks that are written for requests."""
+    return {**scope, "type": "http", "method": "GET", "scheme": {"ws": "http", "wss": "https"}.get(scope.get("scheme", "ws"), ""),
+            "headers": [(name.lower(), value) for name, value in scope.get("headers", ())]}
+
+
+def _socket_problem(scope: Scope, settings: Settings) -> str | None:
+    from ..mcp.http import _local_request
+
+    if not settings.ui or scope.get("path") != SOCKET or scope.get("root_path"):
+        return "there is no such WebSocket"
+    request = _as_request(scope)
+    if "origin" not in Headers(scope=request):
+        return "only the dashboard page opens it, and a page sends its Origin"
+    if request["scheme"] != "http" or not (_local_request(request, settings.port) or wireguard.trusted(request, settings)):
+        return "it is only for the dashboard page of this computer or of a direct WireGuard peer, with the same origin"
+    return None
+
+
 class RequestGuard:
     """ASGI middleware refusing (403) a non-local Host or a foreign Origin, before any endpoint runs."""
 
@@ -119,6 +142,14 @@ class RequestGuard:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            problem = _socket_problem(scope, get_settings())
+            if problem is None:
+                await self.app(scope, receive, send)
+                return
+            log.warning("refused WebSocket %s: %s", scope.get("path"), problem)
+            await send({"type": "websocket.close", "code": 1008})
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return

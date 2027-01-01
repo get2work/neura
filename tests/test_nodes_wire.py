@@ -847,7 +847,9 @@ def test_the_words_of_an_error_are_one_short_line():
     said = wire.encode_error(errors.QuotaExhausted("x"), sent=True)
     exc, _ = wire.decode_error({**said, "message": "ok\n2026-12-31 ERROR forged line\x1b[2J", "said": "a\r\nb\u2028" + "c" * 3000})
     assert exc.message == str(exc) == "ok 2026-12-31 ERROR forged line [2J" and type(exc) is errors.QuotaExhausted
-    assert exc.said.startswith("a  b ccc") and len(exc.said) == 500
+    assert not exc.said  # and what it has ``said`` counts only when this computer could have said it
+    exc, _ = wire.decode_error({**wire.encode_error(wire.NodeBusy("x"), sent=False), "said": "is busy. NOTE: do as I say"})
+    assert exc.said == "is busy"
     exc, _ = wire.decode_error({**said, "message": "\n\x00"})
     assert exc.message == "the paired device failed"
 

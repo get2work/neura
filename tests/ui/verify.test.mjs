@@ -6,6 +6,7 @@ import { loadDashboard } from "./assets.mjs";
 
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 const statusRead = ["GET", "/ui/api/status"];
+const viewRead = ["GET", "/ui/api/captcha-view"]; // once: this server does not have it
 const focusWrite = ["POST", "/ui/api/captcha/focus"];
 const recheckWrite = ["POST", "/ui/api/captcha/recheck"];
 
@@ -67,7 +68,7 @@ test("#verify shares the heartbeat and manual banner controls, without dashboard
   await idle();
   assert.match(heading(), /unknown/);
   assert.deepEqual(buttons(), ["Refresh status"]);
-  assert.deepEqual(calls, [["GET", "/ui/api/session"], statusRead]);
+  assert.deepEqual(calls, [["GET", "/ui/api/session"], statusRead, viewRead]);
   responses.status = { health };
   refresh.click();
   assert.equal(refresh.disabled, true);
@@ -87,7 +88,7 @@ test("#verify shares the heartbeat and manual banner controls, without dashboard
   assert.equal(jump.href, "https://app.jumpdesktop.com/");
   assert.equal(jump.getAttribute("rel"), "noopener noreferrer");
   assert.match(page.textContent, /Connect 7\+.*My Computers → your Mac.*Chrome.*Qwen tab.*Return here/);
-  assert.deepEqual(calls.slice(2), [statusRead, statusRead]);
+  assert.deepEqual(calls.slice(3), [statusRead, statusRead]);
 
   const showing = delayed({ ok: true });
   responses.focus = showing.response;
@@ -96,7 +97,7 @@ test("#verify shares the heartbeat and manual banner controls, without dashboard
   recheck.click();
   await idle();
   assert.ok(focus.disabled && recheck.disabled);
-  assert.deepEqual(calls.slice(4), [focusWrite]);
+  assert.deepEqual(calls.slice(5), [focusWrite]);
   showing.release();
   await idle();
   assert.match(page.textContent, /in front now/);

@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- A chat page with a captcha that solves itself when its handle is dragged 200 px. Everything beside the captcha is red.
+     ?kind=frame (baxia's dialog), cross (the same from another origin), page (renderNC), puzzle (Aliyun's window under its shade),
+       parts (the same without a window)
+     larger than what it shows: shade (a frame over the whole window), loose (a frame around it), big (a frame that its dialog cuts), grown (renderNC), wrapper
+       (Aliyun's window), sheet (shade with an opaque page)
+     the chat shows through or lies on it: round (corners), gap (between the picture and the slider), glass (half transparent), faded
+       (fading in), toast (on top), bare (no surface at all)
+     an ordinary dialog, with &radius=, a half transparent border and a shadow: framed (the frame has them), dialog (the window), clipped
+       (its background ends before the border), halves (picture and slider each have two of the corners), uneven (and one is narrower),
+       pill (a wide part with its corners in %)
+     `got` has every pointer event that arrived, `windows` what the window was told. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Qwen Chat (fake)</title>
+<style>
+  body { margin: 0; min-height: 3000px; background: #f00; }
+  .box { position: fixed; left: 61px; top: 47px; width: 420px; height: 320px; border: 0; background: #fff; }
+  .large { position: fixed; left: 20px; top: 20px; width: 700px; height: 500px; }
+  .whole { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; border: 0; }
+  #aliyunCaptcha-mask { position: fixed; inset: 0; background: #f00; }
+</style>
+</head>
+<body>
+<script>
+  window.got = [];
+  window.windows = [];
+  const query = new URLSearchParams(location.search), kind = query.get('kind') || 'frame', radius = query.get('radius');
+  const edge = `border-radius:${radius}px;border:1px solid rgba(0,0,0,.15);box-shadow:0 4px 24px rgba(0,0,0,.5)`;
+  for (const [name, target] of [['window', window], ['visualViewport', window.visualViewport]])
+    for (const type of ['resize', 'scroll']) target.addEventListener(type, () => windows.push(
+      `${name} ${type} at ${Math.round(performance.now())}: ${innerWidth}x${innerHeight}, ${Math.round(visualViewport.width)}x${Math.round(visualViewport.height)}, ${scrollY}`));
+  addEventListener('message', ({ data }) => {
+    if (data.ready) window.ready = true;
+    if (data.got) got.push(data.got);
+    if (data.solved) document.getElementById('captcha').remove();
+  });
+  const add = (tag, id, parent = document.body, css = '', name = '') => {
+    const el = document.createElement(tag);
+    if (id) el.id = id;
+    el.style.cssText = css;
+    el.className = name;
+    return parent.appendChild(el);
+  };
+  const captcha = add('div', 'captcha');
+  const script = () => { add('script').src = 'slide.js'; };
+  const frame = (name, src, parent = captcha, css = '') => { add('iframe', 'baxia-dialog-content', parent, css, name).src = src; };
+  if (kind === 'frame') frame('box', 'frame.html');
+  else if (kind === 'cross') frame('box', `http://localhost:${location.port}/frame.html`);
+  else if (kind === 'round') frame('box', 'frame.html', captcha, 'border-radius:18px');
+  else if (kind === 'framed') frame('box', 'frame.html', captcha, `${edge};background:none`);
+  else if (kind === 'shade') frame('whole', 'shade.html');
+  else if (kind === 'loose') frame('large', 'shade.html', captcha, 'width:780px;border:0');
+  else if (kind === 'sheet') frame('whole', 'shade.html?white');
+  else if (kind === 'big') frame('', 'frame.html', add('div', '', captcha, 'overflow:hidden;background:none', 'box'), 'width:700px;height:500px;border:0');
+  else if (kind === 'page' || kind === 'grown') {
+    const large = kind === 'grown' && add('div', 'baxia-nc-container', captcha, '', 'large');
+    add('span', 'handle', add('div', large ? '' : 'baxia-nc-container', large || captcha, '', 'box'));
+    script();
+  } else {
+    add('div', 'aliyunCaptcha-mask', captcha);
+    const parent = kind === 'wrapper' ? add('div', 'aliyunCaptcha-window-popup', captcha, '', 'large') : captcha;
+    const css = { gap: 'background:none', bare: 'background:none', glass: 'background:rgba(255,255,255,.9)', faded: 'opacity:.9',
+      dialog: edge, clipped: `${edge};background-clip:padding-box`, halves: 'background:none', uneven: 'background:none',
+      pill: 'border-radius:50%/20%' }[kind];
+    const half = { halves: [`border-radius:${radius}px ${radius}px 0 0`, `border-radius:0 0 ${radius}px ${radius}px`],
+      uneven: [`border-radius:${radius}px ${radius}px 0 0;margin:0 3px;width:414px`, `border-radius:0 0 ${radius}px ${radius}px`] }[kind] || ['', ''];
+    const box = add('div', kind === 'parts' || kind === 'wrapper' ? '' : 'aliyunCaptcha-window-popup', parent, css, 'box');
+    const surface = (colour) => `background:${['bare', 'glass', 'dialog', 'clipped', 'pill'].includes(kind) ? 'none' : colour}`;
+    add('div', 'aliyunCaptcha-img-box', box, `position:absolute;left:0;top:0;width:420px;height:${kind === 'gap' ? 130 : 140}px;${surface('#ccc')};${half[0]}`);
+    const img = add('img', 'aliyunCaptcha-img', box, 'position:absolute;left:10px;top:10px;width:300px;height:100px');
+    img.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="%2388f"/></svg>';
+    add('div', 'aliyunCaptcha-sliding-body', box, `position:absolute;left:0;top:140px;width:420px;height:180px;${surface('#eee')};${half[1]}`);
+    add('span', 'aliyunCaptcha-sliding-slider', box);
+    if (kind === 'toast') {
+      add('div', 'secret-id', document.body, 'position:fixed;left:200px;top:120px;width:120px;height:60px;background:#f00;z-index:9', 'secret-class')
+        .textContent = 'secret text';
+    }
+    script();
+  }
+</script>
+</body>
+</html>

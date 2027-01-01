@@ -180,9 +180,9 @@ Here the Mac is the main node. Open each dashboard on its own computer (`http://
 3. **Z13:** Open **Accounts → What other computers may use here** and choose **Allow something** beside the Mac. Tick what it may use and choose **Allow this**. Until then the Mac can use nothing, also with an old pairing.
 4. **Mac:** Open **Accounts → Main node**, choose **This computer** and confirm with **Make it the main node**.
 5. **Mac:** Under **Accounts on other devices**, choose for each account what to **Use it for**: **Requests in no group**, or one of your [groups](#groups). Then **Save**. It joins that list as the last one; the arrows under **Groups** change the order.
-6. **Mac:** Leave [**Moving at a limit**](#moving-at-a-limit) on: without it nothing goes to the Z13. If you want a backup model, switch on *When Qwen4-max is used up everywhere, use Qwen3.8-max on this computer* under **Adjust moving**.
+6. **Mac:** Leave [**Moving at a limit**](#moving-at-a-limit) on: without it nothing goes to the Z13. If you want a backup model, switch on *When Qwen4-max is used up everywhere, use Qwen3.8-max on this computer* under **Adjust moving**. *Then try Qwen3.8-max on the other accounts and devices too* below it is on already.
 
-The **Main node** card then says the order in words, for example "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.8-max: Mac mini.", and which accounts are skipped now and why.
+The **Main node** card then says the order in words, for example "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.8-max: Mac mini, then Flow Z13.", and which accounts are skipped now and why. With a backup rule of your own it names your models instead of Qwen3.8-max.
 
 ### The three permissions
 
@@ -236,19 +236,44 @@ A permission is for one Qwen login. When another login is signed in to that acco
 
 ### Captchas on the node
 
-The person at the device where a captcha appears solves it there, in that device's Chrome. The window, the sound and, if [phone alerts](GUIDE.md#mobile-alerts-with-ntfy) are set up on that device, the alert all come from there. The main only shows that the node waits for a captcha. It cannot show, open or solve it.
+The person at the device where a captcha appears solves it there, in that device's Chrome. The window, the sound and, if [phone alerts](GUIDE.md#mobile-alerts-with-ntfy) are set up on that device, the alert all come from there. The main only shows that the node waits for a captcha. Through the pairing it cannot show, open or solve it.
+
+If **Captchas on your phone** is on at the node, you can also [solve it from your phone](GUIDE.md#solve-it-from-your-phone). You then open the node's own WireGuard address, not the main's. Each computer has its own switch.
 
 What the request does meanwhile is the main's setting [**At a captcha**](#captchas-and-blocks): it waits there, waits and then moves, or moves at once. A message that Qwen may already have never moves.
 
 ### Which account and model answers
 
-The accounts of other devices take part in the order of the [group](#groups) or of the requests in no group. A request for Qwen4-max goes through that whole list first: every allowed account's Qwen4-max, on this computer and on the others. Only then comes Qwen3.8-max, once, on the first account of the main that is on, and only when the switch for it is on. It is off by default.
+The accounts of other devices take part in the order of the [group](#groups) or of the requests in no group. Each way to get an answer is tried on every device before the next way. Requests to the API, `ask_qwen` and `qwen_agent` all go the same way. This is the whole order for Qwen4-max:
 
-- With `QWEN_CODE_MODE=prefer`, all Qwen Code accounts of the list come first, then all web accounts, then the backup. A `code/<model>` request stays with the Qwen Code accounts.
+1. Qwen Code on the main, with Qwen4-max.
+2. Qwen Code on the other devices, with Qwen4-max.
+3. The web chat on the main, with Qwen4-max.
+4. The web chat of the other accounts and devices, with Qwen4-max.
+5. The web chat on the main again, with Qwen3.8-max. Only its first account that is on.
+6. The web chat of the other accounts and devices, with Qwen3.8-max, in the order of the list.
+
+**To get the whole order**, set these three. [**Moving at a limit**](#moving-at-a-limit) must be on too, as it is by default.
+
+| Steps | Setting | Default |
+|---|---|---|
+| 1 and 2 | `QWEN_CODE_MODE=prefer`: *Qwen Code first* under *When to use it*, in the Qwen Code card of the **Overview** | off |
+| 5 | *When Qwen4-max is used up everywhere, use Qwen3.8-max on this computer*, under **Adjust moving** | off |
+| 6 | *Then try Qwen3.8-max on the other accounts and devices too*, below it (`QWEN_PROXY_ROTATE_BACKUP_DEVICES`) | on |
+
+- **Steps 1 to 4 follow your list.** Accounts of other devices join it as the last ones. Move one up with the arrows, and it is asked earlier.
+- **Step 5 also comes** when the conversation is on a device with a captcha or a block, your settings let the request move there, and the main is out of Qwen4-max.
+- **Step 6 needs a backup model** (the switch of step 5, or a rule of your own) and a web account of another device in the list. Without one, nothing changes for the accounts of this computer: the backup model answers on one of them only.
+- **Step 6 comes** when the main's own account is at its limit for Qwen3.8-max too, or at a limit for all its models. It also comes after a captcha or a block on the main, when no other account can answer with Qwen4-max and your settings let the request move. For a captcha that is `QWEN_PROXY_ROTATE_CAPTCHA`: `now` moves at once, `wait` after its wait, and with `never`, the default, the request waits for you. For a block it is `block` in `QWEN_PROXY_ROTATE_ON`, off by default. Other accounts that are at a limit for all their models, or that could not take the request before, are left out. When Qwen3.8-max was asked and fails in another way than at a limit, the request ends there.
+- **With several backup models**, the main's own account tries all of them first. Then each other account in the list tries all of them.
+- **With web search** (`search=true` in `ask_qwen`, or a model id with `-search`) the order starts at step 3. Qwen Code has no web search.
+- A `code/<model>` request stays with the Qwen Code accounts.
+- **With `QWEN_CODE_MODE=fallback`**, Qwen Code is not asked at a limit, only at a captcha or a block, or after two stalls. When your settings let the request move there, the order is: the web chat with Qwen4-max on all accounts, then Qwen Code on all, then the web chat with Qwen3.8-max ([more](#qwen-code)). It goes on to Qwen3.8-max also when the reply of Qwen Code stays empty.
 - With **Least used first**, the accounts of other devices come after your own, because their use is not known here.
 - A device that is offline, busy, too old or does not allow the account any more is skipped before anything is sent.
 - A conversation that moved to the node goes on there, by [the same rules](#moving-at-a-limit) as between accounts of one computer.
-- The switch adds the rule `qwen4-max=qwen3.8-max` to your [backup models](GUIDE.md#backup-models-and-refusals) and keeps your other rules. A backup model also answers when Qwen4-max fails in other ways: it is unavailable, there are too many requests, an error at Qwen, a refusal.
+- The switch adds the rule `qwen4-max=qwen3.8-max` to your [backup models](GUIDE.md#backup-models-and-refusals) and keeps your other rules. When a rule of your own already says what stands in for Qwen4-max, that one counts and the switch cannot be changed. The order above then has your models in place of Qwen3.8-max, and so has the name of the second switch. A backup model also answers when Qwen4-max fails in other ways: it is unavailable, there are too many requests, an error at Qwen, a refusal.
+- When a device reports a limit, a captcha or a block, the message you get has Neura's own fixed words for it, not those of the device.
 
 ### MCP tools on two computers
 
@@ -274,7 +299,7 @@ A run can go on at the other computer when a limit is met between two steps, and
 
 ### Limits of this version
 
-- **No backup model on the other device.** When the main's own account is at a limit for all its models, Qwen3.8-max does not answer either, and you get the limit as an error.
+- **A device has no backup model of its own.** It runs exactly the model that the main asks it for. Whether Qwen3.8-max is tried there is [decided on the main](#which-account-and-model-answers).
 - **No retry after a refusal** for turns that run on the node (`QWEN_PROXY_REFUSAL_RETRIES` does not apply there): you get the refusal as it is.
 - **When the connection drops** after the request left, you get an error, and the turn is not sent anywhere else, because Qwen may have it already. The rest of the reply is lost on the main. It may be in the node account's history at Qwen. When the device cannot be reached to begin with, the next account takes the turn.
 - **4 turns at once per device**, for all its mains together. When more come, the next account takes them.
@@ -362,7 +387,7 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
 | Event | What the proxy does, with moving on | Setting | Default |
 |---|---|---|---|
 | Chat limit of the account | Moves the turn | `chat_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
-| One model's limit | Moves the turn, same model. When every account is out of it, a [backup model](GUIDE.md#backup-models-and-refusals), if you set one, answers once, in the conversation's old chat. With accounts of another device in the list it answers on the first account of this computer | `model_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
+| One model's limit | Moves the turn, same model. When every account is out of it, a [backup model](GUIDE.md#backup-models-and-refusals), if you set one, answers once, in the conversation's old chat. With web accounts of another device in the list it answers on the first account of this computer, [then on the others](#which-account-and-model-answers) | `model_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
 | Daily upload limit | Moves only when the turn would fail: a new PDF, Office file or image. Text goes into the prompt, as without a group | `upload_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
 | Qwen Code weekly limit used up (402) | Moves to the next Qwen Code account | `code_quota` in `QWEN_PROXY_ROTATE_ON` | moves |
 | Qwen Code rate limit (429) | Error, or the web route, as without a group. Moves only if you add it | `code_rate` in `QWEN_PROXY_ROTATE_ON` | stays |
@@ -399,6 +424,7 @@ The card **Adjust moving** on the Accounts page has the settings for it. Each ch
 | *Your order*, *Least used first* | `QWEN_PROXY_ROTATE_ORDER` |
 | Switch *Go back to the first account once it works again* | `QWEN_PROXY_ROTATE_RETURN` |
 | Switch *When Qwen4-max is used up everywhere, use Qwen3.8-max on this computer* | The rule `qwen4-max=qwen3.8-max` in `QWEN_PROXY_FALLBACK_MODELS` |
+| Switch *Then try Qwen3.8-max on the other accounts and devices too* | `QWEN_PROXY_ROTATE_BACKUP_DEVICES`. With a backup rule of your own it names your models. Can be changed only while Qwen4-max has a backup model that answers at a limit, and this computer is the main node and uses a web account of another device |
 
 **Why there is no slider for the chat limit:** Qwen reports how much of the weekly Agent limit is left, but nothing about chat use. Neura only has an estimate from the messages it sent itself. That is a wide range at best and often not known at all, so a slider would move turns too early or never. The page shows the estimate, but nothing follows from it.
 
@@ -409,7 +435,7 @@ The card **Adjust moving** on the Accounts page has the settings for it. Each ch
 - Once the first event of a stream went out, nothing moves. A reply that is not streamed can still move when it breaks off at a limit.
 - **The conversation stays on its new account** as on the web, which also keeps its prompt cache. With `QWEN_PROXY_ROTATE_RETURN=1` it goes back to the group's first Qwen Code account with your next message once that one's limit is over, but never between a tool call and its result.
 - **When every Qwen Code account is out**, `code/<model>` gets one 429 with the time the first is back. With `QWEN_CODE_MODE=prefer` or `fallback` other turns go on to the web accounts of the group, which move by themselves. When those are at a limit too, `Retry-After` is the earliest time of both.
-- **`QWEN_CODE_MODE=fallback`** uses Qwen Code only while the conversation's own web account has a captcha or a block. With several web accounts that means: the other ones cannot take the turn either, because the settings do not let it move at a captcha or block, or because each has something in the way too. The web chats of [other devices](#accounts-of-another-device) count as well: when the settings let the request move, a device's free web chat takes it before Qwen Code on this computer does. With the default settings nothing moves at a captcha or block, so Qwen Code takes it. A request that [stalled twice](GUIDE.md#when-qwen-stalls) goes to Qwen Code either way.
+- **`QWEN_CODE_MODE=fallback`** uses Qwen Code only while the conversation's own web account has a captcha or a block. With several web accounts that means: the other ones cannot take the turn either, because the settings do not let it move at a captcha or block, or because each has something in the way too. The web chats of [other devices](#accounts-of-another-device) count as well: when the settings let the request move, a device's free web chat takes it before Qwen Code does. When that device refuses the request before it went to Qwen, the request does not end: Qwen Code is asked next, on all accounts of the list, and then the backup model in the web chat. It is the same when the conversation is on a device with a captcha or a block and this computer is out of Qwen4-max: Qwen Code comes before the backup model. What Qwen may already have is not sent again. With the default settings nothing moves at a captcha or block, so Qwen Code takes it. A request that [stalled twice](GUIDE.md#when-qwen-stalls) goes to Qwen Code either way.
 - **The project's instruction** is read once, from the group's first web account, and every Qwen Code account gets the same one, also one without a linked browser account. While that web account has a captcha or a block, or was switched off, the instruction it was read with last is used. Without one the turn goes without it, and the log and the dashboard's row say so. Project files are not carried, as always.
 - A failure that is no limit (a 5xx, a refused request) does not move: `code/` gets the error, other turns go to the web.
 - Qwen Code turns are not paced and are not among the 8 messages. A request asks each account once at most.
@@ -429,13 +455,13 @@ The card **Adjust moving** on the Accounts page has the settings for it. Each ch
 
 - **`wait`** (the one to pick): requests behind the same captcha share one wait, up to 3 minutes, or as set in `QWEN_PROXY_ROTATE_CAPTCHA_WAIT` (30 to 180 seconds), from when it appeared. If you solve it in time they go on in their chats. If not they move, and later requests move at once until it is solved.
 - **`now`**: requests move at once.
-- **A person solves every captcha**, at the computer where it appears. It stays open in its account's Chrome, and `/health` and the dashboard show it until it is solved, also after the 3 minutes. The alert on your phone opens that account's page. For the same captcha it goes out once in 3 minutes, however often clients ask again; one that did not get through is sent again. The sound stops after the 3 minutes.
+- **A person solves every captcha**, at the computer where it appears or, if you switch that on there, [from a phone](GUIDE.md#solve-it-from-your-phone). It stays open in its account's Chrome, and `/health` and the dashboard show it until it is solved, also after the 3 minutes. The alert on your phone opens that account's page. For the same captcha it goes out once in 3 minutes, however often clients ask again; one that did not get through is sent again. The sound stops after the 3 minutes.
 - **Nobody else can take a later request** (the other account is at its limit, say): it waits for you at that captcha, 3 minutes whatever the setting, and you are led there again: its window comes forward, the sound goes on while somebody waits, and one more alert goes to your phone, for all requests that wait together. When clients give up and come back, the sound goes on again; the window and the alert come again after another 3 minutes, and the window also when another account's came forward meanwhile.
 - If two accounts need you, the second window comes to the front once the first is done or its 3 minutes are over; a click on the dashboard brings either one at once.
 - With no other account to go to, a request waits for you in both settings. So does one that may not move (`X-Qwen-Account`, a group with one account, no group); its captcha is no longer shown once it gave up.
 - **A message that Qwen may already have does not move**, or it could be answered twice. That is so when a captcha comes up while Qwen has the message but has not begun to answer. The request waits for you as before; when it fails and your client asks again, that one moves.
 - **`block`** in `QWEN_PROXY_ROTATE_ON` moves requests away from an account that Qwen has blocked for a while.
-- **Two accounts within 10 minutes:** if a second account meets a captcha or a block too, it is probably your computer or its network. Then no request moves because of one for 10 minutes, on any account. The log, `/health` (`rotation.breaker`) and the error say so. Limits still move. A captcha that you solved does not count. Each running proxy counts for itself and only until it stops.
+- **Two accounts within 10 minutes:** if a second account meets a captcha or a block too, it is probably your computer or its network. Then no request moves because of one for 10 minutes, on any account. The log, `/health` (`rotation.breaker`) and the error say so. Limits still move. A captcha that you solved does not count. One that only went away because you [reloaded the page from your phone](GUIDE.md#solve-it-from-your-phone) does. Each running proxy counts for itself and only until it stops.
 - A project goes along only if the proxy has read its instruction and file list before the captcha. With these settings on it does so at the project's first request and every 10 minutes.
 
 ## What never moves

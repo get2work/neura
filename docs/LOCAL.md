@@ -291,9 +291,9 @@ Neura doesn't copy existing chat history between computers. Each **Send** passes
 
 To stop just this chat, choose **Revoke** beside the Mac in **Share from this computer** on the Z13 and confirm. The devices stay paired, and what you allowed under **What other computers may use here** stays too. If the Mac shows **Offline** or **Not shared**, check that both apps are running, check the login and sharing on the Z13, then **Refresh sharing** on the Mac.
 
-**Verification alerts** are separate. The Mac can't act on a captcha on the Z13, whichever of the two ways you use. A main node sees that one waits on an account it may use.
+**Verification alerts** are separate. Through the pairing the Mac can't act on a captcha on the Z13, whichever of the two ways you use. A main node sees that one waits on an account it may use.
 
-To see when the Z13 needs you, open **Settings → Phone alerts** on the Z13 and enable `QWEN_PROXY_SHARE_VERIFICATION` (off by default). **Every hub paired in the app**, including view-only hubs, can then see whether a captcha needs a person on the Z13's card under **Local models → Devices**. No account email or session is shared. Complete the captcha in the Z13's browser.
+To see when the Z13 needs you, open **Settings → Phone alerts** on the Z13 and enable `QWEN_PROXY_SHARE_VERIFICATION` (off by default). **Every hub paired in the app**, including view-only hubs, can then see whether a captcha needs a person on the Z13's card under **Local models → Devices**. No account email or session is shared. Complete the captcha in the Z13's browser or, if you switched that on at the Z13, [from your phone](GUIDE.md#solve-it-from-your-phone) at the Z13's own WireGuard address.
 
 [Phone notifications](GUIDE.md#mobile-alerts-with-ntfy) are independent. Set up ntfy on each computer that should send alerts.
 

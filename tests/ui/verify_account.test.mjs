@@ -62,7 +62,7 @@ test("the page an alert opens is about its account", async (t) => {
   assert.equal(heading(), "Waiting for you");
   assert.match(detail(), /^Account home\. Show Chrome/);
   assert.equal(location.hash, "#verify/browser-b");
-  assert.deepEqual([...new Set(calls.map(([, url]) => url))], ["/ui/api/session", "/ui/api/status"], "no dashboard polls here");
+  assert.deepEqual([...new Set(calls.map(([, url]) => url))], ["/ui/api/session", "/ui/api/status", "/ui/api/captcha-view"], "no dashboard polls here");
   document.dispatchEvent(new Event("keydown", { key: "k", ctrlKey: true }));
   assert.equal(document.querySelector("dialog"), null, "and no palette");
   document.getElementById("palette-button").click();

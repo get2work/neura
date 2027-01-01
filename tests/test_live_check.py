@@ -542,6 +542,7 @@ def test_only_known_words_numbers_and_times_are_harmless():
         assert harmless(number) == OTHER
     assert [harmless(v) for v in (None, True, 3, 1234567, 2.55, [], [1, "chat"], "qwen4-max")] == [
         "not known", "yes", "3", "1,234,567", "2.5", "none", "1, chat", "qwen4-max"]
+    assert harmless("reloaded") == "reloaded" and harmless("solved") == "solved"  # how a captcha ended
     assert live_check.moment("2026-12-24T10:00:00Z") and not live_check.moment("2026-12-24T10:00:00Z johnny") and not live_check.moment(None)
 
 

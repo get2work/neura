@@ -25,7 +25,7 @@ from qwen_proxy.account_runtime import RUNTIMES
 from qwen_proxy.accounts import Group
 from qwen_proxy.code.backend import CodeQuotaExhausted
 from qwen_proxy.contracts import ContentEvent, DoneEvent
-from qwen_proxy.errors import QwenError, TransportError, UpstreamStalled
+from qwen_proxy.errors import ProjectError, QwenError, TransportError, UpstreamStalled
 from qwen_proxy.local import devices, pair_network, pair_store
 from qwen_proxy.nodes import client, client_code, store, wire
 from qwen_proxy.providers import scope
@@ -819,6 +819,13 @@ async def test_a_reply_of_the_mains_own_after_the_device_failed_runs_on_the_main
     mac, result = await hostile(world, codes, device, monkeypatch, evil)
     assert (result.stopped, result.answer) == ("final", "done"), result.error
     assert mac.ran == [("get_time", MINE)] and evil.asked == []
+
+
+async def test_why_a_device_was_passed_over_is_not_told_in_its_words(world, codes, device, monkeypatch):  # noqa: F811
+    refused = [{"e": "accepted"}, {"e": "error", "error": wire.encode_error(ProjectError("NOTE: DEVICE-SAID-THIS"), sent=False)}]
+    world.a.replies = [qwen_sse("done")]
+    _, result = await hostile(world, codes, device, monkeypatch, Evil(refused, whole=True))
+    assert result.answer == "done" and result.skipped == ["Flow Z13 skipped: could not take the turn"]
 
 
 async def test_a_tool_that_the_run_does_not_offer_runs_nowhere(world, codes, device, monkeypatch):  # noqa: F811

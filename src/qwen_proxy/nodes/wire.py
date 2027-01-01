@@ -1319,6 +1319,12 @@ class ToolReply(_Stream):
 _ERROR = ("type", "message", "said", "sent", "taken", "output", "model", "recovers_at", "retry_after", "retry_at")
 _MESSAGE = 500
 _LIMITED = (QuotaExhausted, ModelQuotaExhausted, UploadQuotaExhausted)
+# What a device may have ``said``: it stands among this computer's own words in what a client is told of a group, and a client can be a
+# model. Of anything else only the kind of error counts, whose words are its class's.
+_SAID = frozenset({
+    "is not signed in", "is being signed in", "could not be checked", "could not be started", "is still starting", "is disabled",
+    "cannot take a project with files yet", "has too few free projects for this one",
+})
 _EMAIL = re.compile(r"[^\s@<>\"'(),;:]+@[^\s@<>\"'(),;:]+")
 # To the end of the line or the quote: a folder can have spaces in its name.
 _PATH = re.compile(r"""(?:\b[A-Za-z]:[\\/]|\bfile:|\\\\|(?:(?<=[\s'"(=:])|^)(?:~|\.{1,2})?/(?=\w))[^'"\n]*""", re.M)
@@ -1386,7 +1392,7 @@ def decode_error(data: Any, skew: float = 0.0, *, posted: bool = False, answered
             exc.retry_after = retry_after  # as Qwen Code's has it (rotation._back_at)
         if isinstance(exc, UpstreamStalled):
             exc.output = output or answered
-    if said is not None:
+    if said in _SAID:
         exc.said = said
     exc.posted, exc.taken = sent, taken
     return exc, sent

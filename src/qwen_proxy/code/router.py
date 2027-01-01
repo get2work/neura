@@ -1046,6 +1046,7 @@ class _Sent:
                     and "role" in choice["delta"]):
                 choice["delta"] = {k: v for k, v in choice["delta"].items() if k != "role"}
                 changed = True
+        self.see(event, value)  # the role can be this one's
         if not changed:
             return event
         return _replace_data(event, {**value, **head})

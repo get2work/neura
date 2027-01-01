@@ -58,6 +58,7 @@ _FOCUS_TIMEOUT = 5.0
 _BLOCK_CHECK = 2.0       # during the wait for a person, how often the slider is checked for a hard block
 _TELL_EVERY = 180.0      # how often the person is told of the same captcha
 _TELL_AGAIN = 15.0       # and when that did not get through
+_RELOAD_SECONDS = 60.0   # how long a page reloaded from the captcha view may take, and what goes meanwhile was not solved
 
 # Selectors are Qwen's/Aliyun's and may change; only verifiable live (spec §15).
 _VISIBLE_JS = """(() => {
@@ -75,6 +76,7 @@ _VISIBLE_JS = """(() => {
   return null;
 })()"""
 _KINDS = ("puzzle", "slider", "block")
+_RELOADED_JS = "({load: performance.timeOrigin, kind: " + _VISIBLE_JS + "})"
 
 # Whether the NoCaptcha slider shows a hard block. nc.js renders it in baxia's same-origin iframe, or (renderNC) in the page.
 _NC_JS = r"""(() => {
@@ -182,6 +184,7 @@ class CaptchaState:
         self._calls: asyncio.Event | None = None  # the keeper is to wake up
         self._attending = 0          # requests that wait for the person, as long as each of them may
         self._window, self._phone = _Way(), _Way()
+        self._reloaded: tuple[CDPPage, float, float] | None = None  # the page, the load it had, until when it counts
 
     def begin(self, timeout: float = 180) -> None:
         if self._waiters == 0:
@@ -216,6 +219,19 @@ class CaptchaState:
     def gone(self) -> None:
         """The captcha is no longer on the page: the next one is a new one."""
         self._window, self._phone = _Way(), _Way()
+
+    def reloading(self, page: CDPPage, load: float) -> None:
+        """The person reloads ``page`` from the captcha view. ``load``: its ``performance.timeOrigin`` until then."""
+        self._reloaded = page, load, time.monotonic() + _RELOAD_SECONDS
+
+    def reloaded(self, page: CDPPage) -> float | None:
+        """The load that ``page`` had before such a reload, until a captcha is seen on the next one."""
+        if self._reloaded is None or self._reloaded[0] is not page or time.monotonic() > self._reloaded[2]:
+            return None
+        return self._reloaded[1]
+
+    def came_back(self) -> None:
+        self._reloaded = None
 
     @property
     def since(self) -> float | None:
@@ -374,6 +390,27 @@ async def visible_captcha(page: CDPPage) -> CaptchaKind | None:
     return kind if kind in _KINDS else None
 
 
+async def _ended(page: CDPPage) -> str | None:
+    """How the captcha on the page ended, ``solved`` or ``reloaded``; None while it is there. After a reload from the captcha view
+    a page that cannot be read yet ends nothing."""
+    captcha = _state(page)
+    before = captcha.reloaded(page)
+    if before is None:
+        return "solved" if await visible_captcha(page) is None else None
+    try:
+        seen = await page.evaluate(_RELOADED_JS, await_promise=False, timeout=10)
+    except QwenError:
+        if page.closed:
+            raise
+        return None
+    if seen["load"] == before:
+        return None if seen["kind"] in _KINDS else "solved"
+    if seen["kind"] in _KINDS:
+        captcha.came_back()
+        return None
+    return "reloaded"
+
+
 async def look_again(page: CDPPage) -> None:
     """Before a request goes out: nobody looks at a captcha that clients gave up on, so see whether it was solved since."""
     captcha = _state(page)
@@ -517,10 +554,11 @@ async def _keep(page: CDPPage, kind: CaptchaKind, captcha: CaptchaState, on_bloc
     try:
         while True:
             try:
-                if await visible_captcha(page) is None:
-                    BREAKER.solved(_account(page))
+                if (ended := await _ended(page)) is not None:
+                    if ended == "solved":
+                        BREAKER.solved(_account(page))
                     captcha.gone()
-                    return "solved"
+                    return ended
                 blocked = captcha.blocked
                 if not blocked and time.monotonic() - checked >= _BLOCK_CHECK:
                     checked = time.monotonic()
@@ -616,7 +654,7 @@ async def wait_for_human(page: CDPPage, *, appear_timeout: float = 5, timeout: f
                 await asyncio.wait({captcha._window.task})  # the window first, then the sound
             alerts = asyncio.ensure_future(_alert_loop())
         checked = loop.time()
-        while await visible_captcha(page) is not None:
+        while (ended := await _ended(page)) is None:
             if captcha.blocked:  # another waiter saw it
                 raise _blocked(captcha)
             if loop.time() - checked >= _BLOCK_CHECK:  # a person's drag can end in a block too
@@ -638,9 +676,10 @@ async def wait_for_human(page: CDPPage, *, appear_timeout: float = 5, timeout: f
             if not captcha.kept:
                 _tell(page, kind, captcha)
             await asyncio.sleep(_POLL)
-        outcome = "solved"
+        outcome = ended
         captcha.gone()
-        BREAKER.solved(_account(page))
+        if ended == "solved":
+            BREAKER.solved(_account(page))
     except QwenBlocked:
         outcome = "blocked"
         raise

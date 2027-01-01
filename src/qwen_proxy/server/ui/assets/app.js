@@ -292,7 +292,8 @@ const chat = createChat(panels.chat, {
 });
 
 const tabs = {
-  verify: { show() {}, hide() {} },
+  // Not when he only went to another app for a moment.
+  verify: { show() {}, hide() { if (!document.hidden) verify.leave(); } },
   status: { show() { status.show(); desktop.read(); }, hide: status.hide },
   chat,
   requests: createRequests(panels.requests),
@@ -318,6 +319,7 @@ function select(id, { focus = false, account = null, place = null } = {}) {
   if (id === current) {
     if (id === "settings" && place !== null) tabs.settings.go(place);
     if (!other) return;
+    verify.leave();
     if (location.hash.slice(1) !== hash) history.replaceState(null, "", `#${hash}`);
     if (lastHealth) updateCaptchas(lastHealth);
     heartbeat.now();

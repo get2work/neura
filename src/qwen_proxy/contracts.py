@@ -524,7 +524,8 @@ class ChatRequest:
     re-runs (the backend makes one when it is None). ``prompt_style`` is ``labeled`` or ``user``
     (``payload.prompt_style``; None = QWEN_PROXY_PROMPT_STYLE when the prompt is built).
     ``hold`` is asked before a backup model takes over from ``model``: True raises the error instead, as another account
-    takes the turn with the same model. ``all_files``: the turn came from another account, whose chat has every file of
+    takes the turn with the same model. ``gone``: the error ``model`` has already ended with on this account in this request, so it is
+    not sent again and a backup model is next. ``all_files``: the turn came from another account, whose chat has every file of
     the conversation, so one that cannot be attached is an error, not a note in the prompt, and so is a prompt that is too
     long. ``preface`` is system text of the proxy's own at the start of every new chat's prompt, never of a follow-up; it
     is not one of ``messages``, by which chat reuse knows the conversation. ``carry`` (from ``server.moving``) gives what a new
@@ -558,6 +559,7 @@ class ChatRequest:
     on_leave: Callable[[str, str], None] | None = field(default=None, compare=False, repr=False)
     sends: Any = field(default=None, compare=False, repr=False)
     hold: Callable[[QwenError], bool] | None = field(default=None, compare=False, repr=False)
+    gone: QwenError | None = field(default=None, compare=False, repr=False)
     all_files: bool = False
     preface: str | None = None
     carry: Callable[[], Awaitable[Any]] | None = field(default=None, compare=False, repr=False)

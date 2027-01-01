@@ -43,6 +43,7 @@ from starlette.datastructures import UploadFile
 from .. import accounts, ending, phone_alert, waits
 from ..account_runtime import DEFAULT_WEB, RUNTIMES, Chosen, CodeRuntime, DefaultWeb, WebAccount, not_for_this_caller, web_of
 from ..attachments import check_messages
+from ..captcha_view import VIEW
 from ..contracts import (
     ASPECT_RATIOS,
     ChatBackend,
@@ -655,10 +656,17 @@ async def _device_events(request: ChatRequest, backend: ChatBackend) -> AsyncIte
         await _aclose(events)
 
 
-def _has_backup(model: str, chat_type: str) -> bool:
+def _backups(model: str, chat_type: str) -> tuple[str, ...]:
+    """The backup models that may answer at a limit of ``model``."""
     from ..fallback import plan
 
-    return plan(model, settings=get_settings(), chat_type=chat_type).has_next("rate_limit")
+    found = plan(model, settings=get_settings(), chat_type=chat_type)
+    return found.backups if found.has_next("rate_limit") else ()
+
+
+async def _raising(exc: QwenError) -> AsyncIterator[StreamEvent]:
+    raise exc
+    yield  # a turn that ended before its first event
 
 
 def _incomplete() -> QwenError:
@@ -877,9 +885,13 @@ class _Raised:
     error: BaseException
 
 
-# Qwen Code's turn after the web route stalled, in the stream already begun: (the stall, the stream's id and model,
-# whether a role went out, whether reasoning went out) -> its frames.
-Rescue = Callable[[UpstreamStalled, dict[str, str], bool, bool], AsyncIterator[Any]]
+# Qwen Code's turn after the web route stalled or could not take it, in the stream already begun: (the stall or error, the
+# stream's id and model, whether a role went out, whether reasoning went out) -> its frames.
+Rescue = Callable[[Any, dict[str, str], bool, bool], AsyncIterator[Any]]
+
+
+def _stalled(error: BaseException) -> bool:
+    return isinstance(error, UpstreamStalled) and not error.output
 
 
 async def _before_reasoning(frames: AsyncIterator[Any], marker: str) -> AsyncIterator[Any]:
@@ -906,9 +918,10 @@ def _reasons(value: Any) -> bool:
 
 
 async def _sse_body(pump: _EventPump, first: Any, renderer: _ChatChunks | _TextChunks, *,
-                    start: bool = True, rescue: Rescue | None = None, late: bool = False) -> AsyncIterator[Any]:
+                    start: bool = True, rescue: Rescue | None = None, late: bool = False,
+                    rescues: Callable[[BaseException], bool] = _stalled) -> AsyncIterator[Any]:
     """``late``: the role goes out with the first event, not before. Until then the turn can go to another account, and
-    the client has got nothing of a reply: only the headers and keep-alive comments."""
+    the client has got nothing of a reply: only the headers and keep-alive comments. ``rescues``: after which errors ``rescue`` goes on."""
     waits = start and late and first is _WAITING
     try:
         if waits:
@@ -927,7 +940,7 @@ async def _sse_body(pump: _EventPump, first: Any, renderer: _ChatChunks | _TextC
                     yield _KEEPALIVE
             if item is _END or isinstance(item, (ErrorEvent, _Raised)):
                 error = _incomplete() if item is _END else item.error
-                if rescue is not None and isinstance(error, UpstreamStalled) and not error.output:
+                if rescue is not None and rescues(error):
                     # Nothing of the answer went out: Qwen Code may take the turn on in this stream.
                     head = {key: renderer.base[key] for key in ("id", "model")}
                     reasoned = bool(getattr(renderer, "reasoned", False))
@@ -953,7 +966,7 @@ async def _sse_body(pump: _EventPump, first: Any, renderer: _ChatChunks | _TextC
 
 async def _sse(
     events: AsyncIterator[StreamEvent], renderer: _ChatChunks | _TextChunks, answering: _Answering | None = None,
-    rescue: Rescue | None = None,
+    rescue: Rescue | None = None, rescues: Callable[[BaseException], bool] = _stalled,
 ) -> StreamingResponse:
     """Preflight, then commit to SSE (spec §3.3). ``X-Qwen-Model`` names the model answering at that moment;
     the final chunk's ``qwen_model`` names the one that finished (a refusal can switch it later). ``rescue``: see
@@ -970,7 +983,7 @@ async def _sse(
         raise
     headers = {**SSE_HEADERS, **(answering.header() if answering is not None else {})}
     late = answering is not None and answering.account is not None
-    return StreamingResponse(_sse_body(pump, first, renderer, rescue=rescue, late=late), media_type="text/event-stream",
+    return StreamingResponse(_sse_body(pump, first, renderer, rescue=rescue, late=late, rescues=rescues), media_type="text/event-stream",
                              headers=headers)
 
 
@@ -1366,7 +1379,9 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                     for turn in turns:
                         turn.cancel()
                     app.state.ui.live.cancel()
+                    VIEW.end("off")
                     await write_records(RECORDS_SECONDS)  # first: the process may be ended before the rest is done
+                    await VIEW.close()
         finally:
             if settings.ui:
                 eventlog.uninstall()
@@ -1749,11 +1764,12 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             await moving.first_known(chosen, rules)
             if role_sent:
                 rules = replace(rules, on=False)  # part of the reply is out: only where the conversation is
-            turn = moving.Moving(chosen, rules, Ask(ref.base, backup=_has_backup(ref.base, chat_type)), messages,
+            backups = _backups(ref.base, chat_type)
+            turn = moving.Moving(chosen, rules, Ask(ref.base, backup=bool(backups)), messages, backups=backups,
                                  request=asked_turn, prepare=prepared_on, run=run,
                                  enter=lambda member: _note_account(member.runtime, one_of=True), reach=reach, answering=_Answering(ref.base))
             if of_group is not None:
-                of_group.web, turn.from_code = turn, bool(of_group.troubles)
+                of_group.web, turn.from_code, turn.code_next = turn, bool(of_group.troubles), of_group.left_out
             await turn.begin()
             return turn.events(), turn.answering
 
@@ -1781,15 +1797,31 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                 async for frame in frames:
                     yield frame
 
-        async def code_frames(stall: UpstreamStalled, head: dict[str, str], role: bool,
+        async def again_frames(head: dict[str, str] | None, started: bool) -> AsyncIterator[Any]:
+            """The web route once more (``again``) in a stream that began already, here or with Qwen Code's empty replies."""
+            assert of_group is not None and of_group.web is not None
+            renderer = _ChatChunks(model, reasoning=reasoning)
+            renderer.base.update(head or {})
+            renderer.answering = of_group.web.answering
+            async with contextlib.aclosing(_sse_body(
+                    _EventPump(of_group.again()), _WAITING, renderer, start=not started, late=True)) as frames:
+                async for frame in frames:
+                    yield frame
+
+        async def code_frames(stall: QwenError, head: dict[str, str], role: bool,
                               reasoned: bool) -> AsyncIterator[Any]:
             """Qwen Code's turn after the web route stalled twice, in the web route's stream (its id and model, no
             second role; after the web route's reasoning, a ``[switched to code/MODEL]`` line before Qwen Code's,
-            as the web route marks its own resends); the stall's error frame when Qwen Code does not take it."""
+            as the web route marks its own resends); the stall's error frame when Qwen Code does not take it. Also after
+            no web account could take the turn (``takes_over``): then the web route ends it when Qwen Code does not."""
             from ..code.router import _beats
 
-            turn = asyncio.ensure_future(_code_turn(request, body, ref, messages, backend, chosen, None, of_group,
-                                                    stalled=True, continues=(head, role)))
+            stalled = _stalled(stall)
+            if not stalled:
+                assert of_group is not None
+                of_group.web_over()
+            turn = asyncio.ensure_future(_code_turn(request, body, ref, messages, backend, chosen, None if stalled else again_frames,
+                                                    of_group, stalled=stalled, continues=(head, role)))
             served = None
             try:
                 async for beat in _beats(turn):
@@ -1800,9 +1832,18 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                 yield _DONE
                 return
             except Exception as exc:
+                if not stalled:
+                    yield sse_error_frame(exc)
+                    yield _DONE
+                    return
                 log.warning("Qwen Code could not take the turn the web route stalled on: %s", classify(exc).message)
             finally:
                 turn.cancel()  # the client left while it waited
+            if served is None and not stalled:
+                async with contextlib.aclosing(again_frames(head, role)) as frames:
+                    async for frame in frames:
+                        yield frame
+                return
             if served is None:
                 yield sse_error_frame(stall)
                 yield _DONE
@@ -1826,21 +1867,46 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                 raise stall
             return served
 
+        def code_is_next(exc: BaseException) -> bool:
+            return of_group is not None and of_group.takes_over(exc)
+
+        async def after_web() -> Response | None:
+            """Qwen Code's turn after no web account could take it, before anything went out."""
+            assert of_group is not None
+            of_group.web_over()
+            return await _code_turn(request, body, ref, messages, backend, chosen, again_frames if stream else None, of_group)
+
         served = await _code_turn(request, body, ref, messages, backend, chosen, web_frames if stream else None, of_group)
         if served is not None:
             return served
-        events, answering = await (web_turn() if of_group is None else of_group.then(web_turn))
+        try:
+            events, answering = await (web_turn() if of_group is None else of_group.then(web_turn))
+        except QwenError as exc:
+            if of_group is None or of_group.web is None or not code_is_next(exc):
+                raise
+            events, answering = _raising(exc), of_group.web.answering
         if stream:
             renderer = _ChatChunks(model, reasoning=reasoning)
             renderer.answering = answering
             try:
-                return await _sse(events, renderer, answering, code_frames)
+                return await _sse(events, renderer, answering, code_frames, lambda exc: _stalled(exc) or code_is_next(exc))
             except UpstreamStalled as exc:
                 return await after_stall(exc)
+            except QwenError as exc:
+                if of_group is None or not code_is_next(exc):
+                    raise
+                return await after_web() or await _sse(of_group.again(), renderer, answering)
         try:
             reply = await _collect_while_connected(request, events)
         except UpstreamStalled as exc:
             return await after_stall(exc)  # nothing went out yet, whatever the backend had passed on
+        except QwenError as exc:
+            if of_group is None or not code_is_next(exc):
+                raise
+            served = await after_web()
+            if served is not None:
+                return served
+            reply = await _collect_while_connected(request, of_group.again())
         message: dict[str, Any] = {
             "role": "assistant", "content": reply.text or None,
             "reasoning_content": ("".join(reply.reasoning) or None) if reasoning else None,
