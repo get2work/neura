@@ -61,6 +61,8 @@ export NEURA_BROWSER=1
 
 </details>
 
+**Freebuff** is an optional third source, off by default. It needs your own account, and you should ask Freebuff first: [read this before you switch it on](docs/PROVIDERS.md#freebuff).
+
 **Desktop:** Press `Ctrl+C`, then [install the Windows or macOS launcher](docs/desktop.md). It uses saved settings, not terminal overrides.
 
 ## Connect a client

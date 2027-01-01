@@ -3,7 +3,7 @@
 // Pure helpers, so the strip, the overview, the Models tab, the chat and the Requests tab all read them the same way.
 
 import { el, setText } from "./dom.js";
-import { isLocal, localRequest } from "./provider_data.js";
+import { isFreebuff, isLocal, sourceOf } from "./provider_data.js";
 
 export const MODEL_LIMIT = "model_quota_exhausted";
 
@@ -17,10 +17,10 @@ export function modelLimits(usage) {
   return list.filter((entry) => entry && typeof entry.model === "string" && entry.model && !isLocal(entry.model) && entry.exhausted !== false);
 }
 
-/** The Qwen model an id asks for ("qwen4-max-thinking@rt" -> "qwen4-max"); null for Code and local models. */
+/** The Qwen model an id asks for ("qwen4-max-thinking@rt" -> "qwen4-max"); null for Code, local and Freebuff models. */
 export function baseOf(id) {
   const value = String(id ?? "").trim().toLowerCase().replace(/^qwen\//, "");
-  if (!value || value.startsWith("code/") || isLocal(value)) return null;
+  if (!value || value.startsWith("code/") || isLocal(value) || isFreebuff(value)) return null;
   return value.split("@")[0].replace(EFFORT, "");
 }
 
@@ -100,7 +100,7 @@ export function anyDue(limits, now = Date.now()) {
 
 /** A Requests-tab row refused by a model limit: {model, message}, else null. The row's error is "CODE: message". */
 export function rowLimit(req) {
-  if (localRequest(req)) return null;
+  if (sourceOf(req) !== "qwen") return null;
   const error = String(req?.error ?? "");
   if (!error.startsWith(`${MODEL_LIMIT}:`) && req?.error_code !== MODEL_LIMIT) return null;
   const message = error.startsWith(`${MODEL_LIMIT}:`) ? error.slice(MODEL_LIMIT.length + 1).trim() : error;

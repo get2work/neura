@@ -48,7 +48,7 @@ export function createTokenTotals() {
   const body = el("div");
   const node = el("section", { class: "token-totals", "aria-labelledby": "token-totals-title", hidden: true },
     el("div", { class: "section-head" }, el("h3", { id: "token-totals-title", text: "Tokens" }),
-      el("span", { class: "muted small", text: "As Qwen reported them, for all accounts. Local models are not counted." }), note, el("span", { class: "spacer" }), exactButton),
+      el("span", { class: "muted small", text: "As Qwen reported them, for all accounts. Only requests to Qwen are counted." }), note, el("span", { class: "spacer" }), exactButton),
     body);
 
   function count(n) {

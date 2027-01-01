@@ -416,7 +416,7 @@ document.addEventListener("keydown", (event) => {
 
 TABS.forEach((id, index) => register({
   id: `go-${id}`, group: "Go to", label: tabButtons[index].dataset.label, iconName: tabButtons[index].dataset.icon,
-  keywords: id === "providers" ? "qwen status concurrency throughput plan performance"
+  keywords: id === "providers" ? "qwen freebuff status concurrency throughput plan performance"
     : id === "local" ? "inference local models mlx gguf vllm managed server download performance"
     : id === "status" ? "status health checks" : id === "chats" ? "history prune delete" : id === "accounts" ? "accounts groups rotation login" : id,
   run: () => select(id, { focus: true }),

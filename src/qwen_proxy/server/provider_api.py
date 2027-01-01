@@ -32,7 +32,7 @@ def _recent(provider: str) -> dict[str, Any]:
 def _dashboard(registry: Registry) -> dict[str, Any]:
     settings = asdict(registry.choices)
     providers = [{"id": key, **adapter.profile(registry.choices), **_recent(key),
-                  "concurrency": {"active": adapter.active, "limit": settings[key + "_concurrency"]}}
+                  "concurrency": {"active": adapter.active, "limit": settings.get(key + "_concurrency", 1)}}
                  for key, adapter in registry.adapters.items()]
     return {"settings": settings, "providers": providers}
 

@@ -163,6 +163,12 @@ def model_error(model: object) -> str | None:
     return None
 
 
+def own_provider(model: str) -> str | None:
+    """The provider of a model that is not Qwen's."""
+    prefix, slash, _ = model.partition("/")
+    return prefix if slash and prefix in ("local", "freebuff") else None
+
+
 def catalog_ids(body: dict) -> list[str]:
     cards = body.get("data") if isinstance(body, dict) else None
     if not isinstance(cards, list) or body.get("error") is not None or body.get("partial"):
@@ -172,7 +178,8 @@ def catalog_ids(body: dict) -> list[str]:
         if not isinstance(card, dict) or model_error(card.get("id")):
             continue
         model = card["id"]
-        if model.startswith("local/") == (card.get("owned_by") == "local"):
+        owner = card.get("owned_by")
+        if own_provider(model) == (owner if owner in ("local", "freebuff") else None):
             ids.append(model)
     return ids
 
@@ -188,7 +195,9 @@ def local_failure(model: str, exc: Exception) -> str:
 
 
 async def local_model_error(api: str, model: str, http: Callable[..., Awaitable[dict]] | None = None) -> str | None:
-    """Never accept a stale mixed catalog or send a local prompt unchecked."""
+    """Never accept a stale mixed catalog or send a local prompt unchecked. For Freebuff too, which is asked for without Qwen."""
+    if own_provider(model) == "freebuff":
+        return await _freebuff_error(api, model, http)
     url = api + "/models?provider=local"
     try:
         if http is None:
@@ -199,6 +208,19 @@ async def local_model_error(api: str, model: str, http: Callable[..., Awaitable[
         return f"Cannot check the local model catalog: {str(exc) or type(exc).__name__}. No prompt was sent."
     if model not in catalog_ids(body):
         return f"Local model {model!r} is not active. Check the local model settings and list_qwen_models."
+    return None
+
+
+async def _freebuff_error(api: str, model: str, http: Callable[..., Awaitable[dict]] | None) -> str | None:
+    url = api + "/models?provider=freebuff"
+    try:
+        body = await (request_json("GET", url, timeout=CATALOG_TIMEOUT, allow_redirects=False) if http is None
+                      else http("GET", url, None, CATALOG_TIMEOUT))
+    except Exception as exc:
+        return f"Cannot use {model}: {str(exc) or type(exc).__name__}. Is Freebuff switched on? No prompt was sent."
+    base, at, project = model.partition("@")
+    if base not in catalog_ids(body) or at and not project:
+        return f"Unknown Freebuff model {model!r}. No prompt was sent."
     return None
 
 
@@ -464,11 +486,12 @@ class Agent:
             return AgentResult("", [], 0, "error", error)
         model = self.model.strip()
         local = model.startswith("local/")
-        provider = model if local else "Qwen"
+        own = own_provider(model) is not None
+        provider = model if own else "Qwen"
         # An injected transport owns discovery; QwenTools checks before starting MCP servers.
         post = self._http
         if post is None:
-            if local and (error := await local_model_error(self.api, model)):
+            if own and (error := await local_model_error(self.api, model)):
                 return AgentResult("", [], 0, "error", error)
             post = post_json
         offered = self.offered()
@@ -505,7 +528,7 @@ class Agent:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                if local:
+                if own:
                     error = local_failure(model, exc)
                 else:
                     error = str(exc) if not isinstance(exc, (KeyError, IndexError, TypeError)) else "malformed answer"

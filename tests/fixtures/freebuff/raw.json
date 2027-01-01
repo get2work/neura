@@ -1,0 +1,13 @@
+[
+{"v":1,"status":"running","error":null,"events":[{"id":"7634835135","kind":"user","payload":{"prompt":"Raw format test. Reply with exactly this and nothing else:\n## Test\nA line with `inline code`, **bold** and a backslash C:\\temp.\n```json\n{\"path\": \"C:\\\\temp\\\\a.txt\", \"quote\": \"he said \\\"hi\\\"\"}\n```","senderUserId":"<senderUserId>"}},{"id":"7634835666","kind":"event","payload":{"type":"start","messageHistoryLength":0}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[],"questions":[],"preview":{"base":"7634835666","attempt":"7634835666","parts":[]}},
+{"v":1,"status":"running","error":null,"events":[],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634841134","kind":"chunk","payload":{"type":"reasoning_chunk","chunk":"The user wants an exact reply. Just output it verbatim.","agentId":"main-agent","ancestorRunIds":[]}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634841142","kind":"chunk","payload":"## Test\nA line with `inline code`, **bold** and a backslash C:\\temp.\n```json\n{\"path\": \"C:\\\\temp\\\\a.txt\", \"quote\": \"he said \\\"hi\\\"\"}\n```"}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634841154","kind":"metrics","payload":{"compactions":[],"usage":{"inputTokens":10633,"cachedInputTokens":3200,"outputTokens":62,"reasoningOutputTokens":13,"totalTokens":10695},"context":{"compactionThresholdTokens":300000,"usedTokens":10695}}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634841171","kind":"metrics","payload":{"compactions":[],"usage":{"inputTokens":10633,"cachedInputTokens":3200,"outputTokens":62,"reasoningOutputTokens":13,"totalTokens":10695},"context":{"compactionThresholdTokens":300000,"usedTokens":10695},"costUsd":0}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634841176","kind":"event","payload":{"type":"finish","agentId":"freebuff-desktop-thread-local-v3","totalCost":0}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[],"questions":[],"preview":{"base":"7634841176","attempt":"7634835666","parts":[]}},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634841596","kind":"turn_review","payload":{"pending":true}}],"questions":[]},
+{"v":1,"status":"completed","error":null,"events":[],"questions":[]}
+]

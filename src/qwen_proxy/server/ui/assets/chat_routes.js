@@ -3,7 +3,7 @@ import { el, fill, poller, setText } from "./dom.js";
 import { openDialog } from "./dialog.js";
 import { bindings, bound, eligible, idOK, label } from "./local_devices.js";
 import { peerID } from "./pairing.js";
-import { isLocal } from "./provider_data.js";
+import { isFreebuff, isLocal } from "./provider_data.js";
 
 const MODEL_KEY = "qwen-proxy.chat.model";
 const CHOOSE_LOCAL = "local/"; // Remember Local, never consent to a remote destination.
@@ -240,7 +240,8 @@ export function chatRoutes({ auth, kept, clear, changed }) {
       if (!response.ok) throw new Error(info?.error?.message ?? `HTTP ${response.status}`);
       for (const item of info?.data ?? []) {
         const id = item?.id;
-        if (!id || typeof id !== "string" || isLocal(id) || item.owned_by === "local") continue;
+        // This tab speaks of Qwen's limits, captchas and files, none of which hold for Freebuff.
+        if (!id || typeof id !== "string" || isLocal(id) || isFreebuff(id) || item.owned_by === "local") continue;
         cards.set(id, item);
       }
       models = [...cards.keys()].filter((id) => !id.startsWith("qwen/") || !cards.has(id.slice(5)));

@@ -1,7 +1,8 @@
-// Providers tab: cached Qwen status and the extra limit on simultaneous requests.
+// Providers tab: cached Qwen status, the extra limit on simultaneous requests, and the Freebuff card.
 import { get, post } from "./api.js";
 import { el, fill, setText, setBadge, stateBox, fmtDuration, fmtTime, fmtInt } from "./dom.js";
 import { field } from "./dialog.js";
+import { createFreebuff } from "./freebuff.js";
 import { throughput, usageKind } from "./provider_data.js";
 
 const AUTH = { __proto__: null, ready: "Signed in", signed_out: "Signed out" };
@@ -18,7 +19,7 @@ export function createProviders(panel, { usage, showModels }) {
   let unconfirmed = false;
   const state = stateBox();
   const updated = el("span", { class: "muted small" });
-  const refresh = el("button", { id: "providers-refresh", type: "button", class: "btn", text: "Refresh status", onclick: () => load() });
+  const refresh = el("button", { id: "providers-refresh", type: "button", class: "btn", text: "Refresh status", onclick: show });
   const auth = el("span");
   const message = el("p", { class: "panel-sub" });
   const status = el("dl", { class: "kv" });
@@ -43,7 +44,8 @@ export function createProviders(panel, { usage, showModels }) {
       el("h3", { text: "Recent Qwen requests" }), performance,
       el("p", { class: "panel-sub", text: "Times include failures. Speed is output tokens divided by total time on the last successful chat in Requests." }),
       errors, el("div", { class: "toolbar" }, link("requests", "Requests"), link("logs", "Logs"))));
-  panel.append(el("div", { class: "panel-head" }, el("h2", { text: "Providers" }), link("local", "Local models"), el("span", { class: "spacer" }), updated, refresh), state.node, content);
+  const freebuff = createFreebuff();
+  panel.append(el("div", { class: "panel-head" }, el("h2", { text: "Providers" }), link("local", "Local models"), el("span", { class: "spacer" }), updated, refresh), state.node, content, freebuff.node);
 
   function update(row, requests) {
     const { usage, concurrency, capabilities, timing } = row;
@@ -125,5 +127,11 @@ export function createProviders(panel, { usage, showModels }) {
       if (!panel.hidden && panel.contains(focus) && document.activeElement === document.body) focus.focus();
     }
   }
-  return { show: () => load(), hide() {}, unsaved: () => (writing || changed()) && "changes in Providers" };
+
+  function show() {
+    load();
+    freebuff.show();
+  }
+
+  return { show, hide: freebuff.hide, unsaved: () => (writing || changed()) && "changes in Providers" };
 }

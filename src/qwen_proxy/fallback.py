@@ -123,6 +123,8 @@ def _check_base(model: str, where: str) -> str:
     if model and parse_model_id(model) != ModelRef(base=model):
         raise ValueError(f"{where}: write the base model id, not {model!r}; "
                          "variant suffixes and @project are taken from the requested model")
+    if model.lower().startswith("freebuff/"):
+        raise ValueError(f"{where}: Freebuff is never a backup, and has none")
     if not _MODEL_ID.fullmatch(model):
         raise ValueError(f"{where}: {model!r} is not a model id")
     return model

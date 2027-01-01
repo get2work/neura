@@ -90,6 +90,7 @@ from ..nodes import members as nodes
 from ..projects import ProjectDetails, ProjectRef
 from ..providers import scope as provider_scope
 from ..providers.errors import ProviderError
+from ..providers.freebuff import check_caller, is_freebuff
 from ..providers.registry import Registry, check_local, selector
 from ..rotation import Ask, Member, moving_groups
 from ..settings import check_settings, display_url, get_settings
@@ -1439,6 +1440,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
 
         closing = {asyncio.ensure_future(work): what for what, work in (
             ("the local assistant", MLX.close()), ("local inference", providers.local.close()),
+            ("Freebuff's window", providers.freebuff.close()),
             ("the phone alerts", phone_alert.close()), ("the connections to paired devices", nodes_client.close()),
             ("the turns of paired devices", node_peer.close(app)),
             ("the added accounts", added_accounts()), ("the Qwen backend", web()), ("the Qwen Code route", qwen_code()))}
@@ -1607,6 +1609,10 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             return {"object": "list", "data": providers.local.cards()}
         if selected and selected not in providers.adapters:
             raise ModelUnavailable("Unknown provider.")
+        if selected == "freebuff":
+            eventlog.note(provider=selected)
+            check_caller(request, body)
+            return {"object": "list", "data": providers.freebuff.cards()}
         mixed = not selected and _trusted_caller(request, reads=True)
         try:
             ids, backend = await model_ids(request)
@@ -1614,7 +1620,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             raise
         except Exception:
             # A broken Qwen startup must not hide a working local model from the picker.
-            if not mixed or not providers.local.cards():
+            if not mixed or not (providers.local.cards() or providers.freebuff.cards()):
                 raise
             log.warning("Qwen catalog unavailable; listing built-in and local models")
             ids, backend = list(FALLBACK_MODELS), None
@@ -1622,6 +1628,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         cards = _model_cards(ids, backend, with_projects=True)
         if mixed:
             cards.extend(providers.local.cards())
+            cards.extend(providers.freebuff.cards())
         return {"object": "list", "data": cards}
 
     @app.get("/v1/models/{model_id:path}")
@@ -1636,6 +1643,13 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                 if card["id"] == name:
                     return card
             raise ModelUnavailable("Local model not available.")
+        if provider == "freebuff":
+            check_caller(request, body)
+            base, at, project = model_id.partition("@")
+            for card in providers.freebuff.cards():
+                if card["id"] == base and (project or not at):
+                    return {**card, "id": model_id}
+            raise ModelUnavailable("Unknown Freebuff model.")
         ref = parse_model_id(name)
         if ref.project is not None and not ref.project:
             raise ModelUnavailable("The model id ends with '@' but names no project.")
@@ -1979,7 +1993,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
     app.state.tool_bridge = ToolBridge(local_ready=local_ready, turn=partial(paired_mcp.turn, app.state))
 
     def qwen_only(request: Request, body: dict[str, Any]) -> None:
-        if selector(request, body) not in (None, "qwen"):
+        if selector(request, body) not in (None, "qwen") or get_settings().freebuff and is_freebuff(body.get("model")):
             raise InvalidRequest("Only Qwen supports this endpoint.")
         eventlog.note(provider="qwen")
 

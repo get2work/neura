@@ -13,6 +13,7 @@ Neura is independent of Qwen. Review the [disclaimer](#disclaimer) and [security
 - **OpenAI-compatible API on your own Qwen account.** Chat completions with streaming, reasoning (`reasoning_content`), web search and Qwen's other chat modes, picked by [model suffix](#models). By default Qwen web requests run in a real Chrome tab on chat.qwen.ai, signed in with your login.
 - **[Qwen Code route](#qwen-code-route).** With a Plus or Pro plan, agent turns can go to Qwen Code's API (api.qwen.ai) instead: no browser and no captcha.
 - **[Local models](#local-models).** Run chat here or on a [paired computer](#pair-a-mac-and-a-z13). Choose `local/<slug>` explicitly; a failed local turn never goes to Qwen.
+- **[Freebuff](#freebuff).** One more source, off by default: Freebuff's own Chat page in a separate Chrome, where you sign in yourself. Choose `freebuff/chat` explicitly. Ask Freebuff before you use it.
 - **[Tool calling](#tool-calling)** for OpenAI clients (`tools` / `tool_calls`).
 - **[Dashboard](#dashboard)** at `http://127.0.0.1:8090/ui`: limits and health, requests with a timing breakdown, logs, projects, chats, MCP servers, models and settings, in light or dark mode, with a built-in chat.
 - **[File attachments](#file-attachments)** in chat requests: PDF, Word, Excel, PowerPoint, text and code files and images, uploaded to Qwen for you.
@@ -52,6 +53,7 @@ neura --version
 
 - **Local inference:** To skip browser startup, set `$env:NEURA_BROWSER = "0"` in PowerShell or `export NEURA_BROWSER=0` in a POSIX shell. Run `neura`, open **Local models** on the printed dashboard and [connect or start an engine](#local-models). Use its exact `local/<slug>` ID. This setting does not disable networking.
 - **Qwen web:** Run `neura warmup`, sign in at chat.qwen.ai in the indicated Chromium-based browser and leave it open. Then run `neura`. See [Qwen Code](#qwen-code-route) for the optional agent route.
+- **Freebuff:** Off by default. Read [what to know first](PROVIDERS.md#before-you-use-freebuff), then switch it on under **Providers** on the dashboard. Its model is `freebuff/chat`.
 
 **Connect a client.** Check the printed port, then open `http://127.0.0.1:8090/ui` or query `GET /v1/models`. For an OpenAI-compatible client:
 
@@ -70,7 +72,7 @@ Try a [first request](#first-run). For [MCP clients](#use-qwen-from-other-agents
 ## Contents
 
 - **Start here:** [How it works](#how-it-works) · [Common tasks](#common-tasks) · [Disclaimer](#disclaimer) · [Install](#install) · [First run](#first-run) · [Menu bar and notification area](#menu-bar-and-notification-area) · [Use with Enma Studio](#use-with-enma-studio) · [Coming from qwen-portal](#coming-from-qwen-portal) · [Updates](#updates)
-- **Features:** [Dashboard](#dashboard) · [Local models](#local-models) · [Qwen Code route](#qwen-code-route) · [Usage and limits](#usage-and-limits) · [Login and tokens](#login-and-tokens) · [Captchas](#captchas) · [Running unattended](#running-unattended) · [When Qwen stalls](#when-qwen-stalls) · [Qwen Projects](#qwen-projects) · [Chat reuse](#chat-reuse) · [Chat titles and cleanup](#chat-titles-and-cleanup) · [Prompt style](#prompt-style) · [Tool calling](#tool-calling) · [Local assistance (llama.cpp and MLX-VLM)](#local-assistance) · [Backup models and refusals](#backup-models-and-refusals) · [Running several agents at once](#running-several-agents-at-once) · [File attachments](#file-attachments) · [Images, video and speech](#images-video-and-speech) · [MCP](#mcp): [Connect an agent over HTTP](#use-qwen-from-other-agents) / [Let Qwen use tools](#let-qwen-use-tools) · [Security](#security) · [Recommended Qwen account settings](#recommended-qwen-account-settings)
+- **Features:** [Dashboard](#dashboard) · [Local models](#local-models) · [Freebuff](#freebuff) · [Qwen Code route](#qwen-code-route) · [Usage and limits](#usage-and-limits) · [Login and tokens](#login-and-tokens) · [Captchas](#captchas) · [Running unattended](#running-unattended) · [When Qwen stalls](#when-qwen-stalls) · [Qwen Projects](#qwen-projects) · [Chat reuse](#chat-reuse) · [Chat titles and cleanup](#chat-titles-and-cleanup) · [Prompt style](#prompt-style) · [Tool calling](#tool-calling) · [Local assistance (llama.cpp and MLX-VLM)](#local-assistance) · [Backup models and refusals](#backup-models-and-refusals) · [Running several agents at once](#running-several-agents-at-once) · [File attachments](#file-attachments) · [Images, video and speech](#images-video-and-speech) · [MCP](#mcp): [Connect an agent over HTTP](#use-qwen-from-other-agents) / [Let Qwen use tools](#let-qwen-use-tools) · [Security](#security) · [Recommended Qwen account settings](#recommended-qwen-account-settings)
 - **Reference:** [Configuration](#configuration) · [CLI](#cli) · [Endpoints](#endpoints) · [Models](#models) · [Errors](#errors) · [Troubleshooting](#troubleshooting) · [Development](#development) · [Credits](#credits) · [License](#license)
 
 ## How it works
@@ -83,6 +85,7 @@ flowchart LR
     proxy <-->|"local/slug"| engine["Local inference engine"]
     proxy <-->|"web route (default)"| tab["Your Chrome tab<br/>chat.qwen.ai"]
     proxy <-->|"Qwen Code route<br/>QWEN_CODE_MODE"| code["api.qwen.ai"]
+    proxy <-->|"freebuff/chat (off by default)"| freebuff["A Chrome of its own<br/>freebuff.com"]
 ```
 
 | Route | How it reaches Qwen | Counts against | Captchas |
@@ -101,6 +104,7 @@ flowchart LR
 | Deal with a captcha | Solve it in the Chrome window that came forward | [Captchas](#captchas) |
 | Solve a captcha while I am not at the computer | At the computer, tick **Captchas on your phone** on the dashboard's Verification page | [Solve it from your phone](#solve-it-from-your-phone) |
 | Check my Qwen account setup | `neura doctor` | [Recommended Qwen account settings](#recommended-qwen-account-settings) |
+| Use Freebuff as one more source | Read what to know first, then **Providers → Freebuff** on the dashboard | [Freebuff](PROVIDERS.md#freebuff) |
 | Use several Qwen accounts | **Add account** on the dashboard's Accounts page | [Several Qwen accounts](ACCOUNTS.md) |
 | Use the Qwen accounts of my other computer | Pair the two, allow it there, and make this one the main node on the Accounts page | [Accounts of another device](ACCOUNTS.md#accounts-of-another-device) |
 | See my plan, weekly limit and credits | The dashboard's top bar, or `neura usage` | [Usage and limits](#usage-and-limits) |
@@ -127,7 +131,7 @@ flowchart LR
 
 **No warranty.** The software is provided "AS IS", without warranty of any kind (see [LICENSE](../LICENSE)). The authors accept no liability for any loss or damage arising from its use, including lost or suspended accounts and lost or exposed data.
 
-**Your data.** On Qwen routes, prompts, files and tool results go to Qwen and are handled under Qwen's own privacy terms. Local chat goes to the selected engine or authorized peer. Local stdio MCP tools run with your user permissions; review what each server can do and which tools you approve.
+**Your data.** On Qwen routes, prompts, files and tool results go to Qwen and are handled under Qwen's own privacy terms. Local chat goes to the selected engine or authorized peer. Requests for `freebuff/chat` go to Freebuff, which may use them for ads and training; whether you may use it this way is [between you and Freebuff](PROVIDERS.md#before-you-use-freebuff). Local stdio MCP tools run with your user permissions; review what each server can do and which tools you approve.
 
 **Lawful use only.** Use Neura for lawful personal, research, or educational purposes. This disclaimer is not legal advice; if you are unsure whether your use is permitted, consult the applicable terms or a qualified professional.
 
@@ -512,6 +516,21 @@ To use a model on the Z13 from your Mac, open **Local models → Devices** in Ne
 Pair once per direction for model access. This same pairing lets you [copy an MCP server](LOCAL.md#copy-an-mcp-server) to the Z13 or [run tools on the Mac](LOCAL.md#share-mcp-tools). See [permissions, automatic startup, reconnecting and revocation](LOCAL.md#private-devices).
 
 The same pairing can also let the Mac use the Z13's Qwen accounts, for its own requests or in a separate text chat. Both are off until somebody allows them on the Z13 ([which is which](LOCAL.md#qwen-on-separate-computers)).
+
+## Freebuff
+
+[Freebuff](https://freebuff.com) is an AI service with a free plan. Neura can use it through Freebuff's own Chat page, in a separate Chrome window in which you sign in yourself. It is off by default. **Ask Freebuff before you use it**: its terms allow other programs only with its permission, and it can still restrict an account. Read [what to know first](PROVIDERS.md#before-you-use-freebuff), then [set it up](PROVIDERS.md#set-up-freebuff).
+
+- The model is `freebuff/chat`, in a project `freebuff/chat@name`. Only a request that names it goes there. It is never a backup model, and has none.
+- Only for this computer and trusted [WireGuard](#wireguard) peers. Text only. One request at a time; four more can wait.
+- Streaming, [tools](PROVIDERS.md#freebuff-tools) (experimental), [projects](PROVIDERS.md#freebuff-projects) and continued chats work. Requests with tools or results of tools wait until you have confirmed the services that are connected to your Freebuff account, apps and custom MCP servers alike.
+- The Freebuff window may be minimized or covered by others. [Leave it open and signed in](PROVIDERS.md#set-up-freebuff).
+- While a dialog is open in the Freebuff window, or a text of yours is in one of its fields, requests end with `freebuff_busy`, and nothing is sent.
+- A project name in the model works only with **By model id** on the dashboard's **Projects** tab (`QWEN_PROJECT_HEADER`).
+- Nothing is sent again after Send, with one exception: when the answer to a request with tools came whole but is of no use, the conversation can go to Freebuff [a second time](PROVIDERS.md#freebuff-tools), in a new chat. That happens only when it is certain that no service is connected, and it counts toward Freebuff's limits.
+- The login is in `freebuff-browser`, the instructions and confirmations are in `freebuff.json`, both in the settings folder.
+
+What each state means is in [states and errors](PROVIDERS.md#freebuff-states-and-errors), and what was not tested in [what was tried](PROVIDERS.md#what-was-tried-with-freebuff).
 
 ## Qwen Code route
 
@@ -1374,9 +1393,11 @@ Your agent gets three tools:
 
 | Tool | What it does |
 |---|---|
-| `ask_qwen` | One question to Qwen: `prompt`, optional `system` and `model`, and the flags `thinking`, `search` and `include_reasoning`. An unknown model is refused with the list of base models. |
-| `list_qwen_models` | The base models Neura offers, with the default marked. |
-| `qwen_agent` | Hands Qwen a `task` that it may solve with the tools of your [MCP servers](#let-qwen-use-tools) (`max_steps` 1 to 50, default 10; `servers` limits which). Returns the answer and a log of the tool calls. |
+| `ask_qwen` | One question to Qwen: `prompt`, optional `system` and `model`, and the flags `thinking`, `search` and `include_reasoning`. An unknown model is refused with the list of base models. With `model` `freebuff/chat` the question goes to [Freebuff](#freebuff), without `thinking` and `search`. |
+| `list_qwen_models` | The base models Neura offers, with the default marked, and `freebuff/chat` while Freebuff is on. |
+| `qwen_agent` | Hands Qwen a `task` that it may solve with the tools of your [MCP servers](#let-qwen-use-tools) (`max_steps` 1 to 50, default 10; `servers` limits which). Returns the answer and a log of the tool calls. With `model` `freebuff/chat` the task goes to [Freebuff](#freebuff); each step is one message there. |
+
+`ask_qwen` and `qwen_agent` wait 300 seconds for each reply (`QWEN_PROXY_MCP_TIMEOUT`), with the time in a queue. With a `freebuff/` model they wait longer, 1,320 seconds as the settings are: twice `QWEN_PROXY_FREEBUFF_TIMEOUT` and two minutes, or `QWEN_PROXY_MCP_TIMEOUT` when that is longer. The program that calls them can have a shorter limit of its own.
 
 Set `QWEN_PROXY_MCP_MODEL` on the proxy to change the default model and `QWEN_PROXY_MCP_TIMEOUT` to change how long it waits for each reply. When Qwen needs a captcha, the tool result tells the calling agent that a person must solve it in the Chrome window.
 
@@ -1468,7 +1489,7 @@ Approved tools run with your user permissions, so approve only what you would ru
 
 [Pairing](LOCAL.md#pair-in-the-app) doesn't expose either dashboard. You don't need WireGuard to [share tools](LOCAL.md#share-mcp-tools). Use this setting only for separate network access to Neura.
 
-**Off by default.** Enable this only on a trusted private network. **Every device in that network can do everything on the dashboard**: use your paid Qwen account, change settings, open a captcha while [Captchas on your phone](#solve-it-from-your-phone) is on, restart Neura, install the local model, and add MCP servers, which are programs that run on this computer with your user permissions. There is **no extra password**. Use WireGuard and firewall rules that allow only peers you trust with all of that access.
+**Off by default.** Enable this only on a trusted private network. **Every device in that network can do everything on the dashboard**: use your paid Qwen account, change settings, open a captcha while [Captchas on your phone](#solve-it-from-your-phone) is on, send requests to your [Freebuff](#freebuff) account while that is on, restart Neura, install the local model, and add MCP servers, which are programs that run on this computer with your user permissions. There is **no extra password**. Use WireGuard and firewall rules that allow only peers you trust with all of that access.
 
 Use the proxy machine's own private IPv4 address (RFC 1918) and an explicit CIDR prefix (`/24` through `/32`), not a peer's IP or the network address. The examples use `10.77.0.5` and trust the whole `10.77.0.0/24` subnet. Connect both devices in WireGuard first. Substitute the proxy machine's actual tunnel address and a trusted prefix that includes the other device's tunnel IP. `/32` excludes all other devices. Choose one:
 
@@ -1512,7 +1533,7 @@ The `Host` and `Origin` checks protect against websites, not against clients on 
 - **Host check.** By default the primary listener accepts loopback names (`localhost`, `127.0.0.1`, `[::1]`) with the server's port. Other hosts get 403 `forbidden_host` to stop DNS rebinding. `QWEN_PROXY_ALLOWED_HOSTS` and the host of `QWEN_PUBLIC_URL` allow additional names on that listener only.
 - **Origin check.** On the primary listener, a request that carries an `Origin` header (which browsers add for web pages) gets 403 `forbidden_origin` unless the origin is loopback or listed in `QWEN_PROXY_ALLOWED_ORIGINS`. API clients such as curl, the OpenAI SDK and Enma Studio send no `Origin`.
 - **CORS for allowed origins only.** On the primary listener, origins listed in `QWEN_PROXY_ALLOWED_ORIGINS` get CORS: their preflight `OPTIONS` requests are answered and responses carry `Access-Control-Allow-Origin`, so a web page you trust can call the API. Other origins get no CORS headers. Neither the dashboard (`/ui`) nor `/mcp` gets CORS.
-- **Dashboard changes need its session token and its own page.** Every change made through `/ui/api` needs the `X-QP-Token` header, which `/ui/api/session` gives only to the dashboard page's own origin, and a same-origin check. The primary listener requires `Sec-Fetch-Site: same-origin`. The WireGuard listener requires the page's exact `Origin` and accepts `Sec-Fetch-Site` only if absent or `same-origin`. Reads sent by another site's page are refused, and settings that widen access or name a program are read-only there; the WireGuard address, the phone alerts, the local model and the browser are only for this computer and trusted peers, and [Captchas on your phone](#solve-it-from-your-phone) is only for this computer itself. The page sends a strict Content-Security-Policy and cannot be framed.
+- **Dashboard changes need its session token and its own page.** Every change made through `/ui/api` needs the `X-QP-Token` header, which `/ui/api/session` gives only to the dashboard page's own origin, and a same-origin check. The primary listener requires `Sec-Fetch-Site: same-origin`. The WireGuard listener requires the page's exact `Origin` and accepts `Sec-Fetch-Site` only if absent or `same-origin`. Reads sent by another site's page are refused, and settings that widen access or name a program are read-only there; the WireGuard address, the phone alerts, the local model and the browser are only for this computer and trusted peers, and [Captchas on your phone](#solve-it-from-your-phone) and the switch, settings and window of [Freebuff](#freebuff) are only for this computer itself. The page sends a strict Content-Security-Policy and cannot be framed.
 - **One WebSocket.** The only one is for [a captcha on your phone](#solve-it-from-your-phone). It is opened only for the dashboard's own page, on this computer or a trusted WireGuard peer. A WebSocket on any other path is refused.
 - **JSON only.** JSON endpoints refuse any other `Content-Type` with 415 `unsupported_media_type`, so a web page cannot post a form or plain text to them. The only multipart endpoint is `/v1/images/edits`.
 - **No local file paths.** Images are accepted as uploads, `data:` URLs or http(s) URLs, and [file attachments](#file-attachments) only as base64 `data:` URLs, never as paths on your disk. An http(s) URL is downloaded only from public addresses, up to 64 MB. In browser mode the download runs in the chat.qwen.ai tab and does not follow redirects, since their targets cannot be checked there: pass the final URL. In browser-less mode each redirect is checked like the first URL.
@@ -1685,7 +1706,7 @@ These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warni
 </details>
 
 <details>
-<summary><b>Models</b>: reasoning, backup models, context windows, video</summary>
+<summary><b>Models</b>: reasoning, backup models, context windows, video, Freebuff</summary>
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -1696,6 +1717,10 @@ These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warni
 | `QWEN_PROXY_CONTEXT_LENGTH` | none | Context window overrides for `/v1/models`, `model=tokens` pairs: `qwen4-max=962000;*=200000` (`k` and `m` work; `*` = models with no known window) |
 | `QWEN_PROXY_VIDEO_TIMEOUT` | `600` | Seconds to wait for a [video](#video) to render |
 | `QWEN_PROXY_STALL_TIMEOUT` | `120` | Seconds a web chat turn may go without anything usable from Qwen after it started answering; then it is [sent once more](#when-qwen-stalls) in a new chat, and a second stall goes to Qwen Code or fails (`0` = off: wait as long as Qwen keeps the stream open; 0-3600) |
+| `QWEN_PROXY_FREEBUFF` | `0` | `1`: offer Freebuff's chat as the model `freebuff/chat`. A Chrome of its own opens with Freebuff's page, where you sign in yourself. Changed only at this computer itself |
+| `QWEN_PROXY_FREEBUFF_PORT` | `9333` | DevTools port of that Chrome, only on this computer. Used the next time it starts |
+| `QWEN_PROXY_FREEBUFF_TIMEOUT` | `600` | Seconds one answer of Freebuff may take before it is stopped and the request ends with an error |
+| `QWEN_PROXY_FREEBUFF_MAX_CHARS` | `180000` | Longest message to Freebuff; a longer conversation ends with an error. Its page takes 200000 |
 
 </details>
 
@@ -1764,7 +1789,7 @@ These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warni
 | `QWEN_PROXY_MCP_CONFIG` | `~/.neura/mcp.json` | MCP servers whose tools Qwen may use |
 | `QWEN_PROXY_URL` | `http://127.0.0.1:8090` | Unused legacy setting, kept for compatibility. `/mcp` uses the proxy's actual host and port |
 | `QWEN_PROXY_MCP_MODEL` | `qwen4-max` | Default model for `ask_qwen` and `qwen_agent` when the caller omits `model` |
-| `QWEN_PROXY_MCP_TIMEOUT` | `300` | Seconds to wait for each Qwen reply over `/mcp` (`0` = no limit) |
+| `QWEN_PROXY_MCP_TIMEOUT` | `300` | Seconds to wait for each Qwen reply over `/mcp` (`0` = no limit). [Freebuff](#use-qwen-from-other-agents) gets longer |
 | `QWEN_PROXY_MCP_LOG_LEVEL` | `INFO` | Unused legacy setting, kept for compatibility |
 
 </details>
@@ -1789,7 +1814,7 @@ These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warni
 For the following settings, a bad value that reaches the server another way does not stop it:
 
 - a bad backup-model, refusal, context-length or project-name setting turns that feature off with an error in the log;
-- a bad `QWEN_PROXY_MAX_CONCURRENT`, `QWEN_PROXY_MIN_INTERVAL`, `QWEN_PROXY_NEWCHAT_JITTER`, `QWEN_PROXY_MAX_PER_MINUTE`, `QWEN_PROXY_ACCOUNT_GAP`, a `QWEN_PROXY_ROTATE` setting, `QWEN_PROXY_HANDOFF`, `QWEN_PROXY_ACTIVITY`, `QWEN_PROXY_REFUSAL_RETRIES` or `QWEN_PROXY_REFUSAL_UNDO` (a word, or a negative number), or a `QWEN_PROXY_AUTO_LOGIN` other than `off`, `google` or `password`, or a `QWEN_PROXY_ROLLOVER` other than `summary` or `full`, or a `QWEN_CODE_MODE`, `QWEN_CODE_RESERVE` or `QWEN_CODE_MODELS` the Qwen Code route cannot use, is logged as a warning and the default is used. A bad `QWEN_PROXY_ROTATE` itself counts as `0`.
+- a bad `QWEN_PROXY_MAX_CONCURRENT`, `QWEN_PROXY_MIN_INTERVAL`, `QWEN_PROXY_NEWCHAT_JITTER`, `QWEN_PROXY_MAX_PER_MINUTE`, `QWEN_PROXY_ACCOUNT_GAP`, a `QWEN_PROXY_ROTATE` setting, `QWEN_PROXY_HANDOFF`, `QWEN_PROXY_ACTIVITY`, `QWEN_PROXY_REFUSAL_RETRIES` or `QWEN_PROXY_REFUSAL_UNDO` (a word, or a negative number), a `QWEN_PROXY_FREEBUFF` setting, or a `QWEN_PROXY_AUTO_LOGIN` other than `off`, `google` or `password`, or a `QWEN_PROXY_ROLLOVER` other than `summary` or `full`, or a `QWEN_CODE_MODE`, `QWEN_CODE_RESERVE` or `QWEN_CODE_MODELS` the Qwen Code route cannot use, is logged as a warning and the default is used. A bad `QWEN_PROXY_ROTATE` itself counts as `0`.
 
 </details>
 
@@ -1855,7 +1880,7 @@ neura --version
 
 ## Endpoints
 
-[Local inference](PROVIDERS.md#local-requests) supports model lookup, chat and text completions with its own options. The Qwen-specific options and streaming behaviour below do not apply to it.
+[Local inference](PROVIDERS.md#local-requests) supports model lookup, chat and text completions with its own options. The Qwen-specific options and streaming behaviour below do not apply to it. [Freebuff](PROVIDERS.md#freebuff-requests) supports model lookup and chat completions.
 
 | Endpoint | Notes |
 |---|---|
@@ -1878,7 +1903,7 @@ Streaming responses start with a role chunk. If Qwen fails within the first half
 
 ## Models
 
-For trusted callers, `GET /v1/models` also includes the configured external or ready managed [local model](#local-models). Use `GET /v1/models?provider=local` for just that list, without looking up Qwen.
+For trusted callers, `GET /v1/models` also includes the configured external or ready managed [local model](#local-models). Use `GET /v1/models?provider=local` for just that list, without looking up Qwen. While [Freebuff](#freebuff) is on, they also get `freebuff/chat`, and with `QWEN_PROJECT_HEADER=1` its known projects; `?provider=freebuff` gives just those.
 
 For Qwen, `GET /v1/models` lists the live chat.qwen.ai catalog of the account in use, so it depends on who is logged in; guests do not get `qwen4-max`, the default model. If the catalog cannot be read, a built-in list is served instead.
 
@@ -1952,6 +1977,7 @@ Errors use the OpenAI shape:
 | 503 | `captcha_required` | A captcha was not solved in time, or cannot be (headless or browser-less) |
 | 503 | `qwen_blocked` | [Local web cooldown](#captchas); `Retry-After` and `error.scope`, `error.retry_after`, `error.retry_at` |
 | 504 | `upstream_timeout` | Qwen or the browser went silent for too long; "Qwen stalled: ..." when a turn stalled twice ([When Qwen stalls](#when-qwen-stalls)) |
+| 400-504 | `freebuff_…` | See [Freebuff: states and errors](PROVIDERS.md#freebuff-states-and-errors) |
 | 400-503 | `account_…`, `unknown_account`, `unknown_group`, `accounts_unreadable` | See [Several accounts: problems and fixes](ACCOUNTS.md#problems-and-fixes) |
 
 ## Troubleshooting

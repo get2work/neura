@@ -2,7 +2,7 @@
 
 import { get } from "./api.js";
 import { el, setText, setTitle, setBadge, stateBox, trunc, none, poller, fmtTime, fmtFull, fmtDuration, fmtInt, fmtBytes, plural, fill, copyButton } from "./dom.js";
-import { localRequest, throughput, usageKind } from "./provider_data.js";
+import { sourceOf, throughput, usageKind } from "./provider_data.js";
 import { icon } from "./icons.js";
 import { sparkline } from "./charts.js";
 import { rowLimit, limitName } from "./limits.js";
@@ -35,17 +35,19 @@ const VIEWS = [
   ["all", "All", () => true],
   ["errors", "Errors", (req) => statusKind(req) === "bad"],
   ["running", "Running", (req) => !req.status],
-  ["web", "Web chat", (req) => !localRequest(req) && req.backend === "web"],
-  ["code", "Qwen Code", (req) => !localRequest(req) && req.backend === "code"],
-  ["local", "Local", localRequest],
-  // Shown only while some kept request has it (or it is the chosen view).
+  ["web", "Web chat", (req) => sourceOf(req) === "qwen" && req.backend === "web"],
+  ["code", "Qwen Code", (req) => sourceOf(req) === "qwen" && req.backend === "code"],
+  ["local", "Local", (req) => sourceOf(req) === "local"],
+  ["freebuff", "Freebuff", (req) => sourceOf(req) === "freebuff"],
   ["limit", "Model limit", (req) => rowLimit(req) !== null],
 ];
+// Shown only while some kept request has it (or it is the chosen view).
+const RARE = ["freebuff", "limit"];
 
 // Both keyed by values from the server: nothing inherited.
 const CHAT = { __proto__: null, new: ["new", "accent"], reused: ["reused", "ok"], none: ["none", "outline"] };
 // The route that answered a chat request (code/router.py): [badge kind, name in the details].
-const ROUTE = { __proto__: null, local: ["accent", "Local inference"], code: ["accent", "Qwen Code"], web: ["outline", "web (chat.qwen.ai)"] };
+const ROUTE = { __proto__: null, local: ["accent", "Local inference"], freebuff: ["accent", "Freebuff"], code: ["accent", "Qwen Code"], web: ["outline", "web (chat.qwen.ai)"] };
 
 // The timing segments, in the order of the server's timing log line; they and "other" add up to total_ms
 // (timing.Timing.as_dict). The colours are classes (seg-*) on theme variables, in app.css. Optional ones are
@@ -200,7 +202,7 @@ function historyDetail(history) {
 export function createRequests(panel) {
   const search = el("input", { class: "input input-search", type: "search", placeholder: "Filter: model, project, endpoint, error", "aria-label": "Filter requests", "data-shortcut": "/", oninput: applyFilter });
   let view = "all";
-  const viewButtons = VIEWS.map(([value, label]) => el("button", { class: "seg-btn", type: "button", "aria-pressed": String(value === view), "data-value": value, hidden: value === "limit",
+  const viewButtons = VIEWS.map(([value, label]) => el("button", { class: "seg-btn", type: "button", "aria-pressed": String(value === view), "data-value": value, hidden: RARE.includes(value),
     onclick: () => {
       view = value;
       for (const button of viewButtons) button.setAttribute("aria-pressed", String(button.dataset.value === view));
@@ -283,8 +285,8 @@ export function createRequests(panel) {
 
   function cellsFor(row, req) {
     const c = row.cells;
-    const local = localRequest(req);
-    const backend = local ? "local" : req.backend;
+    const source = sourceOf(req);
+    const backend = source === "qwen" ? req.backend : source;
     setText(c.time, fmtTime(req.t));
     setTitle(c.time, fmtFull(req.t));
     setText(c.endpoint, req.endpoint ?? "");
@@ -300,7 +302,7 @@ export function createRequests(panel) {
     c.modelUsed.hidden = !answered;
 
     fill(c.project, req.project ? trunc(req.project, "mono") : none());
-    const [chatText, chatKind] = local ? ["stateless", "outline"] : CHAT[req.chat] ?? [req.chat ?? "", "unknown"];
+    const [chatText, chatKind] = source === "local" ? ["stateless", "outline"] : CHAT[req.chat] ?? [req.chat ?? "", "unknown"];
     setBadge(c.chat, chatText, chatKind);
 
     const kind = statusKind(req);
@@ -310,7 +312,7 @@ export function createRequests(panel) {
     if (limit) setBadge(c.status, "model limit", "warn");
     else setBadge(c.status, lateError ? `stream ${req.error_status}` : req.status ? String(req.status) : "running", kind);
     setTitle(c.status, limit ? `${req.status ?? 429}: Qwen refused ${limitName(limit)} for now; the other models still work` : null);
-    const stalls = local ? 0 : stallsOf(req.timing);
+    const stalls = source === "qwen" ? stallsOf(req.timing) : 0;
     setBadge(c.stall, stalls > 1 ? `${stalls} stalls` : "stalled", "warn");
     setTitle(c.stall, stalls ? `The stall guard ended ${plural(stalls, "attempt")}: Qwen sent nothing usable for too long after its first byte` : null);
     c.stall.hidden = !stalls;
@@ -339,7 +341,9 @@ export function createRequests(panel) {
   }
 
   function detailFor(req) {
-    const local = localRequest(req);
+    const source = sourceOf(req);
+    const local = source === "local";
+    const qwen = source === "qwen";
     const items = [
       ["Request id", req.id ? [el("span", { class: "mono", text: req.id }), copyButton(req.id, "Copy the request id")] : none()],
       ["Time", fmtFull(req.t)],
@@ -353,25 +357,26 @@ export function createRequests(panel) {
       ["Duration", fmtDuration(req.duration_ms) || none("n/a")],
     ];
     if (req.error_status && req.error_status !== req.status) items.push(["Error status", String(req.error_status)]);
-    if (local || req.backend) {
-      const route = local ? ROUTE.local[1] : ROUTE[req.backend]?.[1] ?? req.backend;
+    const backend = qwen ? req.backend : source;
+    if (backend) {
+      const route = ROUTE[backend]?.[1] ?? backend;
       items.push(["Route", req.backend_reason ? `${route}: ${req.backend_reason}` : route]);
     }
-    const account = !local && requestAccount(req);
+    const account = qwen && requestAccount(req);
     if (account) items.push(["Account", account]);
-    if (!local && req.tab) items.push(["Qwen tab at send", tabText(req.tab)]);
+    if (qwen && req.tab) items.push(["Qwen tab at send", tabText(req.tab)]);
     const t = req.timing;
     if (t) {
       items.push(["Time split", timingDetail(t, req.rollover)]);
-      if (!local) items.push(["Thinking mode", t.thinking_mode ? el("span", { class: "mono", text: t.thinking_mode }) : none("not recorded")]);
+      if (qwen) items.push(["Thinking mode", t.thinking_mode ? el("span", { class: "mono", text: t.thinking_mode }) : none("not recorded")]);
       items.push(["Attempts", t.retry_ms ? `${fmtInt(t.attempts)} (${fmtDuration(t.retry_ms)} before the one that counts)` : fmtInt(t.attempts)]);
-      if (!local) items.push(["Captcha wait", t.captcha_ms ? `${fmtDuration(t.captcha_ms)} (inside the phase it interrupted)` : none()]);
+      if (qwen) items.push(["Captcha wait", t.captcha_ms ? `${fmtDuration(t.captcha_ms)} (inside the phase it interrupted)` : none()]);
       items.push(["Characters", `${fmtInt(t.reasoning_chars)} reasoning, ${fmtInt(t.answer_chars)} answer`]);
       if (typeof t.tool_calls === "number") items.push(["Tool calls", fmtInt(t.tool_calls)]);
       if (t.finish_reason) items.push(["Finish reason", el("span", { class: "mono", text: t.finish_reason })]);
-      const stream = !local && streamDetail(t);
+      const stream = qwen && streamDetail(t);
       if (stream) items.push(["Web stream", stream]);
-      if (!local && stallsOf(t)) {
+      if (qwen && stallsOf(t)) {
         items.push(["Stall guard", `ended ${plural(stallsOf(t), "attempt")} after Qwen went quiet; ${stallsOf(t) > 1 ? "their" : "its"} time is in retry`]);
       }
     }
@@ -390,7 +395,7 @@ export function createRequests(panel) {
       items.push(["Model limit", [el("strong", { text: limitName(limit) }), " ", el("span", { class: "mono", text: limit.model }),
         ": Qwen refuses this model until its reset; the other models and the chat limit are not affected"]]);
     }
-    if (!local && req.upload_limit) items.push(["Upload limit", uploadLimitDetail(req.upload_limit)]);
+    if (qwen && req.upload_limit) items.push(["Upload limit", uploadLimitDetail(req.upload_limit)]);
     const moves = movesOf(req);
     if (moves.length) items.push(["Moved", movesDetail(moves)]);
     if (req.error) items.push(["Error", el("div", { class: "err-text", text: req.error })]);
@@ -458,7 +463,8 @@ export function createRequests(panel) {
     if (!test(req)) return false;
     const text = search.value.trim().toLowerCase();
     if (!text) return true;
-    return [localRequest(req) ? "local" : req.provider, req.endpoint, req.model, req.model_used, req.project, req.error, req.chat, req.backend, req.error_status, String(req.status),
+    const source = sourceOf(req);
+    return [source === "qwen" ? req.provider : source, req.endpoint, req.model, req.model_used, req.project, req.error, req.chat, req.backend, req.error_status, String(req.status),
       stallsOf(req.timing) ? "stalled" : null, rowLimit(req) ? "model limit" : null, movesOf(req).length ? "moved" : null]
       .some((value) => value && String(value).toLowerCase().includes(text));
   }
@@ -475,10 +481,10 @@ export function createRequests(panel) {
     const stalled = timings.filter((t) => stallsOf(t) > 0).length;
     let text = `${plural(timings.length, "chat request")} shown: median total ${fmtDuration(median(timings.map((t) => t.total_ms)))}, ` +
       `first byte ${fmtDuration(median(timings.map((t) => t.first_byte_ms)))}` +
-      (turns.every(localRequest) ? "" : `, ${fmtInt(captchas)} with a captcha wait`) +
+      (!turns.some((req) => sourceOf(req) === "qwen") ? "" : `, ${fmtInt(captchas)} with a captcha wait`) +
       (stalled ? `, ${fmtInt(stalled)} stalled` : "");
     // "Model silent" is the thinking the web chat hides; a Qwen Code turn's silence is something else, so it stays out.
-    const web = turns.filter((req) => !localRequest(req) && req.backend !== "code" && typeof req.timing.waiting_ms === "number").map((req) => req.timing);
+    const web = turns.filter((req) => sourceOf(req) === "qwen" && req.backend !== "code" && typeof req.timing.waiting_ms === "number").map((req) => req.timing);
     if (web.length) {
       const total = median(web.map((t) => Number(t.total_ms) || 0));
       const part = (field) => {
@@ -517,7 +523,7 @@ export function createRequests(panel) {
       const test = VIEWS.find(([value]) => value === button.dataset.value)[2];
       const count = [...rows.values()].filter((row) => test(row.data)).length;
       setText(button.querySelector(".seg-count"), button.dataset.value === "all" ? "" : fmtInt(count));
-      if (button.dataset.value === "limit") button.hidden = !count && view !== "limit";
+      if (RARE.includes(button.dataset.value)) button.hidden = !count && view !== button.dataset.value;
     }
     const errors = [...rows.values()].filter((row) => statusKind(row.data) === "bad").length;
     setText(foot, `${plural(total, "request")} kept (the newest 200), ${plural(errors, "error")}${shown !== total ? `, ${fmtInt(shown)} shown` : ""}`);
@@ -621,7 +627,7 @@ export function createRequests(panel) {
         wrap.hidden = false;
         foot.hidden = false;
         render(list);
-        learnFor(list.flatMap((req) => [req?.account, ...movesOf(req).flatMap((move) => [move.from, move.to])]).filter(Boolean))
+        learnFor(list.filter((req) => sourceOf(req) !== "freebuff").flatMap((req) => [req?.account, ...movesOf(req).flatMap((move) => [move.from, move.to])]).filter(Boolean))
           .then((learned) => learned && render(latest));
       }
       setText(updated, `Updated ${fmtTime(new Date())}`);

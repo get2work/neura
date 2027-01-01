@@ -19,10 +19,12 @@ from ..local.config import Config
 from ..local.service import LocalService
 from ..local.transport import LOCAL_HEADER
 from ..server import eventlog
+from ..settings import get_settings
 from . import scope
 from .adapter import Adapter, Handler, Turn
 from .config import Choices
 from .errors import ProviderError
+from .freebuff import FreebuffAdapter
 from .idempotency import Idempotency
 from .qwen import QwenAdapter
 from .scope import local_model
@@ -103,12 +105,18 @@ def _slot(adapter: Adapter | LocalService, limit: int) -> Iterator[None]:
 class Registry:
     def __init__(self, chat: Handler, text: Handler, catalog: Callable[[], Awaitable[list[str]]]) -> None:
         self._catalog = catalog
-        self.adapters: dict[str, Adapter] = {QwenAdapter.id: QwenAdapter(chat, text)}
+        self._adapters: dict[str, Adapter] = {QwenAdapter.id: QwenAdapter(chat, text)}
+        self.freebuff = FreebuffAdapter()
         self.local = LocalService()
         self._local_keys = Idempotency()
         self._waiting: deque[asyncio.Future] = deque()
         self.controls = asyncio.Lock()
         self.listed: set[str] = set()
+
+    @property
+    def adapters(self) -> dict[str, Adapter]:
+        """Freebuff only while it is on: off, its name is as unknown as any other."""
+        return {**self._adapters, self.freebuff.id: self.freebuff} if get_settings().freebuff else self._adapters
 
     @cached_property
     def choices(self) -> Choices:
@@ -261,5 +269,5 @@ class Registry:
                 await self._admit(request, cfg)
             return await respond(turn, self.local)
         adapter = self.adapters[provider]
-        eventlog.hold(_slot(adapter, getattr(self.choices, provider + "_concurrency")))
+        eventlog.hold(_slot(adapter, getattr(self.choices, provider + "_concurrency", 0)))
         return await adapter.respond(turn, self.choices)

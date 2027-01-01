@@ -49,8 +49,10 @@ def error_response(exc: BaseException) -> JSONResponse:
     info = _report(exc)
     # Use the same clock sample for the body and header even at a second boundary.
     seconds = info.extra["retry_after"] if isinstance(exc, QwenBlocked) and info.extra else retry_after(exc)
-    headers = {"Retry-After": str(seconds)} if seconds is not None else None
-    return JSONResponse(info.body(), status_code=info.http_status, headers=headers)
+    headers = {"Retry-After": str(seconds)} if seconds is not None else {}
+    if getattr(exc, "no_retry", False):  # else OpenAI's clients send a request with a 5xx or 429 again by themselves
+        headers["x-should-retry"] = "false"
+    return JSONResponse(info.body(), status_code=info.http_status, headers=headers or None)
 
 
 def retry_after(exc: BaseException) -> int | None:

@@ -22,9 +22,10 @@ from typing import Any
 from ..contracts import DEFAULT_MODEL
 from ..errors import ConfigError
 from ..models import parse_model_id
+from ..settings import get_settings
 from ..terminal import product, program
 from .agent import (CATALOG_TIMEOUT, Agent, AgentResult, HttpStatusError, _answer, api_base, catalog_ids,
-                    local_failure, local_model_error, model_error, request_json)
+                    local_failure, local_model_error, model_error, own_provider, request_json)
 from .config import config_path, load_servers, log_path_for
 from .manager import McpManager
 
@@ -60,9 +61,10 @@ def build_model_id(model: str, *, thinking: bool = False, search: bool = False) 
     """``model`` plus ``-search`` and/or ``-thinking``, never doubled; ``@project`` stays last."""
     if error := model_error(model):
         raise ToolError(error)
-    if model.startswith("local/"):
+    if own_provider(model):
         if thinking or search:
-            raise ToolError("thinking and search are Qwen-only flags. Use the exact local model id without flags.")
+            raise ToolError("thinking and search are Qwen-only flags. Use the exact "
+                            + ("local model id" if model.startswith("local/") else "Freebuff model id") + " without flags.")
         return model
     base, project = _split_project(model.strip())
     while True:
@@ -178,9 +180,16 @@ class QwenTools:
         except (asyncio.CancelledError, ToolError):
             raise
         except Exception as exc:
-            if payload and payload["model"].startswith("local/"):
+            if payload and own_provider(payload["model"]):
                 raise ToolError(local_failure(payload["model"], exc)) from exc
             raise ToolError(explain(exc, root=self.root, timeout=timeout)) from exc
+
+    def _wait(self, model_id: str) -> float:
+        """How long to wait for an answer of ``model_id``. Neura itself ends one of Freebuff's: after its own limit for each of at
+        most two messages, and some time to open the window and the chats."""
+        if own_provider(model_id) == "freebuff":
+            return max(self.timeout, 2 * get_settings().freebuff_timeout + 120)
+        return self.timeout
 
     async def catalog(self) -> list[str]:
         """Live model ids from ``/v1/models``, cached 60 s. Raises ToolError."""
@@ -201,7 +210,7 @@ class QwenTools:
         return bases
 
     async def _check_model(self, model_id: str, *, agent: bool = False) -> None:
-        if model_id.startswith("local/"):
+        if own_provider(model_id):
             if error := await local_model_error(self.api, model_id, self._http):
                 raise ToolError(error)
             return
@@ -224,13 +233,13 @@ class QwenTools:
             raise ToolError("prompt is required")
         model_id = build_model_id(self.model if model is None else model, thinking=bool(thinking), search=bool(search))
         await self._check_model(model_id)
-        local = model_id.startswith("local/")
-        provider = model_id if local else "Qwen"
+        own = own_provider(model_id) is not None
+        provider = model_id if own else "Qwen"
         messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
         payload = {"model": model_id, "messages": messages, "stream": False}
-        body = await self._call("POST", self.api + "/chat/completions", payload, self.timeout)
+        body = await self._call("POST", self.api + "/chat/completions", payload, self._wait(model_id))
         try:
-            if local and _answer(body)[1]:
+            if own and _answer(body)[1]:
                 raise ValueError("unexpected tool calls")
             message = body["choices"][0]["message"]
             answer = (message.get("content") or "").strip()
@@ -250,12 +259,18 @@ class QwenTools:
             default = default.removeprefix("qwen/")
         lines = [f"- {b}" + (" (default)" if b == default else "") for b in bases]
         mixed = any(b.startswith("local/") for b in bases)
-        text = ("Proxy models:\n" if mixed else "Qwen base models:\n") + "\n".join(lines)
+        freebuff = any(own_provider(b) == "freebuff" for b in bases)
+        text = ("Proxy models:\n" if mixed or freebuff else "Qwen base models:\n") + "\n".join(lines)
         if mixed:
             text += ("\n\nUse the exact local/<slug> id in ask_qwen or qwen_agent. "
                      "The flags below are for Qwen only.")
+        if freebuff:
+            text += ("\n\nfreebuff/chat, or freebuff/chat@project, is Freebuff's own chat page: one request at a time, and only when "
+                     "you name it. It takes no flags.")
         if default and default not in bases and default.startswith("local/"):
             text += f"\n\nThe default local model {default} is not active. Check the local model settings."
+        elif default and default not in bases and own_provider(default):
+            text += f"\n\nThe default model {default} is not available: Freebuff is switched off."
         elif default and default not in bases:
             text += (f"\n\nThe default model {default} is not in the list: {product()} is probably not logged in "
                      "to Qwen (guests get fewer models).")
@@ -295,7 +310,7 @@ class QwenTools:
             return "\n".join([paired["answer"], "", f"## Tool calls ({len(calls)})", *calls])
         model_id = build_model_id(self.model if model is None else model)
         await self._check_model(model_id, agent=True)
-        provider = model_id if model_id.startswith("local/") else "Qwen"
+        provider = model_id if own_provider(model_id) else "Qwen"
         path = config_path(self.mcp_config)
         if not path.exists():
             raise ToolError(f"no MCP servers are configured ({path} does not exist). "
@@ -355,8 +370,8 @@ class QwenTools:
 
     async def _agent_post(self, url: str, payload: dict) -> dict:
         # Agent reports local delivery failures itself, including errors after tool execution.
-        if payload["model"].startswith("local/"):
-            return await self._http("POST", url, payload, self.timeout)
+        if own_provider(payload["model"]):
+            return await self._http("POST", url, payload, self._wait(payload["model"]))
         return await self._call("POST", url, payload, self.timeout)
 
     async def dispatch(self, name: str, arguments: dict | None) -> tuple[str, bool]:
@@ -442,6 +457,8 @@ def build_server(tools: QwenTools) -> Any:
             if spec["name"] == "qwen_agent" and tools.tool_bridge is not None:
                 description += (" For shared tools, explicitly select a managed local/<slug> model and only "
                                 "paired:<device>:<revision>:<server> keys in servers.")
+            if get_settings().freebuff:
+                description += " The model freebuff/chat is Freebuff's own chat page; it is used only when you name it."
             result.append(types.Tool.model_validate({**spec, "description": description}))
         return result
 

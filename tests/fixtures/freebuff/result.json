@@ -1,0 +1,15 @@
+[
+{"v":1,"status":"queued","error":null,"events":[{"id":"7634991919","kind":"user","payload":{"prompt":"[Tool response: get_weather (id=call_1)]\n{\"city\": \"Oslo\", \"temperature_c\": -7, \"sky\": \"light snow\"}\n[Tool format] To call tools (get_weather), reply with {\"tool_calls\": [{\"name\": \"TOOL_NAME\", \"arguments\": {\"param\": \"value\"}}]}, listing one or more calls. Otherwise answer normally.","senderUserId":"<senderUserId>"}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634993553","kind":"event","payload":{"type":"start","agentId":"freebuff-desktop-thread-local-v3","messageHistoryLength":4}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[],"questions":[],"preview":{"base":"7634993553","attempt":"7634993553","parts":[]}},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634995245","kind":"chunk","payload":"In Oslo it is -7°C right"}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634995274","kind":"chunk","payload":" now, with light snow."}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634995284","kind":"metrics","payload":{"compactions":[],"context":{"compactionThresholdTokens":300000,"usedTokens":11214},"usage":{"inputTokens":11197,"cachedInputTokens":10880,"outputTokens":17,"reasoningOutputTokens":0,"totalTokens":11214}}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[],"questions":[],"preview":{"base":"7634995284","attempt":"7634993553","parts":[]}},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634995412","kind":"metrics","payload":{"compactions":[],"context":{"compactionThresholdTokens":300000,"usedTokens":11214},"usage":{"inputTokens":11197,"cachedInputTokens":10880,"outputTokens":17,"reasoningOutputTokens":0,"totalTokens":11214},"costUsd":0}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634995443","kind":"event","payload":{"type":"finish","agentId":"freebuff-desktop-thread-local-v3","totalCost":0}}],"questions":[]},
+{"v":1,"status":"running","error":null,"events":[],"questions":[],"preview":{"base":"7634995443","attempt":"7634993553","parts":[]}},
+{"v":1,"status":"running","error":null,"events":[{"id":"7634995905","kind":"turn_review","payload":{"pending":true}}],"questions":[]},
+{"v":1,"status":"completed","error":null,"events":[],"questions":[]}
+]

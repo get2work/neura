@@ -114,8 +114,8 @@ def test_a_trusted_caller_changes_what_was_opened(page, who, monkeypatch):
 def test_who_is_not_trusted_changes_none_of_it_and_sees_no_input(page):
     here = page(Settings(ntfy_url=TOPIC), "stranger")
     rows = here.rows()
-    assert {key for key, row in rows.items() if row["locked_why"] == "not_allowed"} == {*OPENED, setup_api.VIEW}
-    for key, value in {**OPENED, setup_api.VIEW: "1"}.items():
+    assert {key for key, row in rows.items() if row["locked_why"] == "not_allowed"} == {*OPENED, setup_api.VIEW, *setup_api.FREEBUFF}
+    for key, value in {**OPENED, **dict.fromkeys((setup_api.VIEW, *setup_api.FREEBUFF), "1")}.items():
         for attempt in (value, None):
             assert key in refused(here.save(key, attempt, confirm=True), 403, "not_allowed")
     for path in (ALERTS + "/topic", ALERTS + "/subscribe", ALERTS + "/test", ALERTS + "/off", MODEL, MODEL + "/test"):

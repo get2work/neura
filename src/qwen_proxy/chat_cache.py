@@ -294,11 +294,13 @@ class _Plan:
 
 class ChatCache:
     """An LRU of Qwen chats this proxy answered, keyed by conversation hash chain. The key names no login, so each added
-    account has a cache of its own (``account_runtime``); ``live`` is that account's model list, None: model_info.LIVE."""
+    account has a cache of its own (``account_runtime``); ``live`` is that account's model list, None: model_info.LIVE. ``limit``: for chats that are
+    not Qwen's, the most characters of one; a conversation that outgrows it goes whole into a new chat, without a summary."""
 
     def __init__(self, max_chats: int = 256, idle_seconds: float = 7200, *, clock: Callable[[], float] = time.monotonic,
-                 live: LiveModels | None = None) -> None:
+                 live: LiveModels | None = None, limit: int | None = None) -> None:
         self._live = live
+        self._limit = limit
         self._apart: weakref.WeakSet[ChatCache] = weakref.WeakSet()
         self.max_chats = max_chats
         self.idle_seconds = idle_seconds
@@ -318,7 +320,7 @@ class ChatCache:
     def apart(self) -> ChatCache:
         """Another cache for chats on the same account, which :meth:`chat` never mixes with these: for one paired device. Whoever tells
         this one that chats are gone tells that one too."""
-        cache = ChatCache(self.max_chats, self.idle_seconds, clock=self._clock, live=self._live)
+        cache = ChatCache(self.max_chats, self.idle_seconds, clock=self._clock, live=self._live, limit=self._limit)
         self._apart.add(cache)
         return cache
 
@@ -463,7 +465,8 @@ class ChatCache:
         if not suffix or any(m.get("role") not in ("user", "tool") for m in suffix):
             return "not a user or tool turn"
         size = record.chars + sum(_chars(m) for m in suffix)
-        limit, why = _reuse_limit(plan.model_id, get_settings(), self._live)
+        limit, why = ((self._limit, "the cap of this source") if self._limit is not None else
+                      _reuse_limit(plan.model_id, get_settings(), self._live))
         if size > limit:
             log.info("Chat reuse: chat %s would hold %d characters, over the %d limit (%s); starting a new chat",
                      record.chat_id, size, limit, why)
@@ -737,7 +740,7 @@ class ChatCache:
 
         old, old_key = plan.rollover, plan.rollover_key
         assert old is not None
-        mode = _rollover_mode(get_settings())
+        mode = "full" if self._limit is not None else _rollover_mode(get_settings())
         # One budget over the summary turn and the turn (fallback.MAX_SENDS per client request).
         budget = request.sends if request.sends is not None else fallback.SendBudget()
         request = dataclasses.replace(request, sends=budget)

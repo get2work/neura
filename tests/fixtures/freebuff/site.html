@@ -1,0 +1,156 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Freebuff (fake)</title>
+<!-- A stand-in for Freebuff's Chat page: the controls, addresses and requests seen on 2027-01-01, nothing of its code. ?screen=NAME shows
+     another screen. window.__events holds every click that reached the page and whether it was a person's (isTrusted). -->
+<style>
+  body { margin: 0; display: flex; font: 14px sans-serif; height: 600px } aside { width: 240px } main { flex: 1; position: relative }
+  /* The box is as long as its text; what it is in grows with it up to a limit, in a moment, and moves the button below. */
+  .composer { overflow: hidden; position: absolute; top: 130px; left: 10px; right: 20px } .composer-input-scroll { height: 40px; overflow: auto; border: 1px solid; transition: height .35s .15s }
+  [aria-label="Message Freebuff"] { min-height: 38px; white-space: pre-wrap }
+  .mounted { display: none } /* Seen: in a hidden page this animation stands still at its beginning. A headless Chrome goes on with it. */
+  .hidden .sidebar-project-new { width: 0 !important } .sidebar-project-new { box-sizing: border-box; width: 0; padding: 0; border: 0; overflow: hidden; opacity: 0; transition: width .18s, opacity .18s } .sidebar-project-heading { padding: 4px } .sidebar-project-heading:hover .sidebar-project-new { width: 24px; opacity: 1 }
+  [role=dialog] { position: fixed; inset: 80px 200px; background: #eee; padding: 20px }
+  #turns { max-height: 90px; overflow: auto }
+</style>
+<body>
+<script>
+const query = new URLSearchParams(location.search), screen_ = query.get('screen');
+window.__events = [];
+const hidden = () => document.documentElement.classList.toggle('hidden', document.visibilityState !== 'visible');
+addEventListener('visibilitychange', hidden, true); hidden();
+addEventListener('click', e => __events.push([e.target.closest('[aria-label],button')?.getAttribute('aria-label') || e.target.innerText || e.target.tagName, e.isTrusted]), true);
+const E = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) k.startsWith('on') ? e[k] = v : e.setAttribute(k, v); e.append(...kids); return e; };
+const go = (path) => { history.pushState({}, '', path + (screen_ ? (path.includes('?') ? '&' : '?') + 'screen=' + screen_ : '')); draw(); };
+const SCREENS = { signin: 'Sign in to Freebuff. Continue with Google', banned: 'Your account has been suspended.', strange: 'Something new' };
+const NOTICES = { verify: 'Please verify you are human', limit: 'You have reached your limit. Try again in 1 hour 5 minutes.', queue: 'You are in the waiting room', consent: 'We have a new look' };
+let state = { chats: {}, runs: {}, projects: [], mode: 'Code' }, busy = false;
+const CLOUD = '/api/workspace/cloud/', APPS = CLOUD + 'integrations';
+
+const list = (line) => /^(- |\d+\. )/.exec(line);
+function put(box, text) { // as the page's editor: list lines are drawn with a dot, the rest is text and <br>
+  box.replaceChildren();
+  const lines = text.split('\n');
+  lines.forEach((line, i) => {
+    const mark = list(line);
+    if (mark) box.append(E('div', { class: 'composer-list-line', 'data-list-line': '' }, E('span', { 'data-mention-text': mark[0] }, '\u2022 '), line.slice(mark[0].length)));
+    else { if (line) box.append(line); if (i < lines.length - 1) box.append(E('br')); }
+  });
+}
+function grow(box) {
+  const scroll = box.parentElement;
+  if (!scroll) return;
+  scroll.style.height = Math.max(40, Math.min(240, box.scrollHeight)) + 'px';
+  scroll.scrollTop = scroll.scrollHeight;
+}
+function composer() {
+  const box = E('div', { contenteditable: 'true', 'aria-label': 'Message Freebuff', role: 'textbox' });
+  box.ondragover = e => e.preventDefault();
+  box.ondrop = e => { e.preventDefault(); let t = e.dataTransfer.getData('text/plain'); if (screen_ === 'mangle') t = t.replace(/\n\n/g, '\n'); put(box, t); grow(box); window.__typed = t; if (screen_ === 'jump') setTimeout(() => go('/?thread=t-other'));
+    if (screen_ === 'late') setTimeout(() => { go('/?thread=t-other'); put(visible(), t); }, 250); };
+  box.oninput = () => grow(box);
+  const drop = box.ondrop; let lost = screen_ === 'slippery';
+  box.ondrop = e => { if (lost) { lost = false; e.preventDefault(); } else drop(e); };
+  return box;
+}
+const visible = () => [...document.querySelectorAll('[aria-label="Message Freebuff"]')].find(e => e.getBoundingClientRect().width);
+
+async function send() {
+  const prompt = window.__typed;
+  if (!prompt || !visible().textContent || screen_ === 'deaf') return;
+  visible().replaceChildren();
+  if (screen_ === 'mute') return;
+  busy = true;
+  let thread = new URLSearchParams(location.search).get('thread');
+  const project = new URLSearchParams(location.search).get('project');
+  const r = await fetch('/api/workspace/cloud/sends', { method: 'POST', body: JSON.stringify({ prompt, thread, project }) });
+  if (!r.ok) { busy = false; return draw(); }
+  const said = await r.json();
+  if (said.kind !== 'submitted') { busy = false; return draw(); }
+  (state.chats[said.thread] ??= []).push(prompt);
+  go('/?thread=' + said.thread);
+  fetch('/api/workspace/cloud/history/runs/' + said.run).then(r => r.json());
+  fetch('/api/fn/live?topic=x').then(r => r.text());
+  state.runs[said.thread] = said.run;
+  // The page ends every stream itself. early: at the finish, before the last word. lost: after the first piece of the answer.
+  let after = 0, over = false;
+  while (!over) {
+    const ends = new AbortController(), s = await fetch(`/api/workspace/cloud/runs/${said.run}/stream?after=${after}`, { signal: ends.signal }), reader = s.body.getReader(), decode = new TextDecoder();
+    let rest = '';
+    try { for (;;) { const { done, value } = await reader.read(); if (done) break; rest += decode.decode(value, { stream: true });
+      const blocks = rest.split('\n\n'); rest = blocks.pop();
+      for (const b of blocks) { let f; try { f = JSON.parse(b.slice(6)); } catch { continue; } if (!f || !f.events) continue;
+        for (const e of f.events) after = Math.max(after, +e.id); over = !['queued', 'running'].includes(f.status)
+          || screen_ === 'early' && f.events.some(e => e.payload?.type === 'finish') || /^(lost|stored)$/.test(screen_) && f.events.some(e => e.kind === 'chunk');
+        if (over) ends.abort(); } } } catch { }
+  }
+  busy = false;
+  if (!/^(lost|early)$/.test(screen_)) events(said.run);
+  state.chats[said.thread].push('answer');
+  draw();
+}
+async function events(run) { // a run that is over, as the page keeps it
+  for (let cursor = ''; cursor !== null;) cursor = (await (await fetch(CLOUD + `history/runs/${run}/events?limit=100` + (cursor && '&cursor=' + cursor))).json()).nextCursor;
+}
+
+function draw() {
+  const at = new URLSearchParams(location.search), thread = at.get('thread');
+  if (location.pathname === '/chat') return document.body.replaceChildren(E('main', {}, E('h1', {}, 'Chat with Freebuff'), // a page about the app, not the app
+    E('div', { contenteditable: 'true', 'aria-label': 'Ask Freebuff', role: 'textbox' }), E('button', {}, 'Start')));
+  if (SCREENS[screen_]) return document.body.replaceChildren(E('main', {}, E('p', {}, SCREENS[screen_]), E('button', {}, 'Continue')));
+  const open = E('button', { onclick: () => go('/') }, 'New chat');
+  const side = E('aside', {}, open, E('button', { onclick: () => dialog() }, 'Add project'), E('button', { 'aria-haspopup': 'menu', onclick: more }, 'More'));
+  for (const name of state.projects) side.append(E('section', { class: 'sidebar-project', 'aria-label': name },
+    E('div', { class: 'sidebar-project-heading' + (at.get('project') === 'p-' + name ? ' active' : '') }, E('button', { class: 'sidebar-project-name' }, name),
+      E('button', { class: 'sidebar-project-new', 'aria-label': 'New chat in ' + name, onclick: () => go('/?project=p-' + encodeURIComponent(name)) }, '+')), E('button', {}, 'New chat')));
+  const turns = E('div', { id: 'turns' }, ...(state.chats[thread] || []).map(t => E('div', { class: 'workspace-turn' }, t === 'answer' ? 'an answer' : t.slice(0, 200))));
+  const modes = ['Code', 'Chat'].map(m => E('button', { role: 'radio', 'aria-checked': String(state.mode === m), onclick: () => { state.mode = m; draw(); } }, m));
+  if (at.has('settings') || location.pathname === '/sites') return document.body.replaceChildren(side, E('main', {}, E('h1', {}, 'Usage'), // ordinary words, as seen, and more
+    E('p', {}, "Freebuff is unlimited, as long as you don't run too many agents at the same time."), E('p', {}, 'Verify your phone number. You have used 3 projects.'),
+    E('div', { role: 'alert' }, 'Too many requests are sent again later.')));
+  const main = E('main', {}, ...modes, turns, E('div', { class: 'mounted' }, composer()));
+  const area = E('div', { class: 'composer' }, E('div', { class: 'composer-input-scroll' }, composer()));
+  main.append(area);
+  area.append(busy ? E('button', { id: 'send', 'aria-label': 'Stop response', onclick: () => fetch('/api/cancel', { method: 'POST' }) }, 'Stop') : E('button', { id: 'send', 'aria-label': 'Send message', onclick: send }, 'Send'));
+  document.body.replaceChildren(side, main);
+  // Seen: each view begins with the composer's parts on their way to their places. In a hidden page they never get there.
+  if (document.visibilityState !== 'visible') for (const e of area.children) { const a = e.animate([{ transform: 'translate(-36px, -60px)' }, { transform: 'none' }], 240); a.pause(); a.currentTime = 0; }
+  if (NOTICES[screen_]) document.body.append(E('div', { role: 'dialog' }, NOTICES[screen_], E('button', {}, 'OK')));
+  if (screen_ === 'draft') put(visible(), 'half a sentence');
+}
+function dialog() {
+  const name = E('input', { 'aria-label': 'Project name', maxlength: '100' });
+  const create = E('button', { type: 'submit', onclick: () => setTimeout(() => { state.projects.push(name.value); fetch('/api/made?' + encodeURIComponent(name.value)); go('/?project=p-' + encodeURIComponent(name.value)); }, 100) }, 'Create project');
+  document.body.append(E('div', { role: 'dialog' }, 'A new project', name, create));
+}
+function more() { // opens with the next frame: never while the window is covered
+  requestAnimationFrame(() => document.querySelector('aside').append(E('div', { role: 'menu' }, E('div', { role: 'menuitem', onclick: integrations }, 'Integrations'), E('div', { role: 'menuitem' }, 'Sites'))));
+}
+function integrations() {
+  // Seen: every app that is not connected is a row, "connect" only in its label. A connected one is taken out of the rows and has a section
+  // of its own. Custom servers have no sign for "none" or "not loaded yet".
+  document.querySelector('[role=menu]')?.remove();
+  const row = a => E('button', { class: 'integrations-row', 'data-state': 'idle', 'aria-label': 'Connect ' + a.name }, E('span', {}, a.name), E('small', {}, 'What it is for'));
+  const search = E('input', { type: 'search', placeholder: 'Search 1,000 apps' }), lists = E('div', {}, E('section', { role: 'status' }, E('div', { class: 'integrations-row integrations-skeleton-tile' }, '...')));
+  const extra = E('div', { class: 'integrations-extra' });
+  document.querySelector('main').replaceChildren(E('div', { class: 'integrations' }, E('button', {}, 'Custom MCP'), search, lists, extra));
+  search.focus();
+  fetch(APPS).then(r => r.ok ? r.json() : Promise.reject()).then(v => {
+    const on = new Set(v.connections.map(c => c.slug)), apps = v.categories.flatMap(c => c.apps);
+    lists.replaceChildren(...(on.size ? [E('section', { class: 'integrations-linked', 'aria-label': 'Connected apps' }, ...apps.filter(a => on.has(a.slug)).map(a => E('li', { class: 'integrations-linked-account' }, a.name)))] : []),
+      ...v.categories.map(c => E('div', { class: 'integrations-list' }, ...c.apps.filter(a => !on.has(a.slug)).map(row))));
+  }).catch(() => lists.replaceChildren(E('button', {}, 'Retry')));
+  for (const path of ['custom-mcp', 'custom-mcp/local']) fetch(CLOUD + path).then(r => r.ok ? r.json() : Promise.reject()).then(v => extra.append(...v.map(s => E('div', { class: 'integrations-connected' }, E('div', { class: 'integrations-app' }, E('b', { class: 'integrations-app-name' }, s.name))))))
+    .catch(() => extra.append(E('button', {}, 'Retry custom MCPs')));
+}
+// Seen after a load: the message box at once, the last chat after half a second, the projects last.
+fetch('/api/state').then(r => r.json()).then(s => {
+  Object.assign(state, s); draw();
+  const at = new URLSearchParams(location.search), last = Object.keys(state.chats).at(-1);
+  if (location.pathname === '/chat' || SCREENS[screen_]) return;
+  if (at.get('view') === 'integrations') integrations();
+  else if (at.get('thread')) { if (state.runs[at.get('thread')]) events(state.runs[at.get('thread')]); }
+  else if (!at.get('project') && last) setTimeout(() => go('/?thread=' + last), 120);
+  fetch(CLOUD + 'history/projects').then(r => r.ok ? r.json() : null).then(v => { state.projects = (v?.items || []).map(p => p.name); if (at.get('project')) state.mode = 'Chat'; if (!document.querySelector('.integrations')) draw(); });
+});
+</script>

@@ -123,7 +123,7 @@ _GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("Models", "What the models send back, backup models when one fails, and context window sizes.",
      ("QWEN_PROXY_REASONING", "QWEN_PROXY_FALLBACK_MODELS", "QWEN_PROXY_FALLBACK_ON", "QWEN_PROXY_FALLBACK_NOTE",
       "QWEN_PROXY_CONTEXT_LENGTH",
-      "QWEN_PROXY_VIDEO_TIMEOUT", "QWEN_PROXY_STALL_TIMEOUT")),
+      "QWEN_PROXY_VIDEO_TIMEOUT", "QWEN_PROXY_STALL_TIMEOUT", *setup_api.FREEBUFF)),
     ("Refusals", "How answers that refuse the request are spotted and retried.",
      ("QWEN_PROXY_REFUSAL_DETECT", "QWEN_PROXY_REFUSAL_RETRIES", "QWEN_PROXY_REFUSAL_UNDO",
       "QWEN_PROXY_REFUSAL_PATTERNS")),
@@ -928,6 +928,11 @@ def install_dashboard(
                     "source": "local", "capabilities": sorted(k for k, v in card["capabilities"].items() if v),
                     "project": None, "provider": "local",
                 })
+            for card in app.state.providers.freebuff.cards():
+                rows.append({
+                    "id": card["id"], "context": card["context_length"], "max_output": None, "source": "freebuff",
+                    "capabilities": [], "project": parse_model_id(card["id"]).project, "provider": "freebuff",
+                })
         error = None
         on: list[str] = []
         try:
@@ -1080,6 +1085,8 @@ def install_dashboard(
                  "" if applied else " (not applied to the running server)")
         if applied:
             await setup_api.follow({key: value}, start_managed)
+            if key in setup_api.FREEBUFF:
+                await app.state.providers.freebuff.follow()
         return {"ok": True, "applied": applied, "restart": restart, "note": note}
 
     @router.post("/ui/api/chats/prune", dependencies=writes)
@@ -1449,6 +1456,7 @@ def install_dashboard(
         return _projects_body(state, "; ".join(notes) or None)
 
     from .captcha_view_api import add_routes as add_captcha_view_routes
+    from .freebuff_api import add_routes as add_freebuff_routes
     from .local_api import add_routes as add_local_routes
     from .provider_api import add_routes as add_provider_routes
     from .retitle_api import add_routes as add_retitle_routes
@@ -1461,6 +1469,7 @@ def install_dashboard(
     add_live_routes(router, writes, state.live)
     setup_api.add_routes(router, writes, lambda updates: _save_settings(state, updates))
     add_captcha_view_routes(app, router, writes, lambda updates: _save_settings(state, updates), current_backend)
+    add_freebuff_routes(router, writes, lambda updates: _save_settings(state, updates))
 
     @router.api_route("/ui/{rest:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def nothing_here(rest: str) -> None:

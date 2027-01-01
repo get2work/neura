@@ -5,7 +5,7 @@ import { el, setText, stateBox, trunc, none, badge, toggle, fmtTime, fmtFull, pl
 import { openDialog, field } from "./dialog.js";
 import { stacked } from "./history.js";
 
-const BAD_NAME = /[=;,@/\\?#%]|\.\./;
+export const BAD_NAME = /[=;,@/\\?#%]|\.\./;
 
 // How a request may name its project: [field of GET /projects, setting, name, what it does]. Both apply at once.
 const SWITCHES = [

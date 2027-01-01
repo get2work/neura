@@ -223,6 +223,18 @@ the page reads again instead of repeating it. See [the live test guide](LIVE_TES
 
 `/ui#providers` shows the Qwen concurrency limit. A limit of 0 adds no cap. The [dashboard API](#read-routes) reports timing for recent completed chat and text requests, including failures. Last usage is the most recent available token total, **not quota remaining**. `measured` means Qwen reported a count; `unavailable` means no count, not zero.
 
+**The Freebuff card** (`freebuff.js`) is below it. [Read this before you switch it on](PROVIDERS.md#before-you-use-freebuff).
+
+- *Use Freebuff* is the switch (`QWEN_PROXY_FREEBUFF`). While it is off, *Before you switch it on* is open; later the same text is under *What to know about Freebuff*. With a value from outside the page (`can_change` false) the switch is fixed.
+- While it is on, the card says the [state](PROVIDERS.md#freebuff-states-and-errors) in one sentence, with a time only when Freebuff shows one. *Open window* starts the Chrome or brings its window to the front. Below are the last model, the requests that wait, the connected services and the last error.
+- *Connected services* says the names, *none*, *not read* or *cannot be read (confirmed)*. When services are connected, or Neura does not know them, the card asks: *Confirm this list* or *Confirm without a list*. Until then requests with tools or results of tools are refused. *Open window* makes Neura look again. The card asks again when the list changes.
+- *Projects* has those that Neura used since it started and those with instructions, never a list of all in the account. *Add project* and *Change* edit the instructions. While *By model id* on the [Projects tab](GUIDE.md#per-request-projects) is off, the card says that a model name with a project is refused, with a link to the switch. It shows no number of files: Neura does not know it.
+- On another device the state and the projects work. The switch, *Open window* and the confirmation do not, and the card says so.
+
+The card reads its route every 60 s while the tab is open, and every 2 s while the window starts and for 10 minutes after *Open window*, until the state is *Ready*. A server without the route has no card. The routes are [below](#freebuff-api).
+
+Requests to Freebuff have a filter of their own in **Requests**, once there are any, and **Models** lists the model while Freebuff is on. The **Chat** tab does not offer it, and **Tokens** counts only requests to Qwen.
+
 ### Local models
 
 `/ui#local` manages one chat target. **Connect** uses a server on the proxy computer; **Managed** can install and run one. See [setup, hardware and client examples](PROVIDERS.md#local-inference). This is independent of Qwen's **Providers** cap and **Settings → Models & answers → Local assistance** for web reply repair and review.
@@ -337,6 +349,8 @@ go back into the box; later turns are removed).
 | Setup device ID | `sessionStorage` (`qwen-proxy.local-device`) | this tab, across reloads |
 | Managed profiles, last verified configuration and benchmark results | `local-profiles/`, `local_last_working.json`, `local_benchmarks.json` in the proxy configuration directory | across restarts; up to 64 benchmark records |
 | Active local inference settings and saved managed configurations | `local_inference.json` and `local_model_settings.json` in the proxy configuration directory | across restarts; up to 64 managed configurations |
+| Freebuff's login | `freebuff-browser/` in the proxy configuration directory, the profile of its Chrome | until you sign out there or delete the folder |
+| Instructions of Freebuff's projects, and which connected services were confirmed | `freebuff.json` in the proxy configuration directory | until changed |
 | The chat's API key | this page's memory only | until Clear, a reload or closing the tab (New chat keeps it) |
 | The dashboard token (`/ui/api/session`) | `api.js` module memory | until a reload |
 
@@ -430,6 +444,31 @@ Page to server:
 | `{"t": "reload"}`, `{"t": "done"}` | Load the Qwen page again; close. |
 
 There is no message for keys, the wheel, the right button, an address or the clipboard. The person's positions and the pictures are in no log and no file.
+
+### Freebuff API
+
+For the [Freebuff card](#providers) (`server/freebuff_api.py`). Only for this computer itself and trusted WireGuard peers, else 403 `forbidden`. Writes need the [dashboard write checks](#tokens-and-origins). Every route answers with the body of the GET.
+
+| Route | From | Body, and what it does |
+|---|---|---|
+| `GET /ui/api/freebuff` | this computer, WireGuard | Looks at the window if it is open. Starts no Chrome and sends no message. When somebody is signed in, no request runs and the connected services were not read since the window opened or somebody signed in, it also starts reading them, in a covered or minimized window too, once, for which Freebuff's page is loaded anew. The answer does not wait for that. |
+| `PUT /ui/api/freebuff` | this computer only | `{"on": bool}`. Saved and used at once. `false` closes the window, and an answer that runs there ends with an error. 409 `overridden` when a flag, environment or `.env` value is in force. |
+| `POST /ui/api/freebuff/open` | this computer only | `{}`. Starts the Chrome or brings its window to the front. When no request runs, it goes back from another view to the message box, but not away from a dialog or a text that somebody writes. When somebody is signed in, it then reads the connected services and goes to a new chat. |
+| `POST /ui/api/freebuff/confirm` | this computer only | `{"connected": [name, ...]\|null}`, exactly the value that was shown. 409 `stale` when it is another one now. `null` confirms "cannot be read". That holds until a list can be read that is not empty; a list holds until it changes. |
+| `PUT /ui/api/freebuff/project` | this computer, WireGuard | `{"name", "instructions"}`. Instructions have at most 20,000 characters; empty ones remove them. Makes no project at Freebuff. 400 with `error.fields` (`name`, `instructions`). |
+
+"This computer only" is a 403 `not_here` for a WireGuard peer. `/open` and `/confirm` are a 409 `freebuff_off` while Freebuff is off.
+
+The GET returns `{"on", "can_change", "here", "state", "message", "until", "model", "waiting", "visible", "connected", "confirmed", "projects", "last_error"}`:
+
+- `state`: `off`, `closed`, `starting`, `ready`, `signed_out`, `busy`, `queued`, `limit`, `verification`, `banned` or `unknown`. `starting` also while the services are read and nothing is known of them yet. `message`: a sentence on it, or null. `until`: epoch seconds, only for `queued` and `limit` and only when Freebuff shows a time.
+- `here`: asked at the computer itself. `can_change`: `here`, and no flag, environment or `.env` value overrides the switch.
+- `model`: what answered last, as Freebuff names it. `waiting`: requests in the queue. `visible`: whether the page was visible at the last look, false in a covered or minimized window; null while the window is closed. Requests work in both.
+- `connected`: the names of the connected apps and custom MCP servers, `an app` or `a custom MCP server` for one without a name. Empty only when Freebuff gave complete, empty lists. Null: not read yet, cannot be read, the last reading failed, signed out since, or Neura closed the window. When the person closed it, the last list is shown until the window opens again; no request uses it. `confirmed`: whether exactly that was confirmed.
+- `projects`: `[{"name", "instructions", "files"}]`. `files` is always null for now.
+- `last_error`: `{"message", "at"}` or null, since Neura started.
+
+Messages are Neura's own words. No cookie, token, name or email of the account is in an answer.
 
 ### MCP server copies
 
@@ -638,7 +677,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
 
 ## Read routes
 
-`GET /ui/api/providers` (local or trusted WireGuard peer) → `{settings, providers}` without starting a browser. `settings` contains only `qwen_concurrency`. The single Qwen row reports `id`, `name`, `enabled`, `auth` (`signed_out`, `unknown`, `ready`), `message`, nullable `plan`, `models`, `capabilities`, `concurrency: {active, limit}`, `usage: {kind, tokens}`, `timing: {requests, failed, avg_ms, last_ms}` and recent `errors: [{at, status, code}]` (epoch seconds).
+`GET /ui/api/providers` (local or trusted WireGuard peer) → `{settings, providers}` without starting a browser. `settings` contains only `qwen_concurrency`. The single Qwen row reports `id`, `name`, `enabled`, `auth` (`signed_out`, `unknown`, `ready`), `message`, nullable `plan`, `models`, `capabilities`, `concurrency: {active, limit}`, `usage: {kind, tokens}`, `timing: {requests, failed, avg_ms, last_ms}` and recent `errors: [{at, status, code}]` (epoch seconds). While Freebuff is on there is a second row, `freebuff`, with the same fields: `auth` is always `unknown`, `limit` is 1, and `active` also counts the requests that wait. Its state is in [`GET /ui/api/freebuff`](#freebuff-api).
 
 - `GET /ui/api/session` → `{"token", "version"}`
 - `GET /ui/api/status` → `{"health": <the /health object>, "doctor": [{"id","label","state","detail","fix"}], "server": {"version","base_url","started_at","uptime_s","transport","wireguard"}}`.
@@ -871,6 +910,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   from the last check **(addition)**; nothing is sent to GitHub.
 - `GET /ui/api/models` → as in the contract, each model with `"project": name|null` **(addition)**;
   `model@project` ids are listed while `QWEN_PROJECT_HEADER=1` and `QWEN_PROXY_LIST_PROJECT_MODELS=1`.
+  While Freebuff is on, its rows have `"provider": "freebuff"` and `"source": "freebuff"`.
 
 ## Routes that start something, and write routes
 
@@ -920,7 +960,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   `QWEN_PROXY_UI`, `QWEN_CHROME`, `QWEN_BROWSER_PROFILE`, `QWEN_PROXY_MCP_CONFIG`, `QWEN_PROXY_URL`, `QWEN_PROXY_DUMP_SSE`,
   `QWEN_PROXY_ALLOW_API_RESET`, `QWEN_PROXY_UPDATE_REPO` (`dashboard.LOCKED`).
   **(Addition)** Only this computer or a trusted WireGuard peer changes `QWEN_PROXY_WIREGUARD`, `QWEN_PROXY_BROWSER_PATH`, `QWEN_PROXY_NTFY_URL`,
-  `QWEN_PROXY_NTFY_TARGET` and the `QWEN_PROXY_MLX_*` other than the timeout (`setup_api.TRUSTED`); others get 403 `not_allowed`. `QWEN_PROXY_CAPTCHA_VIEW` is changed only at this computer itself, not by a peer. Where a slip
+  `QWEN_PROXY_NTFY_TARGET` and the `QWEN_PROXY_MLX_*` other than the timeout (`setup_api.TRUSTED`); others get 403 `not_allowed`. `QWEN_PROXY_CAPTCHA_VIEW` and the four `QWEN_PROXY_FREEBUFF*` are changed only at this computer itself, not by a peer. Where a slip
   costs something the answer is a 409 `needs_confirmation`, and nothing is saved: `message` is the question, and the same request with
   `"confirm": true` is the yes. Asked about are: the managed local model and another model for it, its automatic updates, the review of replies, every change of
   the WireGuard address, a new topic in place of one, and another browser. `QWEN_PROXY_BROWSER_PATH` takes `chrome`, `edge`, `brave` or `chromium` when it is

@@ -1,12 +1,14 @@
-# Neura API: Qwen and local routes
+# Neura API: Qwen, local and Freebuff routes
 
-For Qwen follow the [quick start](GUIDE.md#quick-start) to sign in. For [local inference](#local-inference) no Qwen login is needed. Only allow trusted clients and [WireGuard peers](GUIDE.md#wireguard). Prompts, history, tool descriptions and results can reach Qwen. Agent and project IDs are not credentials.
+For Qwen follow the [quick start](GUIDE.md#quick-start) to sign in. For [local inference](#local-inference) and [Freebuff](#freebuff) no Qwen login is needed. Only allow trusted clients and [WireGuard peers](GUIDE.md#wireguard). Prompts, history, tool descriptions and results can reach Qwen. Agent and project IDs are not credentials.
 
 ## Choose a route
 
 Use `GET /v1/models` to list available models. `qwen4-max` and its explicit alias `qwen/qwen4-max` request the same model. See [model suffixes](GUIDE.md#models) for variants and [Qwen Projects](GUIDE.md#qwen-projects) for `@project` names.
 
 Use `code/` to request the [Qwen Code route](GUIDE.md#qwen-code-route) explicitly. For bare IDs the configured Code policy can also route eligible turns to Code.
+
+Use `freebuff/chat` for [Freebuff](#freebuff). It is off by default, and only a request that names it goes there.
 
 ## Local inference
 
@@ -108,6 +110,180 @@ To check budgeting, repeat the first example with `curl -i`, a fresh key and `ma
 
 **No Qwen fallback:** if the local target is unavailable the request fails. Never strip the prefix or retry with the default model. The mixed catalog and other proxy features can still contact Qwen. Use [retry keys](#retries-and-recovery) for HTTP turns; replace the example keys for each new turn.
 
+## Freebuff
+
+[Freebuff](https://freebuff.com) is an AI service with a free plan. Neura uses it through Freebuff's own Chat page, in a separate Chrome window that you can see and in which you sign in yourself. Your programs reach it as the model `freebuff/chat`.
+
+### Before you use Freebuff
+
+- **It is off by default, and never a silent fallback.** Only a request that names `freebuff/chat` goes there. It is no backup model for Qwen, and has none itself.
+- **Ask Freebuff first.** Its terms allow other programs only with its written permission. The owner of this project was given one for himself. That does not cover you. Even with a permission, Freebuff can still restrict an account.
+- **One account per person.** Do not use a second one to get past a limit.
+- **Ads and training.** Freebuff may use what is sent there for ads and for training. That includes what your programs send: history, tool descriptions and tool results.
+- **Connected services can act.** When Gmail, Slack, Notion, an MCP server or another service is connected to your Freebuff account, a request can make Freebuff act there. Neura asks you about them before it sends requests with tools.
+- **Freebuff's agent has tools of its own.** They work in Freebuff's cloud, not on this computer. Neura cannot switch them off.
+- **Neura does not hide that a program drives this Chrome.** It puts the message into Freebuff's message box and clicks Send. It does not click on a verification, limit or ban screen: those are for you.
+
+### Set up Freebuff
+
+Do this at the computer that Neura runs on. The switch, **Open window** and the confirmation do not work from another device.
+
+1. Open **Providers** on the [dashboard](DASHBOARD.md#providers) and find the **Freebuff** card. Read *Before you switch it on*.
+2. Turn on **Use Freebuff**. In a terminal instead: `neura config set QWEN_PROXY_FREEBUFF 1`, then restart Neura.
+3. Choose **Open window**. A separate Chrome opens with Freebuff's page. Sign in there yourself.
+4. Wait until the card says *Ready*. Before that Neura reads which services are connected to your Freebuff account, and the card says *Starting*.
+5. If the card asks about connected services, read the list and choose **Confirm this list**, or **Confirm without a list** when Neura cannot read it. Without that, requests with tools or with results of tools are refused. Other requests work.
+6. [Send a request](#freebuff-requests).
+
+**Leave the window open and signed in.** You may minimize it, and other windows may cover it: sending and reading the connected services work there too. For a request with tools Neura reads the services again when the last reading is over 10 minutes old. In rare cases a step works only in a window that can be seen; the request then ends with [`freebuff_covered`](#freebuff-states-and-errors), and nothing is sent. Neura does not bring the window forward for a request; **Open window** does. If you close the window, the next request opens it again. The login stays in `freebuff-browser` in Neura's settings folder (`~/.neura` on a new installation). Switching Freebuff off closes the window and keeps the login.
+
+For `freebuff/chat@project`, also turn on **By model id** on the **Projects** tab ([`QWEN_PROJECT_HEADER`](GUIDE.md#per-request-projects)). It counts for Qwen too. The card says so while it is off. See [Freebuff projects](#freebuff-projects). The [four settings](GUIDE.md#all-settings) are in the group *Models*.
+
+### Freebuff requests
+
+```sh
+curl http://127.0.0.1:8090/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"freebuff/chat","messages":[{"role":"user","content":"Name a garden."}]}'
+```
+
+- **Models.** `freebuff/chat`, and `freebuff/chat@project` for a project. There are no suffixes. Freebuff's Chat page chooses the model that answers; `freebuff_model` in the reply names it. `GET /v1/models?provider=freebuff` lists both without asking Qwen.
+- **Who.** This computer and trusted [WireGuard peers](GUIDE.md#wireguard). Only `/v1/chat/completions`. A Qwen key, account, group or conversation ID is refused.
+- **One at a time.** There is one window, so there is one request at a time. Up to four more wait in order; the next one gets 429 `freebuff_queue_full`. Set your client's timeout for the wait as well.
+- **Streaming.** With `"stream": true` the answer comes as Freebuff writes it, and its thinking as `reasoning_content`. In a request with tools the answer is held back until it is whole. An error can follow HTTP 200, so read through `[DONE]`.
+- **Stopping.** When your client leaves, or an answer takes too long, Neura presses Stop in Freebuff's window. It does so only while the window shows the chat of that request. If you have opened another chat there, the answer may go on in Freebuff, and Neura's log says so.
+- **A broken connection.** When Freebuff's page loses an answer on the way, Neura takes it up from what the page keeps of it, if needed after loading the chat once more, but not while you write in the window, have a dialog open or look at another chat there. It does not send the message again. When that does not work within about 30 seconds, the request ends with `freebuff_lost`.
+- **You can use the window too**, between requests. When it shows another view, such as Freebuff's settings, the next request goes back to the message box. **What you have begun there is not lost.** As long as a dialog is open, or a text of yours is in the message box or in any other field, requests end with 503 `freebuff_busy`, and nothing is sent. Close the dialog, and send or delete the text, and they work again.
+- **A text of Neura in the message box.** Right before Send Neura looks once more whether the chat and the text are still the same, and whether a dialog, a text of yours in another field, a captcha or a notice of Freebuff has come up. Then it does not send, and its own text can stay in the message box. The next request takes it out once the window is free. You may delete it yourself. If you add something to it, it counts as your text and stays.
+- **Options.** `n` must be 1. `temperature`, `max_tokens` and similar fields have no effect.
+- **Token counts** are Freebuff's own. They include the instructions of its agent, about 10,600 tokens when it was tried.
+
+**Continued chats.** Send the whole history each time, as for any other model. Neura recognizes the conversation and puts only the new messages into the same Freebuff chat. It does that only in chats that it made itself, never in one of yours. It starts a new chat with the whole history when:
+
+- nothing was sent in the chat for two hours, or Neura was restarted;
+- the chat is gone, or somebody went on in it in the window;
+- the chat is nearly full;
+- [`QWEN_REUSE_CHATS`](GUIDE.md#chat-reuse) is `0`.
+
+Neura deletes no chats at Freebuff.
+
+**Limits.**
+
+| What | Limit |
+|---|---|
+| One message | 180,000 characters (`QWEN_PROXY_FREEBUFF_MAX_CHARS`, at most 200,000, which is the limit of Freebuff's page). In a new chat that is the whole history with the tools and the project's instructions. A longer one ends with HTTP 400, and nothing is sent. |
+| Context | `/v1/models` gives 45,000 tokens, a quarter of the characters of one message. A chat that is continued can hold more, but may have to fit into one message again. |
+| One answer | 600 seconds (`QWEN_PROXY_FREEBUFF_TIMEOUT`). |
+| Images and files | None from the client: such a request ends with HTTP 400. Put files into the project in Freebuff's own window. |
+
+### Freebuff tools
+
+Tools of the client work as with [other models](#function-tools-and-mcp): Freebuff answers with `tool_calls`, and your client runs them. This is experimental.
+
+- Freebuff has no place for the tools of others, so Neura describes them in the message and reads the calls from the answer. Calls count only when Freebuff's whole reply is the calls and nothing else. Calls beside other text can be an example or a quote, so they are never passed on. Neura also checks the names, and the arguments against your schema. If anything is not clear, no tool runs.
+- A description of a tool is cut at 240 characters. Descriptions of parameters are left out. Put what matters into the names.
+- `"tool_choice": "none"` works. Other values have no effect.
+- Freebuff's agent sometimes uses its own tools first. They work in Freebuff's cloud and do not see your files. If a proper call follows, all is well.
+- **In one case the conversation is sent to Freebuff a second time.** That happens when a request has tools and its answer came whole but is of no use: Freebuff's agent worked with its own tools instead, refused yours, or wrote calls that are not clear. Neura then sends the whole conversation once more, in a new chat. It does so only once, and only when it is certain that no service is connected: its last reading gave complete, empty lists. The second message counts toward Freebuff's limits like any other. If the second answer is of no use either, or there is no second try, the request ends with `freebuff_own_tools` or `freebuff_invalid_calls`; a mere refusal is passed on as the answer. Fewer tools in one request can help.
+- Requests with tools wait for your confirmation while services are connected, or cannot be read: 409 `freebuff_unconfirmed`. So do requests without `tools` whose messages hold calls or results of tools, because a result can contain words that are meant for an agent. Neura asks again when the list changes, and looks again after you signed out.
+- Neura never goes on with an old list. When a reading fails, or the window was closed, the services count as not known until the next reading. After a closed window the next request with tools reads them at once. After a reading that gave no list it can take up to 10 minutes, or until you choose **Open window**. Until then requests with tools are refused, unless you have confirmed that the list cannot be read.
+- Apps and custom MCP servers both count as connected services. Neura says *none* only when Freebuff gave its page complete, empty lists of all of them. If one is missing or not complete, the services count as not known.
+
+Over [MCP](GUIDE.md#use-qwen-from-other-agents), name the model: `{"model":"freebuff/chat","prompt":"Name a garden."}` for `ask_qwen`, or a `task` in place of `prompt` for `qwen_agent`. Leave out `thinking` and `search`. Both wait up to 1,320 seconds for each reply of Freebuff, not the 300 seconds they wait for Qwen: twice `QWEN_PROXY_FREEBUFF_TIMEOUT` and two minutes, or `QWEN_PROXY_MCP_TIMEOUT` when that is longer. The time in the queue counts. The program that calls them can have a shorter limit of its own. If you make `freebuff/chat` the default with `QWEN_PROXY_MCP_MODEL`, calls without a `model` go there too.
+
+### Freebuff projects
+
+`freebuff/chat@work` starts the chat in your Freebuff project `work`. The header `X-Qwen-Project: work` does the same. Both need `QWEN_PROJECT_HEADER=1`; without it the model ID ends with 400 `project_routing_disabled`, and the header is ignored.
+
+- **Name.** Write it exactly as in Freebuff. Neura makes a project only when its name is in `QWEN_PROJECTS_ALLOWED` and Freebuff's complete list of your projects does not have it. A missing one that is not allowed ends with 400 `project_not_found`. If Neura cannot read the whole list, it makes none: 503 `freebuff_project`. A new name has at most 100 characters, and two projects with the same name cannot be told apart: both 400 `freebuff_project`. When making a project fails, Neura closes the dialog that it opened for it. If it is not certain that the dialog is gone, the error says that it may still be open: close it in Freebuff's window, or the next requests end with `freebuff_busy`.
+- **Instructions.** Freebuff has no field for them, so Neura keeps them. Enter them on the **Freebuff** card under **Projects**, up to 20,000 characters. Neura sends them at the start of each new chat of that project.
+- **Files.** Add them to the project in Freebuff's window. Neura does not upload files, and does not know how many there are.
+- `QWEN_PROJECT` and `QWEN_PROJECT_ID` are Qwen's default project. They do not count here.
+- **Folder in the system prompt.** With [`QWEN_PROJECT_FROM_PROMPT`](GUIDE.md#project-from-the-system-prompt) a folder that is mapped or allowed chooses the project here too. Unlike with Qwen, a mapped name is not created by itself: make the project in Freebuff, or also put its name into `QWEN_PROJECTS_ALLOWED`. Else the request ends with 400.
+
+### Freebuff states and errors
+
+The card shows the state. A request that meets it gets the code.
+
+| Card | Code | What it means, and what to do |
+|---|---|---|
+| Off | 404 `model_not_found` | Freebuff is switched off. |
+| Window closed | | The next request opens it, or choose **Open window**. |
+| Starting | | Chrome is opening, or Neura reads the connected services for the first time. Requests wait for it. |
+| Ready | | Requests are taken. |
+| Answering | 503 `freebuff_busy` | A request of Neura runs; others wait. The code comes when a dialog is open in the window, there is a begun text in one of its fields, somebody goes to another chat there, or an earlier answer still runs. The card can say *Ready* all the same. |
+| Signed out | 401 `freebuff_signed_out` | Open the window and sign in. |
+| In their queue | 429 `freebuff_queued` | Freebuff makes the account wait. Try later. |
+| Limit reached | 429 `freebuff_limit` | Wait. `Retry-After` is there when Freebuff shows a time. |
+| Needs you | 503 `freebuff_verification` | Freebuff wants a verification. Open the window and do it yourself. |
+| Restricted | 503 `freebuff_banned` | Freebuff has restricted the account. Neura sends nothing. Ask Freebuff; do not make another account. |
+| Unknown | 503 `freebuff_unknown` | Neura does not understand what the window shows. Look there, and close an open dialog: over another view it gives this code. The view itself, such as the settings, is no problem: the next request or **Open window** goes back from it. Else Freebuff may have changed its page, and Neura then needs an update. |
+
+Neura notices a limit, a queue, a verification or a ban by the words in Freebuff's dialogs, alerts and status lines, right at the message box, or in its place. The same words in a conversation, or in another view such as the settings, do not count.
+
+Other errors:
+
+| Code | What to do |
+|---|---|
+| 503 `freebuff_window` | The window was closed or does not answer. Open it from the card. |
+| 503 `freebuff_covered` | A step had no effect, and the window is covered or minimized. That alone is no error, but some steps need a window that can be seen: for example opening a project when Freebuff's list of projects cannot be read whole. Nothing was sent. Put the window where it can be seen, or choose **Open window**, and try again. |
+| 503 `freebuff_port` | Another program uses the port. Set `QWEN_PROXY_FREEBUFF_PORT` to a free one. |
+| 503 `freebuff_not_sent`, `freebuff_not_taken` | Nothing was sent. Look in the window, then try again. |
+| 502 `freebuff_not_taken` | Neura clicked Send, and does not know whether the message went out. Look in the window. |
+| 400 or 503 `freebuff_project` | See [Freebuff projects](#freebuff-projects). Nothing was sent. |
+| 503 `freebuff_asks` | Freebuff asks something or wants an approval. Answer it in the window. |
+| 502 `freebuff_invalid_calls`, `freebuff_own_tools` | The message was sent, perhaps [twice](#freebuff-tools), but the answer has no usable call. No tool was run here. |
+| 504 `freebuff_timeout` | The answer took too long. Neura stopped it, if the window still showed its chat. |
+| 502 `freebuff_lost` | The answer broke off on its way to Neura. It may be whole in the window. |
+| Another 502 `freebuff_…` | The answer failed, broke off or cannot be read. The message says which. |
+
+**Don't send again blindly.** `"uncertain": true` in the error means that Freebuff may have got the message. Neura does not send it again. Look in the window first.
+
+Such an error, and one after an answer of no use, also has the header `x-should-retry: false`. OpenAI's clients then do not repeat the request by themselves, as they do after other 429 and 5xx errors. The header also comes when the [second try](#freebuff-tools) in a new chat could not be sent. The error then has the code of what was in the way, for example `freebuff_busy`, and its message says that Freebuff got the request the first time. Once a stream has begun there is no header, only the error in the stream. Other clients may not know the header: switch off their automatic retries.
+
+### What was tried with Freebuff
+
+Freebuff was tried on 2027-01-01 with **one account, on Windows**, and with few messages.
+
+**Worked through Neura:**
+
+- the list of models, and answers with and without streaming;
+- a second message in the same chat, and the history in a new chat after a restart;
+- a project that was there already; an unknown one was refused, and nothing was sent;
+- tools of the client: a small made-up task with 20 tools in four messages, a result that was an error, and a result of 28,000 characters;
+- a client that left: the answer was stopped;
+- reading the connected services, with none connected;
+- a minimized window, right after a start of Neura: a request with a tool, and its result in the same chat.
+
+Except for that last point, the window could be seen in nearly all of these.
+
+**Seen only on Freebuff's page, not through Neura:**
+
+- making a project, with a file in it;
+- a message of 118,000 characters;
+- up to 40 tools in one request.
+
+**Passed only in tests with a copy of the page, not on Freebuff's own:**
+
+- in a minimized window: requests without tools, and stopping an answer.
+
+**Not tried:**
+
+- making a project in a minimized window;
+- a window that is covered by the window of another program;
+- a connected service and its confirmation, so the list may not be read correctly;
+- a screen for a limit, a queue, a warning, a verification or a ban, so Neura may not recognize it;
+- a window in which nobody is signed in;
+- several requests at once;
+- `ask_qwen` and `qwen_agent`;
+- a real coding program, and long work;
+- requests from another device over WireGuard;
+- images and files in a request, which Neura refuses;
+- taking up an answer after a broken connection, as it is built now;
+- a Mac or Linux.
+
+Neura uses only Freebuff's Chat mode. Its Code mode, and the reasoning levels High and Max, were not tried through Neura.
+
 ## OpenAI clients
 
 Use the printed `/v1` base URL. Set a generous timeout and disable automatic retries. With the OpenAI Python client:
@@ -194,7 +370,7 @@ Continue until `stop` or your step limit. Track executed IDs yourself: a repeate
 
 Send `Idempotency-Key` as a **header**, 1–255 visible ASCII characters without spaces. Generate a unique key per logical turn, not per conversation. Keep the key and exact request until resolved. Protection is **per server process**, not durable or shared between workers. It does not cover a new key, changed scope, independent tool executions or provider-side retries.
 
-Local inference and Qwen have separate ledgers. Within each, after admission, reusing a key for the same agent and local project (case-folded) returns 409 even after failure or with a different model, account or body. The proxy does not replay the reply. Claims last two hours from admission (4,096 slots).
+Local inference, Freebuff and Qwen have separate ledgers. Within each, after admission, reusing a key for the same agent and local project (case-folded) returns 409 even after failure or with a different model, account or body. The proxy does not replay the reply. Claims last two hours from admission (4,096 slots).
 
 **Don't retry blindly.** A timeout, disconnect, stopped stream or uncertain delivery can mean the website received the prompt. Check **Requests**, the browser and any external tool effects first. If you cannot establish the outcome, don't submit a replacement automatically.
 

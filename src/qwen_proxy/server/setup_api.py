@@ -37,7 +37,9 @@ log = logging.getLogger("qwen_proxy.server")
 TOPIC, TARGET, WIREGUARD, BROWSER = ("QWEN_PROXY_NTFY_URL", "QWEN_PROXY_NTFY_TARGET", "QWEN_PROXY_WIREGUARD",
                                      "QWEN_PROXY_BROWSER_PATH")
 DEVICE, SHARE = "QWEN_PROXY_NTFY_DEVICE", "QWEN_PROXY_SHARE_VERIFICATION"
-VIEW = "QWEN_PROXY_CAPTCHA_VIEW"  # changed at this computer itself, not over WireGuard
+VIEW = "QWEN_PROXY_CAPTCHA_VIEW"
+FREEBUFF = ("QWEN_PROXY_FREEBUFF", "QWEN_PROXY_FREEBUFF_PORT", "QWEN_PROXY_FREEBUFF_TIMEOUT", "QWEN_PROXY_FREEBUFF_MAX_CHARS")
+_HERE = frozenset({VIEW, *FREEBUFF})  # changed at this computer itself, not over WireGuard
 _MODEL = {name: f"QWEN_PROXY_MLX_{name.upper()}" for name in (
     "mode", "port", "url", "model", "model_id", "review", "auto_update", "timeout")}
 # Only this computer or a trusted WireGuard peer changes these; `dashboard.LOCKED` nobody.
@@ -132,7 +134,7 @@ def locked_why(key: str, locked: frozenset[str], request: Request) -> str | None
     """Why the page shows no input for a setting; None: it does."""
     if key in locked:
         return "expert"
-    if key == VIEW:
+    if key in _HERE:
         return None if _here(request) else "not_allowed"
     return "not_allowed" if key in TRUSTED and not may_change(request) else None
 
@@ -140,8 +142,9 @@ def locked_why(key: str, locked: frozenset[str], request: Request) -> str | None
 def allow(request: Request, updates: Mapping[str, str | None], confirmed: bool) -> bool:
     """Raise unless the caller may save these changes. True only for a confirmed start of the managed model."""
     now = get_settings()
-    if VIEW in updates and not _here(request):
-        raise NotAllowed(f"{VIEW} can only be changed at this computer itself.")
+    here_only = sorted(key for key in updates if key in _HERE)
+    if here_only and not _here(request):
+        raise NotAllowed(f"{here_only[0]} can only be changed at this computer itself.")
     refused = sorted(key for key in updates if key in TRUSTED)
     if refused:
         _only_trusted(request, f"change {refused[0]}")

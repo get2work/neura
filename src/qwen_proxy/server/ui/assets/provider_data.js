@@ -22,6 +22,14 @@ export function localRequest(req) {
   return req?.provider === "local" || req?.backend === "local" || isLocal(req?.model);
 }
 
+export const isFreebuff = (id) => typeof id === "string" && id.startsWith("freebuff/");
+
+/** Which source a request went to: "qwen", "local" or "freebuff". */
+export function sourceOf(req) {
+  if (req?.provider === "freebuff" || req?.backend === "freebuff" || isFreebuff(req?.model)) return "freebuff";
+  return localRequest(req) ? "local" : "qwen";
+}
+
 // Usage and timing shared by Providers and Requests.
 export function usageKind(usage) {
   return ["measured", "estimated"].includes(usage?.kind) ? usage.kind : "unavailable";

@@ -293,6 +293,10 @@ _LABELS = {
     "QWEN_PROXY_ROTATE_RESERVE": "Count Qwen Code's reserve as a limit",
     "QWEN_PROXY_ROTATE_BACKUP_DEVICES": "Also try the backup model on other devices",
     "QWEN_PROXY_HANDOFF": "Conversations too long to move",
+    "QWEN_PROXY_FREEBUFF": "Use Freebuff",
+    "QWEN_PROXY_FREEBUFF_PORT": "Port of Freebuff's Chrome",
+    "QWEN_PROXY_FREEBUFF_TIMEOUT": "How long to wait for Freebuff",
+    "QWEN_PROXY_FREEBUFF_MAX_CHARS": "Longest message to Freebuff",
 }
 
 SETTINGS: tuple[SettingSpec, ...] = (
@@ -436,6 +440,18 @@ SETTINGS: tuple[SettingSpec, ...] = (
     SettingSpec("QWEN_PROXY_CONTEXT_LENGTH", "str", "context_length", "",
                 "Context window sizes to use instead of what Qwen reports, per model ('*' = any other).",
                 check=_check_context_length, off="", placeholder="qwen4-max=962000;*=200000"),
+    SettingSpec("QWEN_PROXY_FREEBUFF", "bool", "freebuff", False,
+                "Offer Freebuff's chat as the model freebuff/chat. A Chrome of its own opens with Freebuff's page, where you sign in "
+                "yourself; Freebuff can use what is sent for ads and training.", off=False, soft=True),
+    SettingSpec("QWEN_PROXY_FREEBUFF_PORT", "int", "freebuff_port", 9333,
+                "The DevTools port of Freebuff's Chrome, only on this computer. Used the next time that Chrome starts.",
+                off=9333, soft=True, minimum=1024, maximum=65535),
+    SettingSpec("QWEN_PROXY_FREEBUFF_TIMEOUT", "int", "freebuff_timeout", 600,
+                "How long one answer of Freebuff may take, before it is stopped and the request ends with an error.",
+                off=600, soft=True, minimum=30, maximum=3600, unit="s"),
+    SettingSpec("QWEN_PROXY_FREEBUFF_MAX_CHARS", "int", "freebuff_max_chars", 180_000,
+                "The longest message that is sent to Freebuff; a longer conversation ends with an error. Its page takes 200000.",
+                off=180_000, soft=True, minimum=10_000, maximum=200_000, step=10_000, unit="chars"),
     SettingSpec("QWEN_PROXY_MAX_CONCURRENT", "int", "max_concurrent", 4,
                 "How many chat turns are sent to Qwen at once; more wait their turn (0 = no limit).",
                 off=4, soft=True, minimum=0),
@@ -698,6 +714,10 @@ class Settings:
     fallback_note: bool = False
     reasoning: bool = True
     context_length: str = ""
+    freebuff: bool = False
+    freebuff_port: int = 9333
+    freebuff_timeout: int = 600
+    freebuff_max_chars: int = 180_000
     max_concurrent: int = 4
     min_interval: float = 1.0
     newchat_jitter: float = 1.0

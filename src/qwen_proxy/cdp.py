@@ -159,19 +159,26 @@ def find_browser(choice: str | os.PathLike[str] | None) -> Path:
     raise BrowserMissing(f"QWEN_PROXY_BROWSER_PATH={text}: no such executable; detected: {_detected()}")
 
 
-def _chrome_args(executable: Path, port: int, profile: Path, headless: bool) -> list[str]:
+# For the Qwen tab only. A Chrome for another site is ``plain``: it says what it is and pauses what nobody sees.
+_FOR_QWEN = (
+    "--disable-blink-features=AutomationControlled",
+    # The Qwen tab must keep running when hidden or covered: baxia's collectors run on timers.
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+)
+
+
+def _chrome_args(executable: Path, port: int, profile: Path, headless: bool, plain: bool = False) -> list[str]:
     args = [
         str(executable),
         f"--remote-debugging-port={port}",
         f"--user-data-dir={profile}",
         "--no-first-run",
         "--no-default-browser-check",
-        "--disable-blink-features=AutomationControlled",
+        *(() if plain else _FOR_QWEN[:1]),
         "--disable-background-networking",
-        # The Qwen tab must keep running when hidden or covered: baxia's collectors run on timers.
-        "--disable-background-timer-throttling",
-        "--disable-renderer-backgrounding",
-        "--disable-backgrounding-occluded-windows",
+        *(() if plain else _FOR_QWEN[1:]),
     ]
     if headless:
         args.append("--headless=new")
@@ -205,11 +212,12 @@ def _prepare_profile(profile: Path) -> None:
 
 async def launch_chrome(
     *, port: int, profile: Path, headless: bool, executable: str | os.PathLike[str] | None,
-    own_session: bool = False,
+    own_session: bool = False, plain: bool = False,
 ) -> subprocess.Popen:
     """Start a Chromium-based browser with remote debugging on ``port`` and wait until it answers.
 
-    ``own_session``: on a Mac or Linux a Ctrl+C in the terminal does not end the browser too.
+    ``own_session``: on a Mac or Linux a Ctrl+C in the terminal does not end the browser too. ``plain``: without what the Qwen
+    tab needs (:data:`_FOR_QWEN`).
     ``executable`` is resolved with :func:`find_browser` (None = auto-detect).
     Raises TransportError for browser, profile or startup failures. On timeout, or
     when the caller is cancelled, terminate only the process we started.
@@ -220,7 +228,7 @@ async def launch_chrome(
     log.info("launching %s", executable)
     try:
         proc = subprocess.Popen(
-            _chrome_args(executable, port, profile, headless),
+            _chrome_args(executable, port, profile, headless, plain),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=own_session,
         )
@@ -427,13 +435,14 @@ class CDPPage:
             raise TransportError(f"{method}: {err.get('message', err)}", details=err)
         return reply.get("result") or {}
 
-    async def evaluate(self, expression: str, *, await_promise: bool = True, timeout: float = 60) -> Any:
-        """Run JS in the page and return its value (by value). A thrown JS error raises TransportError."""
+    async def evaluate(self, expression: str, *, await_promise: bool = True, timeout: float = 60, gesture: bool = True) -> Any:
+        """Run JS in the page and return its value (by value). A thrown JS error raises TransportError. ``gesture`` False: the
+        page is not told that a person acted."""
         result = await self.send("Runtime.evaluate", {
             "expression": expression,
             "returnByValue": True,
             "awaitPromise": await_promise,
-            "userGesture": True,
+            "userGesture": gesture,
         }, timeout=timeout)
         if result.get("exceptionDetails"):
             details = result["exceptionDetails"]
