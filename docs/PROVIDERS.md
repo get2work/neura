@@ -135,7 +135,11 @@ second = turn(messages, uuid4().hex)
 print(second.choices[0].message.content)
 ```
 
-Each call is a new turn with a new key. For one request without an SDK:
+Each call is a new turn with a new key.
+
+If you add `tools` and use [accounts of another device](ACCOUNTS.md#mcp-tools-on-two-computers): an `agent_id` of 32 hex characters in the body, as here, looks like a `qwen_agent` run that Neura does not know, so these requests go to no other device. Another form, such as `"docs-" + uuid4().hex`, or the header `X-Agent-Id` alone avoids that.
+
+For one request without an SDK:
 
 ```sh
 curl http://127.0.0.1:8090/v1/chat/completions \

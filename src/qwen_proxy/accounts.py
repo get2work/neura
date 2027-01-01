@@ -610,6 +610,7 @@ def configured() -> bool:
 # Which Qwen login an account is
 
 _logins = 0
+CODE_LOGIN = "default-code"  # the folder of the default Qwen Code login's record; in "default" is the browser account's
 
 
 def logins_version() -> int:
@@ -714,6 +715,25 @@ def note_default_login(email: str) -> int:
         log.warning("could not remember which login the default account has: %s",
                     exc if isinstance(exc, ConfigError) else type(exc).__name__)
         return _logins
+
+
+def code_fingerprint(email: str) -> str:
+    """Of the default Qwen Code login. Not that of the default browser account: they can be two logins."""
+    return _fingerprint(CODE_LOGIN, email)
+
+
+def note_code_login(email: str) -> None:
+    """Remember whose the default Qwen Code login is, for what paired devices were granted (``nodes.store``). It may change at any
+    time, as :func:`note_default_login`'s. ConfigError when it cannot be remembered."""
+    login = code_fingerprint(email)
+    with _logins_locked():
+        with contextlib.suppress(ConfigError):
+            if confirmed_login(CODE_LOGIN) == login:
+                return
+        try:
+            _keep_login(CODE_LOGIN, login)
+        except OSError as exc:
+            raise ConfigError(f"the default Qwen Code login cannot be remembered ({type(exc).__name__})") from None
 
 
 def check_login(account: Account, email: str) -> int:

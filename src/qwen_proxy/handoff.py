@@ -16,6 +16,9 @@ is written, in this order, by
 The sends of all summaries of a request are at most half of what it had left at the first (``chat_cache._Share``), and all
 of it takes at most :data:`SUMMARY_SECONDS`. A captcha or a block met by one ends what the request asks of that account
 (``SendBudget.stopped``). Nothing of it reaches the client.
+
+A summary that an account of a paired device wrote is that device's word: it opens a chat there, and is never told to an account
+of this computer or to another device as what was said (:attr:`Leaving.theirs`).
 """
 
 from __future__ import annotations
@@ -110,13 +113,14 @@ class Target:
     """Where the conversation goes. ``size`` measures messages as they would be sent there, with everything that goes
     along (system text, tools, project instruction), and ``cap`` is the most of it that is sent. ``limit``: the size at
     which chat reuse there would leave the chat again (``chat_cache._reuse_limit``; ``cap`` on a route without it).
-    ``writer``: the target itself, None when it is not to be asked."""
+    ``writer``: the target itself, None when it is not to be asked. ``device``: the paired device it is on, None: this computer."""
 
     name: str
     size: Callable[[list[Message]], int]
     cap: int
     limit: int
     writer: Writer | None = None
+    device: str | None = None
 
 
 class Leaving:
@@ -125,7 +129,8 @@ class Leaving:
     account, the summary it has already goes along and a new one can be asked in the old chat, by any model but ``but``
     (the one that just failed). ``mine``: the old chat's record is busy with this very turn. ``until``: when the caller must
     go on (monotonic), instead of ``budget.until``; :data:`SUMMARY_SECONDS` holds either way. A caller can add its own
-    :attr:`writers`."""
+    :attr:`writers`. ``theirs``: by device, what an account there wrote; ``known`` is never that. ``spare``: an account of this
+    computer may need a summary after a device, so what a device spends on one leaves it its sends and half of the time."""
 
     def __init__(self, request: ChatRequest, budget: fallback.SendBudget, web: Any = None, backend: ChatBackend | None = None, *,
                  but: str | None = None, mine: bool = False, until: float | None = None,
@@ -133,6 +138,9 @@ class Leaving:
         self.messages = request.messages
         self.tools: list[OpenAITool] | None = request.tools
         self.known: Known | None = None
+        self.theirs: dict[str, Known] = {}
+        self.spare = False
+        self._lent: Any = None
         self.writers: list[Writer] = []
         self.budget = budget
         self.until = budget.until if until is None else until
@@ -152,11 +160,25 @@ class Leaving:
             self.budget.summaries = _Share(self.budget)
         return self.budget.summaries
 
+    def lend(self) -> None:
+        """A device writes the next summary: it gets what is left beside :attr:`share`, its own turn and one here."""
+        from .chat_cache import _Share
+
+        self._lent = _Share(self.budget)
+        self._lent.limit = max(0, self.budget.left - self.share.left - 2)
+
+    def share_of(self, device: str | None) -> Any:
+        return self.share if device is None or not self.spare else self._lent
+
+    def known_to(self, device: str | None) -> Known | None:
+        """The summary that may be used on ``device``; None: on this computer."""
+        return self.known if device is None else self.theirs.get(device, self.known)
+
     def ready(self, target: Target) -> Handoff | None:
         """The conversation for ``target`` with the summary it has, or None. The task goes along when it fits."""
-        if self.known is None:
+        known = self.known_to(target.device)
+        if known is None:
             return None
-        known = self.known
         tasks = [known.task if known.task is not None else rollover.task_turns(self.messages, known.tail), known.task]
         return next((made for task in dict.fromkeys(tasks)
                      if (made := self._with(replace(known, task=task), target, asked=False)) is not None), None)
@@ -196,7 +218,7 @@ async def hand_off(leaving: Leaving, target: Target) -> Handoff:
     """The messages that open the conversation ``leaving`` on ``target`` with a summary of its earlier part: the system
     text, the task as the user wrote it, the summary, and the latest messages word for word with every tool call and its
     results; the files of the summarized part are attached again. Safe to call again in the same request, also for
-    another target: a summary is written once.
+    another target: a summary is written once, but for one of a paired device, which is only for that device.
 
     To be called only when the whole history does not fit (``target.size(messages) > target.cap``) or the conversation has
     a summary; :meth:`Leaving.planned` says without a send whether it can work. Raises ConversationTooLong when there is
@@ -214,12 +236,15 @@ async def _hand_off(leaving: Leaving, target: Target) -> Handoff:
     if made is not None:
         _noted(0.0)
         return made
-    budget = leaving.budget
-    if budget.summary_until is None:
-        budget.summary_until = started + SUMMARY_SECONDS
-    if leaving.until is not None:
-        spare = leaving.until - started
-        budget.summary_until = min(budget.summary_until, leaving.until if spare >= _LEAST_SECONDS else started)
+    budget, lent = leaving.budget, target.device is not None and leaving.spare
+    if lent:
+        leaving.lend()
+    if not lent or leaving.writers:
+        if budget.summary_until is None:
+            budget.summary_until = started + SUMMARY_SECONDS
+        if leaving.until is not None:
+            spare = leaving.until - started
+            budget.summary_until = min(budget.summary_until, leaving.until if spare >= _LEAST_SECONDS else started)
     why: list[str] = []
     theirs = target.writer.account if target.writer is not None else None
     try:
@@ -229,13 +254,21 @@ async def _hand_off(leaving: Leaving, target: Target) -> Handoff:
             planned = leaving.planned(target, writer.new)
             if planned is None or writer.account in leaving.stopped or writer.account in budget.stopped:
                 continue
-            left = budget.summary_until - time.monotonic()
-            if left <= 0 or not leaving.share.left:
+            theirs_now = target.device is not None and writer is target.writer
+            began, share = time.monotonic(), leaving.share_of(target.device if theirs_now else None)
+            if theirs_now and lent:
+                half = math.inf if leaving.until is None else (leaving.until - began) / 2
+                left = min(SUMMARY_SECONDS, half) if half >= _LEAST_SECONDS else 0.0
+            else:
+                assert budget.summary_until is not None
+                left = budget.summary_until - began
+            if left <= 0 or not share.left:
                 why.append("its time is over" if left <= 0 else "its sends are used up")
                 break
             if writer is not target.writer:
                 leaving.writers.remove(writer)  # asked once, whatever comes of it
-            count = max(planned.dropped, leaving.known.tail if leaving.known is not None else 0)
+            before = leaving.known_to(target.device)
+            count = max(planned.dropped, before.tail if before is not None else 0)
             try:
                 text = await asyncio.wait_for(writer.write(leaving, count, target.limit), left)
             except asyncio.TimeoutError:
@@ -250,6 +283,9 @@ async def _hand_off(leaving: Leaving, target: Target) -> Handoff:
                     leaving.stopped.add(writer.account)
                 why.append(f"{writer.name}: {rollover._why(exc)}")
                 continue
+            finally:
+                if theirs_now and lent and budget.summary_until is not None:
+                    budget.summary_until += time.monotonic() - began  # that of this computer's accounts stood still
             problem = rollover.summary_problem(text, leaving.tools, limit=target.limit)
             if problem is None:
                 known = Known(text.strip(), count, rollover.task_turns(leaving.messages, count))
@@ -258,7 +294,11 @@ async def _hand_off(leaving: Leaving, target: Target) -> Handoff:
             if made is None:
                 why.append(f"{writer.name}: {problem}")
                 continue
-            leaving.known = known
+            if theirs_now:
+                assert target.device is not None
+                leaving.theirs[target.device] = known
+            else:
+                leaving.known = known
             log.info("Handoff: %d message(s) summarized by %s in %.1f s (%d characters) for %s, which gets %d of %d characters",
                      count, writer.name, time.monotonic() - started, len(known.text), target.name, made.chars,
                      rollover._size(leaving.messages))
@@ -369,7 +409,11 @@ def web_target(web: Any, request: ChatRequest, backend: ChatBackend | None = Non
 
     writer = None if backend is None else Writer(name, partial(_in_pieces, backend, request, cap - more),
                                                  account=web.id or DEFAULT)
-    return Target(name, size, cap, limit, writer)
+    return Target(name, size, cap, limit, writer, _device(web))
+
+
+def _device(web: Any) -> str | None:
+    return web.device if getattr(web, "remote", False) else None
 
 
 def _own_turn(request: ChatRequest, **changes: Any) -> ChatRequest:
@@ -444,9 +488,10 @@ async def _piece_by_piece(backend: ChatBackend, request: ChatRequest, room: int,
     from .account_runtime import web_of
     from .client import new_chat_chars
 
-    longest, known = rollover.summary_limit(limit), leaving.known
+    device = _device(web_of(backend))
+    longest, known, share = rollover.summary_limit(limit), leaving.known_to(device), leaving.share_of(device)
     so_far, begin = (known.text, known.tail) if known is not None else (None, 0)
-    turn = _own_turn(request, sends=leaving.share, followup=False, conversation_id=None, parent_id=None)
+    turn = _own_turn(request, sends=share, followup=False, conversation_id=None, parent_id=None)
     prompt: Message = {"role": "user", "content": rollover.summary_prompt(longest)}
     turns = [m for m in leaving.messages if m.get("role") not in rollover._SYSTEM_ROLES]
 
@@ -455,13 +500,13 @@ async def _piece_by_piece(backend: ChatBackend, request: ChatRequest, room: int,
 
     head = size([*rollover.summary_messages(max(so_far or "", "x" * longest, key=len)), prompt])
     pieces = _pieces([_without_files(m) for m in turns[begin:count]], size, room - head, as_text=as_text)
-    if len(pieces) > leaving.share.left:
-        raise SummaryFailed(f"it takes {len(pieces)} pieces, and {leaving.share.left} send(s) are left for them")
+    if len(pieces) > share.left:
+        raise SummaryFailed(f"it takes {len(pieces)} pieces, and {share.left} send(s) are left for them")
     for number, piece in enumerate(pieces, 1):
         before = rollover.summary_messages(so_far) if so_far else []
         so_far = await _watched(web_of(backend), answer(backend, replace(
             turn, messages=[*before, *piece, prompt], title_text=f"Handoff summary {number} of {len(pieces)}"),
-            leaving.share), leaving.budget, leave=False)
+            share), leaving.budget, leave=False)
         problem = rollover.summary_problem(so_far, leaving.tools, limit=limit)
         if problem:
             raise SummaryFailed(problem)

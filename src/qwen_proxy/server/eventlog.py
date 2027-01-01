@@ -48,6 +48,7 @@ log = logging.getLogger(__name__)
 
 MAX_LINES = 2000
 MAX_REQUESTS = 200
+_INTERNAL = "/v1/node_tools/"  # host_tools
 HEALTH_TIMINGS = 50  # /health.timing: medians over this many of the latest chat requests
 _ERROR_CHARS = 300
 _EXTRA = (
@@ -499,7 +500,9 @@ def _error_text(exc: BaseException) -> str:
 
 
 class RequestRecorder:
-    """ASGI middleware: one :class:`RequestSummary` per ``/v1/*`` request, kept when its response is complete."""
+    """ASGI middleware: one :class:`RequestSummary` per ``/v1/*`` request, kept when its response is complete. What an agent run asks
+    about its tools (:data:`_INTERNAL`) is no request of a client: it counts as running, for a restart, and is logged when it
+    fails, but has no row."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -511,8 +514,9 @@ class RequestRecorder:
         path = scope["path"]
         endpoint = "/v1/models/{model_id}" if path.startswith("/v1/models/") else path
         summary = RequestSummary(uuid.uuid4().hex[:12], _iso(time.time()), endpoint)
-        kept = False
-        REQUESTS.begin(summary)
+        kept, internal = False, path.startswith(_INTERNAL)
+        if not internal:
+            REQUESTS.begin(summary)
 
         def keep(*, complete: bool) -> None:
             nonlocal kept
@@ -522,6 +526,10 @@ class RequestRecorder:
             # A disconnected stream can return normally after sending HTTP 200 but no final body.
             if not complete and summary.error is None:
                 summary.error = "the response ended early"
+            if internal:
+                if summary.error is not None or summary.status >= 400:
+                    log.warning("%s failed: HTTP %d %s", path, summary.status, summary.error or "")
+                return
             summary.duration_ms = int((time.monotonic() - summary.started) * 1000)
             if summary.chat is None:
                 summary.chat = "new" if summary.chat_id else "none"

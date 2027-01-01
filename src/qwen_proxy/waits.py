@@ -1,7 +1,7 @@
 """How long one client request may wait for something other than Qwen's answer: a person at a captcha, another account's
 Chrome, the turn that finds out for the others, a summary. All of them take their time from the same clock.
 
-Public API: WHOLE, STREAM, PERSON, MOVE, begin, go_on, left, out_of_time, answering, waiting, person, person_left.
+Public API: WHOLE, STREAM, PERSON, MOVE, begin, go_on, left, out_of_time, answering, waiting, person, person_left, move_after.
 
 A wait takes ``min(its own limit, left())``. The clock runs from the web turn's begin (:func:`go_on`), as Qwen Code may have had
 the request before, and stands still while Qwen has the turn (:func:`answering`); a wait inside that time counts all the same
@@ -18,8 +18,10 @@ import time
 from collections.abc import Iterator
 
 from .errors import AccountError
+from .settings import get_settings
 
-__all__ = ["WHOLE", "STREAM", "PERSON", "MOVE", "begin", "go_on", "left", "out_of_time", "answering", "waiting", "person", "person_left"]
+__all__ = ["WHOLE", "STREAM", "PERSON", "MOVE", "begin", "go_on", "left", "out_of_time", "answering", "waiting", "person", "person_left",
+           "move_after"]
 
 WHOLE = 240.0  # an answer in one piece: the client hears nothing until it is there
 STREAM = 420.0
@@ -124,3 +126,11 @@ def person_left(moves: bool = True) -> float:
     before :func:`person` begins or in it: only finished waits are taken off."""
     clock = _CLOCK.get()
     return math.inf if clock is None else max(0.0, min(left() - (MOVE if moves else 0.0), PERSON - clock.person))
+
+
+def move_after(seconds: float | None = None) -> float:
+    """What is left of QWEN_PROXY_ROTATE_CAPTCHA_WAIT, or of ``seconds`` when another computer said how long, for a turn that
+    another account can take. Read it as :func:`person_left`, whose limits hold as well."""
+    clock = _CLOCK.get()
+    whole = get_settings().rotate_captcha_wait if seconds is None else seconds
+    return max(0.0, whole - (0.0 if clock is None else clock.person))

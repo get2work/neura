@@ -47,6 +47,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _reset_process_state() -> None:
     from qwen_proxy import account, account_runtime, captcha, client, concurrency, fallback, model_info, relogin, updates, usage
     from qwen_proxy.front_window import FRONT
+    from qwen_proxy.nodes import client as nodes_client
     from qwen_proxy.signin import SIGNINS
     from qwen_proxy.tunnel import TUNNEL
     from qwen_proxy.code import router as code_router
@@ -77,6 +78,7 @@ def _reset_process_state() -> None:
     code_login.clear()
     FRONT.clear()
     TUNNEL.clear()
+    nodes_client.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -48,16 +48,26 @@ const KNOWN_BETTER = new Set(["wrong_login", "same_login", "no_answer", "no_chro
 
 /** What went wrong, and what to do next. */
 export function failureText(kind, account) {
-  const { reason, message } = account.signin;
+  const { reason, message, asked_by: asker } = account.signin;
+  // Somebody at either computer can have stopped it.
+  if (asker && reason === "cancelled") return [`The ${kind === "code" ? "login" : "sign-in"} was stopped.`, "The account is not used until somebody signs in. Press Try again to do it here."];
   const words = FAILED[reason]?.[kind === "code" ? 1 : 0](account.label ?? account.id);
   if (!words) return [message || "The sign-in did not work.", "Press Try again."];
   if (!message || !KNOWN_BETTER.has(reason)) return words;
   return [words[0], /\bagain\b/i.test(message) ? message : `${message} Press Try again once that is put right.`];
 }
 
+/** Why a window opened that nobody here asked for, and how to be rid of it; null when it was asked for here. */
+export function askedText(account) {
+  const { asked_by: asker } = account.signin;
+  if (!asker) return null;
+  return `Sign-in asked for by ${asker}.${isWaiting(account) ? ` That is why a window opens${where()}. If you do not want it, press Cancel below.` : ""}`;
+}
+
 /** One sentence for a screen reader when the state changes. */
 export function stateText(kind, account) {
   const name = account.label ?? account.id;
+  if (isWaiting(account) && account.signin.asked_by) return `Sign-in to ${name} asked for by ${account.signin.asked_by}.`;
   switch (account.signin?.state) {
     case "opening": return `Chrome is opening for ${name}.`;
     case "waiting": return kind === "code" ? `Waiting until you approve Qwen Code for ${name}.` : `Chrome is open. Waiting until you are signed in to ${name}.`;

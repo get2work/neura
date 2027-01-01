@@ -168,10 +168,11 @@ async def dispatch(request: Request, body: dict, scopes: set[str], secret: str) 
 
 
 def add_device_routes(router: APIRouter, writes: Sequence[Any]) -> None:
+    from . import nodes_api, pair_api
     from .app import _json_body
-    from .pair_api import add_routes
 
-    add_routes(router, writes)
+    pair_api.add_routes(router, writes)
+    nodes_api.add_routes(router, writes)
 
     @router.get("/ui/api/local/devices")
     async def local_devices(request: Request) -> dict:

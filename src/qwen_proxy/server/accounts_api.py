@@ -1,6 +1,6 @@
 """The dashboard's routes about the accounts, their sign-ins and groups, and the estimated use of the web chat models.
 
-Public API: add_routes.
+Public API: add_routes, start_sign_in.
 
 Reading starts no Chrome and asks Qwen nothing: what the running accounts know, accounts.json, the login files and sends.db.
 A sign-in is waited for by ``signin``, never by a request; ``removing`` takes an account out. Changes go through ``account_changes``, as the command line's do, in a thread: they wait for a lock. A caller that may not use
@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
@@ -27,11 +28,11 @@ from ..account_runtime import DEFAULT_CODE, DEFAULT_WEB, RUNTIMES
 from ..accounts import BROWSER, CODE, DEFAULT, Accounts, Group
 from ..contracts import ChatBackend
 from ..errors import AccountConflict, AccountForbidden, ConfigError, InvalidRequest, QwenError
-from ..signin import SIGNINS
+from ..signin import SIGNINS, SignIn
 from ..terminal import product, program
 from . import eventlog, removing
 
-__all__ = ["add_routes"]
+__all__ = ["add_routes", "start_sign_in"]
 
 log = logging.getLogger("qwen_proxy.server")
 
@@ -39,6 +40,7 @@ MAX_MOVES = 20
 _NOT_SHOWN = "added accounts and groups are only shown to, and changed from, this computer or a trusted WireGuard peer"
 _PATH = re.compile(r"""[A-Za-z]:[\\/]|\\\\|(?:^|[\s'"(])~?/\w""")
 _GROUP_FIELDS = (BROWSER, CODE, "projects", "other_projects")
+_asked_by: weakref.WeakKeyDictionary[SignIn, str] = weakref.WeakKeyDictionary()  # the paired device that asked for it
 
 
 def _utc(epoch: float | None) -> str | None:
@@ -134,7 +136,7 @@ def _signin(account_id: str) -> dict[str, Any] | None:
     found = SIGNINS.get(account_id)
     return None if found is None else {
         "state": found.state, "reason": found.reason, "message": found.message, "since": _utc(found.since), "until": _utc(found.until),
-        "url": found.url, "code": found.code}
+        "url": found.url, "code": found.code, **({"asked_by": _asked_by[found]} if found in _asked_by else {})}
 
 
 def _accounts_body(known: Accounts, error: str | None, logins: Mapping[str, tuple[bool, bool]], deletable: Collection[str],
@@ -276,6 +278,35 @@ def _what_goes(body: Mapping[str, Any], kind: str) -> dict[str, bool]:
 
 
 # ---------------------------------------------------------------------------
+# Signing in
+
+
+async def start_sign_in(known: Accounts, account: Any, get_backend: Callable[[], Awaitable[ChatBackend]],
+                        current_backend: Callable[[], ChatBackend | None], signed_in: Callable[[Any, ChatBackend], None], *,
+                        asked_by: str | None = None) -> SignIn:
+    """Start waiting for a sign-in there; ``account`` None: the default one. ``asked_by``: the paired device it is for, when
+    nobody at this computer asked."""
+    waits = SIGNINS.waits(DEFAULT if account is None else account.id)
+    if account is not None and account.kind == CODE:
+        found = SIGNINS.code(RUNTIMES._code_of(account, known))
+    else:
+        web = DEFAULT_WEB if account is None else RUNTIMES.web(account)
+        if account is not None and web.leaving:
+            raise AccountConflict(f"{web.label} is being removed")
+        if account is None:
+            backend = await get_backend()
+        else:
+            web.unread = web.unread or not web.started  # read once somebody signed in
+            backend = web.client()
+        if getattr(backend.transport, "open_window", None) is None:
+            raise AccountConflict("the default account uses an API key and no Chrome (QWEN_BROWSER=0), so there is no sign-in")
+        found = SIGNINS.browser(web, backend.transport, default=current_backend, ready=lambda: signed_in(web, backend))
+    if asked_by is not None and not waits:
+        _asked_by[found] = asked_by
+    return found
+
+
+# ---------------------------------------------------------------------------
 # The routes
 
 
@@ -330,21 +361,7 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         return known, account
 
     async def sign_in(known: Accounts, account: Any) -> None:
-        """Start waiting for a sign-in there; ``account`` None: the default one."""
-        if account is not None and account.kind == CODE:
-            SIGNINS.code(RUNTIMES._code_of(account, known))
-            return
-        web = DEFAULT_WEB if account is None else RUNTIMES.web(account)
-        if account is not None and web.leaving:
-            raise AccountConflict(f"{web.label} is being removed")
-        if account is None:
-            backend = await get_backend()
-        else:
-            web.unread = web.unread or not web.started  # read once somebody signed in
-            backend = web.client()
-        if getattr(backend.transport, "open_window", None) is None:
-            raise AccountConflict("the default account uses an API key and no Chrome (QWEN_BROWSER=0), so there is no sign-in")
-        SIGNINS.browser(web, backend.transport, default=current_backend, ready=lambda: signed_in(web, backend))
+        await start_sign_in(known, account, get_backend, current_backend, signed_in)
 
     @router.get("/ui/api/accounts")
     async def accounts_list(request: Request) -> dict[str, Any]:

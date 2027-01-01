@@ -17,10 +17,11 @@ from starlette.types import Message, Receive, Scope, Send
 from ..errors import InvalidRequest, QwenError, UnsupportedMediaType, classify
 from ..local import devices, transport
 from ..mcp.sharing import PREVIEW_ERRORS
+from ..nodes import wire
 from ..providers.errors import ProviderError
 from ..settings import get_settings
 from ..tools import _DIRECT_DECODER, _valid_strings
-from . import device_api, mcp_transfer, paired_mcp, paired_qwen
+from . import device_api, mcp_transfer, node_peer, paired_mcp, paired_qwen
 from .dashboard import Forbidden
 from .local_api import _direct_dashboard
 
@@ -63,7 +64,8 @@ def _decode(data: bytearray, length: str | None) -> dict:
         if (length is None or int(length) == len(data)) and isinstance(body, dict) and _valid_strings(body):
             if ("qwen" in body and len(data) > paired_qwen.MAX_BODY
                     or "mcp" in body and len(data) > paired_mcp.MAX_BODY
-                    or "mcp_copy" in body and len(data) > mcp_transfer.MAX_BODY):
+                    or "mcp_copy" in body and len(data) > mcp_transfer.MAX_BODY
+                    or "node" in body and len(data) > wire.MAX_REQUEST):
                 raise ProviderError("too_large", "Request too large.", 413)
             return body
     except (ValueError, RecursionError):
@@ -106,7 +108,11 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
                 raise Forbidden("Pair devices only on this computer.")
             try:
                 args = [] if action == "status" else _arguments(await _body(request, _SMALL), _ACTIONS[action])
-                result = await getattr(request.app.state.pairing, action)(*args)
+                try:
+                    result = await getattr(request.app.state.pairing, action)(*args)
+                finally:
+                    if action == "revoke":  # also when the page left meanwhile: the write goes on
+                        node_peer.revoked(request.app, args[0])
                 return JSONResponse(result)
             except (ProviderError, InvalidRequest, UnsupportedMediaType):
                 raise
@@ -249,6 +255,8 @@ async def _peer(app: FastAPI, request: Request) -> Response:
     body = await _body(request, transport._MAX_REQUEST)
     # A slow upload must not outlive a revocation or gain new permissions.
     scopes &= await asyncio.to_thread(_authorize, pairing, token)
+    if "node" in body:  # what it may do is granted apart from the scopes
+        return await node_peer.peer(app, token, body)
     if "mcp_copy" in body:
         with paired_mcp.turn(app.state):
             work = app.state.tool_bridge.transfers.peer(token, body)

@@ -352,7 +352,7 @@ test("who never used Qwen Code is not asked to sign in to it", async (t) => {
 test("groups, order, projects, the linked login and Qwen's own weekly figure are shown", async (t) => {
   const { panel, opened } = await page(t, three());
   const text = panel.textContent;
-  assert.match(text, /goes to the next account of its group at: chat limit, model limit\. On a captcha a turn waits up to 3 minutes for you, then moves/);
+  assert.match(text, /goes to the next account of its group at: chat limit, model limit\. On a captcha a turn waits for you, up to 3 minutes, or as set, then moves\. One that no other account can take waits 3 minutes/);
   assert.match(text, /Same Qwen login as work/);
   assert.match(text, /62% left, as Qwen reports it/);
   assert.deepEqual(panel.querySelectorAll(".order-name").map((node) => node.textContent), ["work", "home", "work code", "default"]);

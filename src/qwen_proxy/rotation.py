@@ -1,13 +1,15 @@
 """Which account of a group takes a turn, and which one takes it over when a limit stops the first: pure logic, no FastAPI,
 no network, nothing sent. ``server.moving`` drives a :class:`Turn` for the web chat, ``server.code_moving`` one for Qwen Code.
 
-Public API: EVENTS, CAPTCHA, RESERVE, ORDERS, CAPTCHA_MODES, UNKNOWN_SECONDS, parse_events, Rules, current_rules, event_of,
-Member, members, first, moving_groups, Ask, Trouble, why_not, returning, ordered, routes, Turn, verdict, Homes.
+Public API: EVENTS, CAPTCHA, RESERVE, NEVER_STAYS, ORDERS, CAPTCHA_MODES, UNKNOWN_SECONDS, NO_GROUP, said, parse_events, Rules,
+current_rules, event_of, node_event, Member, members, first, moving_groups, Ask, Trouble, why_not, returning, ordered, routes, Turn,
+verdict, Homes.
 
 A turn starts at its conversation's *home* (:class:`Homes`), else at the group's first account, and :class:`Turn` hands out
 one account after the other: only members of the group, none twice for the same model, none once output began. When every
 account is out of the model asked for, a backup model may answer once, on the conversation's own account, as it would
-without a group. When nothing is left the turn ends with the error of the account that is back first (:func:`verdict`).
+without a group (with accounts of paired devices in the group: on this computer). When nothing is left the turn ends with the
+error of the account that is back first (:func:`verdict`).
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from .errors import (
     CaptchaRequired,
     ConfigError,
     ConversationTooLong,
+    InvalidRequest,
     ModelQuotaExhausted,
     ModelUnavailable,
     ProjectError,
@@ -41,9 +44,9 @@ from .errors import (
 )
 
 __all__ = [
-    "EVENTS", "CAPTCHA", "RESERVE", "ORDERS", "CAPTCHA_MODES", "UNKNOWN_SECONDS", "parse_events", "Rules", "current_rules",
-    "event_of", "Member", "members", "first", "moving_groups", "Ask", "Trouble", "why_not", "returning", "ordered", "routes",
-    "Turn", "verdict", "Homes",
+    "EVENTS", "CAPTCHA", "RESERVE", "NEVER_STAYS", "ORDERS", "CAPTCHA_MODES", "UNKNOWN_SECONDS", "NO_GROUP", "said", "parse_events",
+    "Rules", "current_rules", "event_of", "node_event", "Member", "members", "first", "moving_groups", "Ask", "Trouble",
+    "why_not", "returning", "ordered", "routes", "Turn", "verdict", "Homes",
 ]
 
 # What can move a turn, by QWEN_PROXY_ROTATE_ON. A captcha and Qwen Code's reserve have settings of their own.
@@ -51,11 +54,20 @@ EVENTS = ("chat_limit", "model_limit", "upload_limit", "block", "code_quota", "c
 DEFAULT_EVENTS = "chat_limit,model_limit,upload_limit,code_quota"  # not block: it is a risk for the next account too
 CAPTCHA, RESERVE = "captcha", "code_reserve"
 _OF_A_LIST = {BROWSER: ("chat_limit", "model_limit", "upload_limit", "block", CAPTCHA), CODE: ("code_quota", "code_rate", RESERVE)}
+# What keeps an account of a paired device from any turn, which then goes on without it, also when it is the turn's own.
+NEVER_STAYS = frozenset({"offline", "revoked", "disabled", "signed_out", "busy", "reserve", "unverified", "tools", "version",
+                         "unknown", "not_movable"})
 _OF_THE_MODEL = ("model_limit", "no_model")  # the account can still answer with another model
 ORDERS = ("list", "least_used")
 CAPTCHA_MODES = ("never", "wait", "now")
 UNKNOWN_SECONDS = 900.0  # a limit without a reset time is asked again after this (usage.MODEL_PROBE_SECONDS)
+NO_GROUP = ""  # the name of the group made for requests in none (nodes.members)
 _OFF = ("", "off", "none", "0", "false", "no")
+
+
+def said(group: str) -> str:
+    """How a message names the group."""
+    return f"group {group}" if group != NO_GROUP else "the default group"
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +128,20 @@ def event_of(exc: BaseException, kind: str = BROWSER) -> str | None:
     return None
 
 
+def node_event(exc: BaseException) -> str | None:
+    """The one of :data:`NEVER_STAYS` that an error of a paired device itself is, else None. Such an error came before any send."""
+    if not isinstance(exc, AccountError):
+        return None
+    from .nodes import wire
+
+    for event, cls in (("unknown", wire.NodeUnknown), ("offline", wire.NodeUnavailable), ("revoked", wire.NodeRevoked), ("busy", wire.NodeBusy),
+                       ("signed_out", wire.NodeSignedOut), ("reserve", wire.NodeReserve), ("unverified", wire.NodeUnverified),
+                       ("tools", wire.NodeTools), ("version", wire.NodeVersion)):
+        if isinstance(exc, cls):
+            return event
+    return None
+
+
 def routes(mode: str, *, explicit: bool = False) -> tuple[str, ...]:
     """The lists of a group to go through, in order, for QWEN_CODE_MODE ``mode``. Both serve the same model, so a weaker
     one comes after both. ``fallback`` means while the web chat is blocked: that of every account of the group."""
@@ -130,13 +156,15 @@ def routes(mode: str, *, explicit: bool = False) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class Member:
-    """An account in a group's list. ``runtime``: its state (``account_runtime``), for :func:`why_not`."""
+    """An account in a group's list. ``runtime``: its state (``account_runtime``), for :func:`why_not`. ``remote``: it is one of a
+    paired device (``nodes.members``)."""
 
     id: str
     label: str
     kind: str = BROWSER
     enabled: bool = True
     runtime: Any = field(default=None, compare=False, repr=False)
+    remote: bool = False
 
 
 def members(known: Accounts, group: Group, kind: str, runtime: Callable[[Any], Any] | None = None) -> tuple[Member, ...]:
@@ -157,8 +185,10 @@ def first(candidates: Iterable[Member]) -> Member | None:
 
 
 def moving_groups(known: Accounts | None = None) -> list[Group]:
-    """The groups in which something moves a turn: one of their lists has a second enabled account. None with the rules off, or
-    when accounts.json cannot be used (``known``: what it holds)."""
+    """The groups in which something moves a turn: one of their lists has a second enabled account, here or on a paired device. None
+    with the rules off, or when accounts.json cannot be used (``known``: what it holds)."""
+    from .nodes.members import group_of, members
+
     rules = current_rules()
     if not rules.on:
         return []
@@ -166,7 +196,7 @@ def moving_groups(known: Accounts | None = None) -> list[Group]:
         known = accounts.load() if known is None else known
     except ConfigError:
         return []
-    return [group for group in known.groups
+    return [group for group in (*known.groups, group_of(known, NO_GROUP))
             if any(sum(m.enabled for m in members(known, group, kind)) > 1 and any(map(rules.leaves, events))
                    for kind, events in _OF_A_LIST.items())]
 
@@ -211,6 +241,13 @@ def why_not(member: Member, ask: Ask) -> Trouble | None:
 
 
 def _web_trouble(member: Member, ask: Ask) -> Trouble | None:
+    web = member.runtime
+    if member.remote and web.trouble is not None:
+        return Trouble(*web.trouble)
+    return _web_limits(member, ask)
+
+
+def _web_limits(member: Member, ask: Ask) -> Trouble | None:
     from .captcha import block_error
 
     web = member.runtime
@@ -220,7 +257,7 @@ def _web_trouble(member: Member, ask: Ask) -> Trouble | None:
                                 ("upload_limit", usage.limit_of_uploads() if ask.new_file else None, usage.upload)):
         if error is not None:
             found.append(Trouble(event, error, error.recovers_at or entry["next_probe"]))
-    blocked = block_error(captcha)
+    blocked = captcha.error() if member.remote else block_error(captcha)
     if blocked is not None:
         found.append(Trouble("block", blocked, blocked.retry_at))
     if captcha.pending:
@@ -256,6 +293,8 @@ def _code_trouble(member: Member, ask: Ask) -> Trouble | None:
                                                     retry_after=state.cooldown_until - now), state.cooldown_until)
     if route.auth.load() is None:
         return Trouble("signed_out", AccountNotSignedIn(f"account {member.label} is not logged in to Qwen Code"))
+    if member.remote and ask.automatic and route.reserved:
+        return Trouble(RESERVE, QwenError(f"the weekly Agent limit of account {member.label} is at the reserve that is set there"))
     left, reserve = fresh_pct(route.web.usage), current_reserve()
     if ask.automatic and (left is None or left <= reserve):
         said = "is not known" if left is None else f"has {left:g}% left, at or below the {reserve}% reserve"
@@ -288,11 +327,11 @@ def _no_limit(member: Member, ask: Ask) -> bool:
 def ordered(candidates: Sequence[Member], rules: Rules, home: str | None = None,
             sends: Mapping[str, int] | None = None) -> list[Member]:
     """The order to try: the conversation's ``home``, then the group's own order or the least used first (``sends``: by
-    account id, :func:`send_log.recent_sends`; None: not known, so the group's own). With ``go_back`` the group's first account
-    comes before the home."""
+    account id, :func:`send_log.recent_sends`; None: not known, so the group's own). What a paired device sent is not known here, so
+    its accounts come after those that are. With ``go_back`` the group's first account comes before the home."""
     queue = list(candidates)
     if rules.order == "least_used" and sends is not None:
-        queue.sort(key=lambda m: sends.get(m.id, 0))  # equal ones stay in the group's order
+        queue.sort(key=lambda m: math.inf if m.remote else sends.get(m.id, 0))  # equal ones stay in the group's order
     at_home = next((m for m in candidates if m.id == home), None)
     if at_home is None:
         return queue
@@ -308,10 +347,12 @@ class Turn:
     """The accounts one turn goes through, one list of a group (``queue``: :func:`ordered`, ``home``: the account the
     conversation is on). :meth:`next` gives the first and each further one, and nothing once :meth:`may_leave` refused the
     error of the current one or it began to answer (:meth:`landed`): the caller raises :meth:`final` then. ``look`` is
-    :func:`why_not`. Another list of the group is another Turn; :func:`verdict` takes the :attr:`troubles` of both."""
+    :func:`why_not`. Another list of the group is another Turn; :func:`verdict` takes the :attr:`troubles` of both. ``backup_on``:
+    where a backup model answers, None for the turn's own account. A paired device has none for a turn from here."""
 
     def __init__(self, group: str, queue: Sequence[Member], ask: Ask, rules: Rules, *, home: str | None = None,
-                 look: Callable[[Member, Ask], Trouble | None] = why_not, clock: Callable[[], float] = time.time) -> None:
+                 look: Callable[[Member, Ask], Trouble | None] = why_not, clock: Callable[[], float] = time.time,
+                 backup_on: Member | None = None) -> None:
         self.group = group
         self.ask = ask
         self.rules = rules
@@ -323,6 +364,7 @@ class Turn:
         # Where the turn belongs, and ends as it would without a group.
         self._own = next((m for m in self._queue if m.id == home and m.enabled), None) or first(self._queue)
         self.home = home if self._own is not None and self._own.id == home else None
+        self.backup_on = backup_on or (self._own if self._own is None or not self._own.remote else None)
         self._may_go = True
         # What is known, by account and model (None: the whole account): a failed backup model says nothing about the
         # model asked for. An error that is no limit is kept apart, as it is not over at any time.
@@ -356,15 +398,15 @@ class Turn:
             if trouble is None or (member is self._own and self._stays(trouble.event)):
                 self.current = member
                 return member
-        if self._own is not None and self._backup_can_answer():
-            self.current, self.backup = self._own, True
-            return self._own
+        if self.backup_on is not None and self._backup_can_answer():
+            self.current, self.backup = self.backup_on, True
+            return self.backup_on
         raise verdict(self.group, self.troubles, self._own, self._clock)
 
     def _backup_can_answer(self) -> bool:
-        """Once per turn, and only when nothing but the model asked for is the matter with the turn's own account."""
-        limit = self._notes.get((self._own, _key(self.ask.model)))
-        return (self.ask.backup and self.rules.on and not self.backup and (self._own, None) not in self._notes
+        """Once per turn, and only when nothing but the model asked for is the matter with the account it would answer on."""
+        limit = self._notes.get((self.backup_on, _key(self.ask.model)))
+        return (self.ask.backup and self.rules.on and not self.backup and (self.backup_on, None) not in self._notes
                 and limit is not None and limit.event == "model_limit")
 
     def _note(self, member: Member, trouble: Trouble, model: str) -> None:
@@ -389,7 +431,11 @@ class Turn:
         return whole if whole.back_at is None else max(whole, soonest, key=_back_order)
 
     def _stays(self, event: str) -> bool:
-        """Whether the turn goes to its own account all the same, to end there as it would without a group."""
+        """Whether the turn goes to its own account all the same, to end there as it would without a group. On a paired device
+        only a limit, a captcha or a block can keep it."""
+        assert self._own is not None
+        if self._own.remote and event not in _OF_A_LIST[self._own.kind]:
+            return False
         if self._alone or not self.rules.leaves(event):
             return True
         return event == CAPTCHA and self.rules.captcha == "wait"
@@ -405,7 +451,9 @@ class Turn:
         assert self.current is not None
         event = event_of(exc, self.current.kind)
         if event is None:
-            self._failed[self.current] = Trouble("too_long" if isinstance(exc, ConversationTooLong) else "failed", exc)
+            self._failed[self.current] = Trouble(
+                node_event(exc) or ("too_long" if isinstance(exc, ConversationTooLong)
+                                    else "not_movable" if self.current.remote and isinstance(exc, InvalidRequest) else "failed"), exc)
         else:
             model = exc.model if self.backup and isinstance(exc, ModelQuotaExhausted) else None
             self._note(self.current, Trouble(event, exc, _back_at(exc, self._clock())), model or self.ask.model)
@@ -413,6 +461,12 @@ class Turn:
         return self._may_go
 
     def _leaves(self, exc: QwenError, event: str | None, sent: bool) -> bool:
+        assert self.current is not None
+        if self.current.remote:
+            if sent and isinstance(exc, AccountError):
+                return False  # the device lost the account after the send: Qwen may have the turn
+            if event is None and (not sent or isinstance(exc, (AuthError, ProjectError, ModelUnavailable))):
+                return True
         if self.rules.on and self.current is not self._own and (
                 not sent or isinstance(exc, (AuthError, AccountError, ProjectError, ModelUnavailable))):
             return True
@@ -438,13 +492,13 @@ class Turn:
 
     def holds(self, exc: QwenError) -> bool:
         """Whether ``exc``, a model the current account cannot use now, ends the attempt there (``create_chat`` raises it)
-        instead of a backup model answering at once. Not on the turn's own account when no other can take the model: the
-        backup model answers right there, and that was its one attempt."""
+        instead of a backup model answering at once. Not on the account for the backup model when no other can take the model: it
+        answers right there, and that was its one attempt."""
         limited = isinstance(exc, ModelQuotaExhausted) and self.rules.leaves("model_limit")
         missing = isinstance(exc, ModelUnavailable) and self.rules.on and self.current is not self._own
         if self.began or self.backup or self._alone or not (limited or missing):
             return False
-        if self.current is not self._own or any(self._look(m, self.ask) is None for m in self._queue):
+        if self.current is not self.backup_on or any(self._look(m, self.ask) is None for m in self._queue):
             return True
         self._note(self.current, Trouble("model_limit", exc, _back_at(exc, self._clock())), self.ask.model)
         self.backup = True
@@ -467,7 +521,7 @@ def verdict(group: str, troubles: Mapping[Member, Trouble], own: Member | None =
     the others. ``own``: whose error is told when nobody knows a time. A block that ends first is told as the limit of another
     account, when one is at a limit: the group as a whole is not blocked, and a client treats a 429 as something to wait for."""
     if not troubles:
-        return AccountError(f"group {group} has no account for this request")
+        return AccountError(f"{said(group)} has no account for this request")
     chosen = min(troubles.values(), key=_back_order)
     if chosen.back_at is None and own in troubles:
         chosen = troubles[own]
@@ -478,13 +532,13 @@ def verdict(group: str, troubles: Mapping[Member, Trouble], own: Member | None =
     error.usable_at = back
     if len(troubles) > 1:
         each = ", ".join(f"{m.label} {_says(t, clock())}" for m, t in troubles.items())
-        error.message += f"; no account of group {group} can take it now ({each})"
+        error.message += f"; no account of {said(group)} can take it now ({each})"
         error.args = (error.message,)
     return error
 
 
 def _says(trouble: Trouble, now: float) -> str:
-    if trouble.event == "failed" and trouble.error.said:
+    if trouble.error.said and (trouble.event == "failed" or trouble.event in NEVER_STAYS):
         return trouble.error.said
     if trouble.back_at is not None:
         when = time.localtime(trouble.back_at)
@@ -492,6 +546,9 @@ def _says(trouble: Trouble, now: float) -> str:
     return {"disabled": "is disabled", "signed_out": "is not logged in", "no_model": "lacks the model",
             "wrong_login": "has another login", "unverified": "is not verified",
             "not_running": "has no running Chrome", "too_long": "cannot take a conversation this long",
+            "offline": "is offline", "unknown": "is in a state that is not known", "version": "runs another version of Neura",
+            "revoked": "is not granted", "busy": "is busy", "reserve": "is at its reserve",
+            "tools": "lacks the tools of this run", "not_movable": "cannot be sent this request",
             CAPTCHA: "waits for a captcha", RESERVE: "is at its reserve"}.get(trouble.event, "failed")
 
 

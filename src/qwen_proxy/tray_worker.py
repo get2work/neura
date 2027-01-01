@@ -69,7 +69,6 @@ def _log(exc: BaseException) -> bool:
 
 
 def _group(exc: BaseException) -> tuple[BaseException, ...]:
-    # Python 3.10 has no built-in ExceptionGroup, only anyio's.
     inner = getattr(exc, "exceptions", None)
     return inner if isinstance(inner, tuple) and all(isinstance(e, BaseException) for e in inner) else ()
 

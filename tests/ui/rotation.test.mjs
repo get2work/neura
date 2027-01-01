@@ -2,6 +2,7 @@
 // (requests.js), and the rotation settings (settings.js).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { Event, elements } from "./dom_stub.mjs";
 import { load } from "./assets.mjs";
 
@@ -10,7 +11,19 @@ const { createUsage } = await load("usage.js");
 const { createEstimate, shareOf, usedRange, usedText } = await load("estimate.js");
 const { createRequests } = await load("requests.js");
 const { createSettings } = await load("settings.js");
-const { learn, learnFor, nameOf, noteText, requestAccount } = await load("rotation.js");
+const { eventText, learn, learnFor, nameOf, noteText, requestAccount } = await load("rotation.js");
+
+test("every reason that keeps a turn from a paired device has words, and none is left over", async () => {
+  const python = await readFile(new URL("../../src/qwen_proxy/rotation.py", import.meta.url), "utf8");
+  const events = [...python.match(/^NEVER_STAYS = frozenset\(\{([^}]*)\}/m)[1].matchAll(/"(\w+)"/g)].map((match) => match[1]);
+  assert.ok(events.includes("offline"));
+  // not_movable, busy and tools read as words by themselves too, so the list in rotation.js is compared.
+  const script = await readFile(new URL("../../src/qwen_proxy/server/ui/assets/rotation.js", import.meta.url), "utf8");
+  const words = [...script.slice(script.indexOf("(rotation.NEVER_STAYS)"), script.indexOf("\n};")).matchAll(/^  (\w+): \[/gm)].map((match) => match[1]);
+  assert.deepEqual(words.filter((event) => ![...events, "unknown"].includes(event)), []); // "unknown" comes with the null in a status
+  assert.deepEqual(events.filter((event) => !script.includes(`\n  ${event}: [`)), []);
+  assert.equal(eventText("version"), "device needs an update");
+});
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 const missing = () => Response.json({ detail: "Not Found" }, { status: 404 });

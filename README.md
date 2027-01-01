@@ -12,7 +12,7 @@
 
 Already using `qwen-proxy`? [Migrate first](docs/MIGRATION.md). Neura keeps the package name.
 
-With **Python 3.10+** and **Git** installed, copy one block. No activation or `PATH` changes needed. To restart without a Qwen browser, repeat the last two lines.
+With **Python 3.11+** and **Git** installed, copy one block. No activation or `PATH` changes needed. To restart without a Qwen browser, repeat the last two lines.
 
 **Windows · PowerShell**
 
@@ -76,6 +76,8 @@ In an [OpenAI-compatible Chat Completions client](docs/PROVIDERS.md#openai-clien
 ## Visual tour
 
 [Pair two computers](docs/LOCAL.md#pair-in-the-app) in **Local models → Devices**. On the host, grant **Chat inference** and make sure a verified **Managed** model is running. Choose it in **Chat → Local → Remote**. **Connect** models aren’t available there. [MCP tool sharing](docs/LOCAL.md#share-mcp-tools) is opt-in.
+
+One computer can also use the [Qwen accounts of a paired one](docs/ACCOUNTS.md#accounts-of-another-device), when the person there allows it. Read the warning there first: this may break Qwen's terms.
 
 ### Follow a benchmark
 

@@ -382,6 +382,25 @@ test("every account that needs it can be signed in, shown again and cancelled wi
   assert.doesNotMatch(p.panel.textContent, /accounts login|warmup/);
 });
 
+test("a sign-in that a paired device asked for says so, and how to cancel it", async (t) => {
+  const p = await page(t, two({ signed_in: false }));
+  assert.doesNotMatch(p.panel.textContent, /asked for by/);
+  const spare = p.server.body.browser.find((account) => account.id === SPARE);
+  spare.signin = signin("waiting", { asked_by: "Mac mini" });
+  await p.press("Refresh");
+  assert.match(p.card("spare").textContent, /Sign-in asked for by Mac mini\. That is why a window opens\. If you do not want it, press Cancel below\./);
+  assert.match(p.panel.querySelectorAll("[role=status]").map((node) => node.textContent).join(" "), /Sign-in to spare asked for by Mac mini\./);
+  await p.press("Cancel the sign-in to spare");
+  assert.deepEqual(p.server.writes.at(-1), ["POST", `/accounts/${SPARE}/login/cancel`, {}]);
+  spare.signin = signin("failed", { reason: "cancelled", asked_by: "Mac mini" });
+  await p.press("Refresh");
+  assert.match(p.card("spare").textContent, /Sign-in asked for by Mac mini\.The sign-in was stopped\./);
+  assert.doesNotMatch(p.card("spare").textContent, /You stopped/);
+  spare.signin = signin("waiting");
+  await p.press("Refresh");
+  assert.doesNotMatch(p.card("spare").textContent, /asked for by/);
+});
+
 test("the default Qwen Code login runs on this page too", async (t) => {
   const p = await page(t, two());
   await p.press("Log in to Qwen Code: default");
@@ -563,7 +582,7 @@ test("with its Qwen Code account the words of both removals are shown, also when
 
 test("after the last added account the page is that of somebody with one account again, with a fresh form", async (t) => {
   const p = await page(t, one());
-  const [content, notice] = [p.panel.lastChild, p.panel.querySelectorAll(".callout")[0]];
+  const [content, notice] = [p.panel.children.at(-2), p.panel.querySelectorAll(".callout")[0]]; // the text chat card is behind it
   const words = () => content.textContent;
   const before = words();
   p.panel.querySelector("input").value = "family";

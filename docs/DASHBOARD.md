@@ -43,7 +43,12 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   A server without these routes (its accounts have no `signin`) gets the commands instead. The page reads `GET /ui/api/accounts` every 15 s
   while it is open, every 2 s while a sign-in is waited for. A save first reads the group again and is refused when it was changed somewhere else, because it replaces the
   whole group. The default accounts have no switch. With a damaged `accounts.json` the page shows what is wrong and changes nothing.
-- **Qwen on paired devices.** In **Accounts** on the host, *Share from this computer* lets you share one signed-in browser account with a particular paired hub. Sharing is off by default, even for hubs with *Manage*. Keep the account's browser running on the host. Use *Switch account* or *Revoke* here to change it. On the hub, *Refresh sharing* and choose *Chat* under *Chat through another computer*. See the [Z13 and Mac walkthrough](LOCAL.md#qwen-on-separate-computers).
+  - *Adjust moving* has the settings for a move at a limit as switches, buttons and two sliders ([what each one sets](ACCOUNTS.md#adjust-moving)). A slider saves once, when it is let go of (`swap.js`).
+- **[Accounts of another device](ACCOUNTS.md#accounts-of-another-device).** Only on the dashboard of this computer itself, and once a device is paired (`nodes.js`). *Main node* chooses which computer sends
+  its requests to the accounts of others, and says the order for Qwen4-max in words. *Accounts on other devices* shows, on the main, each allowed account with its state, limits, estimate and
+  *Use it for*. *What other computers may use here* gives and takes the three permissions (*Allow something*, *Change*, *Revoke*). The page reads `GET /ui/api/nodes` every 15 s, and every 5 s while a turn,
+  a captcha or a sign-in waits at a device. Accounts of devices stand in the order lists under *Groups* too.
+- **Text chat through another computer.** A separate feature, in the last card of **Accounts**. On the host, *Share from this computer* lets you share one signed-in browser account with a particular paired hub. Sharing is off by default, even for hubs with *Manage*. Keep the account's browser running on the host. Use *Switch account* or *Revoke* here to change it. On the hub, *Refresh sharing* and choose *Chat* under *Chat through another computer*. See the [Z13 and Mac walkthrough](LOCAL.md#qwen-on-separate-computers).
 - **Estimated chat usage.** The Usage dialog has a block *Chat usage, estimated*: for each model the messages and tokens
   Neura sent since the last limit and, once enough full periods are recorded, how much of the limit that is. This is
   always a range ("Estimate: 41% to 73% of the limit used"), drawn solid up to its lower end and hatched up to its upper one, with
@@ -249,7 +254,7 @@ To run tools on the original computer instead, choose **Share tools** on an enab
 
 ### The Chat tab
 
-**Qwen on device** opens the same separate dialog as **Accounts**. Select the host, review the device ID and fixed web model, then choose **Start chat**. Each **Send** includes this dialog's previous turns, not the main chat's history, attachments or API key. The host makes a new Qwen web request and returns one plain-text reply. No tools, relay to another device or fallback. **Stop** can't recall a message already sent. **Close** clears the dialog, not the host account's Qwen history. [Sharing limits and trust](ACCOUNTS.md#qwen-on-paired-devices).
+**Qwen on device** opens the same separate dialog as **Accounts**. Select the host, review the device ID and fixed web model, then choose **Start chat**. Each **Send** includes this dialog's previous turns, not the main chat's history, attachments or API key. The host makes a new Qwen web request and returns one plain-text reply. No tools, relay to another device or fallback. **Stop** can't recall a message already sent. **Close** clears the dialog, not the host account's Qwen history. [Sharing limits and trust](ACCOUNTS.md#text-chat-through-another-computer).
 
 The main chat talks to the proxy's own `POST /v1/chat/completions` with `stream: true`, the way an agent does (same origin, so the
 CSP's `connect-src 'self'` covers it; `/v1` needs no dashboard token). Qwen chat sends a per-chat agent ID. Local chat omits that ID and the Qwen API key. Check delivery before retrying an interrupted turn.
@@ -363,7 +368,7 @@ write. If `Sec-Fetch-Site` is present it must be `same-origin`. A failed check r
 
 No dashboard GET starts a model or MCP server or writes settings. That is why listing an MCP server's tools (it starts the server) and listing Claude Code's servers (it replaces the import keys) are POSTs
 **(deviation from the first contract, where both were GETs)**. The same-origin checks stop other tools and pages
-from making changes by accident. Reading local status can run short hardware probes. Reading [paired Qwen status](#paired-qwen-api) can check the host's default browser login with Qwen; it doesn't send a chat message.
+from making changes by accident. Reading local status can run short hardware probes. Reading [paired Qwen status](#paired-qwen-api) or the [accounts of other devices](#accounts-of-other-devices-api) can check this computer's default browser login with Qwen; it doesn't send a chat message.
 
 The token is `secrets.token_urlsafe(32)`, made when the app is built and kept only in memory.
 
@@ -400,9 +405,33 @@ A preview can include `skipped`, the number of otherwise approved tools excluded
 
 **Tool activity** shows up to 100 recent calls in memory on this computer: time, device ID and name, server, tool, direction, status and duration, not arguments or results. Restarting Neura clears this list.
 
+### Accounts of other devices API
+
+For the [main node and its permissions](ACCOUNTS.md#accounts-of-another-device). Direct loopback dashboard only: a WireGuard peer, a proxy or a paired device gets 403 `forbidden`. Writes need the [dashboard write checks](#tokens-and-origins), JSON of at most 64 KiB and exactly the fields below. **Every write answers with the body of the GET.**
+
+| Route | Body |
+|---|---|
+| `GET /ui/api/nodes` | none |
+| `PUT /ui/api/nodes/main` | `{"main": "self"\|"d-…"\|null}` |
+| `PUT /ui/api/nodes/members` | `{"members": [{"device","kind","account","group","position"}]}`, the whole list. `group` null: requests in no group. `position` null: after the accounts of this computer |
+| `PUT /ui/api/nodes/grant` | `{"device", "use": [{"kind","id"}], "manage": [{"kind","id"}], "tools": ["git"], "expected": {"use","manage","tools"}, "logins": [{"kind","id","stamp"}], "confirm": true}`. What is left out is taken away |
+| `POST /ui/api/nodes/confirm` | `{"device"}`, one of `inbound`. For when its permissions are opened: asks Qwen whose the default Qwen Code login is, for at most 20 s. Changes no permission. When Qwen does not say, the answer is still a 200, with the `reason` in `local` |
+| `POST /ui/api/nodes/manage` | `{"device","kind","account","action": "enable"\|"disable"\|"signin"\|"cancel_signin"}`. `cancel_signin` ends only a sign-in that this computer asked for, else 403 `not_granted` |
+| `PUT /ui/api/nodes/fallback` | `{"on": true\|false}`: adds or removes the rule `qwen4-max=qwen3.8-max` in `QWEN_PROXY_FALLBACK_MODELS` and keeps the others |
+
+The GET returns `{"name","main","damaged","notice","members","local","servers","inbound","outbound","fallback"}`:
+
+- `notice`: null or `{"code","message"}` with `damaged`, `roster`, `wrong_way`, `unpaired` or `no_device`. `members[].problem`: null or why the row is not used.
+- `local` and `servers`: what this computer could allow. `reason`: null or why a new tick is refused. `stamp` stands for the login that the person sees; send it back in `logins`. `local[].manageable` is false for the default Qwen Code login (`code`, `default`): it can be in `use`, not in `manage` (409 `node_grant`).
+- `inbound`: the computers that can ask this one. `use`, `manage` and `tools` each have a revision `rev` (for `expected`), what is allowed (`accounts` or `servers`) and `void`: what was, until its login or target changed or it was removed. `reverse`: null or why this computer cannot use that one.
+- `outbound`: the devices this computer can ask. `state`: `online`, `not_granted`, `offline`, `unsupported`, `unpaired`, `error`, or `not_asked` while this computer is not the main node. `status` has the allowed accounts with their state, limits, models, estimate and sign-in state. `seen`: when the device last answered, in epoch seconds. While it is offline, `status` is the last one known. `unpaired`: the device refuses this computer, because the pairing was removed there or its dashboard is switched off (`QWEN_PROXY_UI=0`); the page says both.
+- `fallback`: `{"on","can_change","rule","message"}`. `can_change` is false when a rule of your own or the environment decides it.
+
+No email, login fingerprint, address, token, path, sign-in link or code is in any answer. Errors: 409 `local_stale` (the pairing, login or revision changed: read again), `node_grant` (that cannot be allowed), `not_main`, `node` (the device refused it) or `fallback`; 403 `not_granted`; 503 `offline`, `nodes` or `nodes_store`; 504 `unknown` (the connection was lost, so nobody knows whether it was done: look before you repeat it).
+
 ### Paired Qwen API
 
-Direct loopback dashboard only, on each computer. Only devices [paired in the app](LOCAL.md#pair-in-the-app) qualify, not manually provisioned peers. POSTs require the [dashboard write checks](#tokens-and-origins), JSON and `confirm: true`.
+For the [text chat through another computer](ACCOUNTS.md#text-chat-through-another-computer), not for the main node. Direct loopback dashboard only, on each computer. Only devices [paired in the app](LOCAL.md#pair-in-the-app) qualify, not manually provisioned peers. POSTs require the [dashboard write checks](#tokens-and-origins), JSON and `confirm: true`.
 
 | Route | What it does |
 |---|---|
@@ -744,7 +773,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   `signin`, null or `{"state": "opening"|"waiting"|"confirmed"|"failed", "reason": null|"timeout"|"cancelled"|"closed"|"wrong_login"|"same_login"|"no_answer"|
   "no_chrome"|"refused", "message", "since", "until", "url", "code"}`: the [sign-in](#routes-that-start-something-and-write-routes) that is waited for, or how the
   last one ended, for 10 minutes. `message` is one sentence for the person, or null; `until` is null while a Qwen Code login is opening and once it is over; `url`
-  and `code` are what a Qwen Code login is approved with while it waits. It is always null on the default Qwen Code row, and on every row for a viewer that may not use the
+  and `code` are what a Qwen Code login is approved with while it waits. `asked_by` is there only when a paired main node asked for that sign-in: its name. The page then says who asked, and that *Cancel* stops it. `signin` is always null on the default Qwen Code row, and on every row for a viewer that may not use the
   accounts. Limit kinds: chat, model, upload,
   captcha, block, code_quota, code_rate, reserve. It starts no Chrome and asks Qwen nothing: `running` is true while a tab is attached or a Chrome that the server started runs, false for a
   minute after a Chrome could not be started, else null; `signed_in` is what the last check said, and

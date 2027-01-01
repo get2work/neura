@@ -12,7 +12,7 @@ This guide is for qwen-proxy. For the older qwen-portal format, see [Coming from
 
 ## 2. Install in a separate virtual environment
 
-Use Python 3.10+ and Git. Both versions use the **same distribution name**, so installing into the original environment would replace the old code.
+Use Python 3.11+ and Git. If your Neura environment still has Python 3.10, updates fail with "Install failed": [make it again with a newer Python](GUIDE.md#update-from-python-310). Both versions use the **same distribution name**, so installing into the original environment would replace the old code.
 
 **Windows (PowerShell)**
 

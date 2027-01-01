@@ -83,7 +83,7 @@ test("only the chosen hub can use one confirmed web account, after consent; swit
   const other = { ...hub, id: `d-${"3".repeat(32)}` };
   const { card, data } = await page(t, { inbound: [other, hub] });
   const target = () => card.querySelectorAll(".paired-peer")[1];
-  assert.match(card.textContent, /Qwen on paired devices.*Off by default.*separate from Manage/);
+  assert.match(card.textContent, /Text chat through another computer.*separate chat page.*does not swap accounts, use tools or Qwen Code.*Off by default.*separate from Manage/);
   assert.deepEqual(target().querySelector("select").options.map((option) => option.value), ["", home.id, work.id]);
   assert.ok(button("Share Qwen", target()).disabled);
   choose(work.id, target());
@@ -95,7 +95,7 @@ test("only the chosen hub can use one confirmed web account, after consent; swit
   await click("Share Qwen", target());
   await answer("Share Qwen");
   assert.deepEqual(data.writes, [request(work, null)]);
-  assert.match(target().textContent, /Permission savedWork/);
+  assert.match(target().textContent, /Permission savedWork.*Revoke ends only this text chat\. Other permissions stay/);
   assert.match(card.querySelector(".paired-peer").textContent, /Off/);
   assert.ok(!html(card).includes(data.status.inbound[1].grant));
   choose(home.id, target());
@@ -104,7 +104,7 @@ test("only the chosen hub can use one confirmed web account, after consent; swit
   await answer("Switch account");
   assert.match(target().textContent, /Permission savedHome/);
   await click("Revoke", target());
-  assert.match(dialog().textContent, /Mac.*Home.*stay paired/);
+  assert.match(dialog().textContent, /Mac.*Home.*this text chat.*stay paired and other permissions do not change/);
   await answer("Cancel");
   assert.equal(data.writes.length, 2);
   await click("Revoke", target());
@@ -112,6 +112,8 @@ test("only the chosen hub can use one confirmed web account, after consent; swit
   assert.deepEqual(data.writes, [request(work, null), request(home, "1".repeat(32)), request(null, "2".repeat(32))]);
   assert.equal(data.reads, 4);
   assert.equal(button("Revoke"), undefined);
+  assert.doesNotMatch(card.textContent, /Revoke ends/);
+  assert.match(card.textContent, /revoked for the text chat of Mac.*Other permissions stay/);
   assert.ok(button("Share Qwen", target()).disabled);
 });
 
@@ -164,6 +166,7 @@ test("no pair, no confirmed login and a vanished account still permitting revoca
   const { card, data } = await page(t, { inbound: [] });
   assert.equal(card.querySelector("a").href, "#local");
   assert.match(card.textContent, /Pair with another Neura instance.*Add device/);
+  assert.doesNotMatch(card.textContent, /Sharing is off|set above/);
   data.status.inbound = [{ ...hub, grant: host.grant, account: work.id }];
   data.status.accounts = [];
   await click("Refresh");

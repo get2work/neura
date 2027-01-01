@@ -25,7 +25,7 @@ Also: [chat reuse](#chat-reuse) (a follow-up continues the same Qwen chat instea
 
 ## Quick start
 
-Use Python 3.10+ and Git. Already running `qwen-proxy`? Follow the [migration guide](MIGRATION.md) first. For a fresh installation, follow the block for your system. The distribution keeps its original name for update compatibility.
+Use Python 3.11+ and Git. Already running `qwen-proxy`? Follow the [migration guide](MIGRATION.md) first. For a fresh installation, follow the block for your system. The distribution keeps its original name for update compatibility.
 
 **Windows (PowerShell)**
 
@@ -101,6 +101,7 @@ flowchart LR
 | Deal with a captcha | Solve it in the Chrome window that came forward | [Captchas](#captchas) |
 | Check my Qwen account setup | `neura doctor` | [Recommended Qwen account settings](#recommended-qwen-account-settings) |
 | Use several Qwen accounts | **Add account** on the dashboard's Accounts page | [Several Qwen accounts](ACCOUNTS.md) |
+| Use the Qwen accounts of my other computer | Pair the two, allow it there, and make this one the main node on the Accounts page | [Accounts of another device](ACCOUNTS.md#accounts-of-another-device) |
 | See my plan, weekly limit and credits | The dashboard's top bar, or `neura usage` | [Usage and limits](#usage-and-limits) |
 | See what was sent and which limits were met | **History** on the dashboard's Overview, or `neura usage history` | [What Neura sent](#what-neura-sent) |
 | Try a model myself, with files | The dashboard's Chat tab, `http://127.0.0.1:8090/ui#chat` | [The Chat tab](#the-chat-tab) |
@@ -362,6 +363,7 @@ neura update
 **This installs nothing.** `--check` asks GitHub again. If Neura offers an update command with the full path to your environment's Python, run that line, then start Neura again. If it can't verify the installation source, follow the message instead.
 
 - **If an older version prints `to update` in front of `python -m pip`,** omit `to update`. In PowerShell replace the initial `python` with `& "$HOME\neura-venv\Scripts\python.exe"` so the update doesn't go to a global installation. On macOS or Linux, use the active environment or [specify its Python directly](LIVE_TEST.md#if-it-prints-to-update-and-python--m-pip).
+- **If it says "Install failed"** or `requires a different Python`, see [Python 3.10](#update-from-python-310).
 - **If a package is missing after an update,** run the line again without `--no-deps`. For the app, repeat its [install steps](#menu-bar-and-notification-area).
 - Without app controls, the dashboard and `/health` omit local paths. If the command starts with plain `python`, make the same substitution in PowerShell.
 
@@ -373,6 +375,35 @@ Neura looks for a newer commit on `main` of [get2work/neura](https://github.com/
 GitHub's rate limit (60 requests an hour without a login) and network errors are only noted in the status. `QWEN_PROXY_UPDATE_CHECK=off` turns it off completely: no request is made.
 
 </details>
+
+### Update from Python 3.10
+
+Neura needs Python 3.11 or newer. In an environment made with Python 3.10 the update fails: the app says "Install failed. Check Git, pip and connectivity.", and pip in a terminal says `requires a different Python`. The old version stays installed. A virtual environment keeps the Python it was made with, so installing a newer Python is not enough: make the environment again.
+
+1. Check the version. If it is 3.11 or newer, the cause is something else.
+   - **Windows:** `& "$HOME\neura-venv\Scripts\python.exe" --version`
+   - **macOS or Linux:** `"$HOME/neura-venv/bin/python" --version`
+2. Install a newer Python, for example 3.13 from [python.org](https://www.python.org/downloads/).
+3. Quit Neura, and stop one that runs in a terminal with `Ctrl+C`.
+4. Make the environment again and install Neura. `--clear` empties the folder `neura-venv`, so check the path first. Your settings, logins and chats are not in there. Without the app, leave out `tray` and the last line.
+
+   **Windows (PowerShell)**
+
+   ```powershell
+   py -3.13 -m venv --clear "$HOME\neura-venv"
+   & "$HOME\neura-venv\Scripts\python.exe" -m pip install "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+   & "$HOME\neura-venv\Scripts\neura.exe" tray install
+   ```
+
+   **macOS**
+
+   ```sh
+   python3.13 -m venv --clear "$HOME/neura-venv"
+   "$HOME/neura-venv/bin/python" -m pip install "qwen-proxy[mcp,tray] @ git+https://github.com/get2work/neura.git"
+   "$HOME/neura-venv/bin/neura" tray install
+   ```
+
+5. Start Neura again.
 
 ---
 
@@ -392,7 +423,7 @@ A rail on the left groups the tabs:
 | **Logs** | The last 2000 log lines, live, with keys and tokens masked; *Copy* or *Download* what is shown |
 | **Providers** | [Qwen concurrency and recent usage](DASHBOARD.md#providers) |
 | **Local models** | [Set up local chat](#local-models), tune limits, compare benchmark trials and manage authorized devices |
-| **Accounts** | Your [Qwen accounts](ACCOUNTS.md): add, sign in and remove them, their limits, and the groups in which they stand in for each other |
+| **Accounts** | Your [Qwen accounts](ACCOUNTS.md): add, sign in and remove them, their limits, the groups in which they stand in for each other, and the [accounts of paired computers](ACCOUNTS.md#accounts-of-another-device) |
 | **Projects** | The [Qwen Projects](#qwen-projects) Neura may use, their folders, the default, and the switches that let a request choose one |
 | **Qwen chats** | The chats Neura created: delete all old ones with one button, or choose some to rename, delete or forget |
 | **MCP** | The address [other agents](#use-qwen-from-other-agents) connect to, and your [MCP servers](#let-qwen-use-tools) with their tools |
@@ -478,6 +509,8 @@ To use a model on the Z13 from your Mac, open **Local models → Devices** in Ne
 3. Check the Z13's graphs under **Devices**. Once its **Managed** model is verified and running, open **Chat → Local** on the Mac and choose the model under the Z13's **Remote** group. Each turn sends the conversation to the Z13.
 
 Pair once per direction for model access. This same pairing lets you [copy an MCP server](LOCAL.md#copy-an-mcp-server) to the Z13 or [run tools on the Mac](LOCAL.md#share-mcp-tools). See [permissions, automatic startup, reconnecting and revocation](LOCAL.md#private-devices).
+
+The same pairing can also let the Mac use the Z13's Qwen accounts, for its own requests or in a separate text chat. Both are off until somebody allows them on the Z13 ([which is which](LOCAL.md#qwen-on-separate-computers)).
 
 ## Qwen Code route
 
@@ -704,6 +737,8 @@ Get a **CAPTCHA needed** alert when the web route is waiting for manual verifica
 Every captcha, login and test alert says which computer needs you, for example **CAPTCHA needed - Flow Z13** with the text "Solve it on Flow Z13, in Chrome." Without a label this is the computer's own name, without accents and characters that a label can't have. A name that looks as if it contains an IP or MAC address is not sent. The computer's name can contain a person's name, and the ntfy server and every subscriber see it. To send another name, set a label such as `Flow Z13` under **Settings → Phone alerts** (`QWEN_PROXY_NTFY_DEVICE` or `NEURA_NTFY_DEVICE`): up to 32 ASCII letters, digits, spaces, dots, hyphens or underscores. To send no name, clear the label there and save, or put `QWEN_PROXY_NTFY_DEVICE=` in `config.env` and restart. **Use this computer's name** on that page, or `neura config unset QWEN_PROXY_NTFY_DEVICE` and a restart, goes back to the computer's name.
 
 **Updating from an earlier version:** if you use phone alerts and never set a label, your alerts start to include this computer's name after the update. If you don't want that, set a label, or put `QWEN_PROXY_NTFY_DEVICE=` in `config.env`, before you update.
+
+**A paired device uses an account here?** A captcha on it is still solved on this computer, and the alert comes from here ([more](ACCOUNTS.md#captchas-on-the-node)).
 
 Independently of ntfy, turn on `QWEN_PROXY_SHARE_VERIFICATION` (`NEURA_SHARE_VERIFICATION`, off by default) to show whether a captcha needs you on this computer's card under **Local models → Devices** on [every hub paired in the app](LOCAL.md#private-devices). This shares only a yes/no answer, not an email address or session.
 
@@ -1323,6 +1358,8 @@ neura mcp disable remote                               # also: enable, remove NA
 
 Use the **All tools** row for the whole server or a category row for a shared prefix (e.g. `files_read` and `files_list`). **Allow all** sets access; turning it off also clears automatic approval. **Always allow all** affects only already allowed tools. Review the names before confirming. Neither includes future tools or [shares with a paired device](LOCAL.md#share-mcp-tools).
 
+When this computer is the main node, a `qwen_agent` run can use Qwen on a paired device. Its tools then run on that device, and only if Neura here knows the run and the same tools are allowed there ([MCP tools on two computers](ACCOUNTS.md#mcp-tools-on-two-computers)).
+
 <details>
 <summary><b>Details:</b> <code>add</code> options, importing from Claude, approvals, and many tools</summary>
 
@@ -1557,13 +1594,14 @@ Grouped as on the dashboard's Settings tab. Click a group to open it.
 <details>
 <summary><b>Accounts</b>: moving between the accounts of a group</summary>
 
-These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warning](ACCOUNTS.md) first. Without a group that has a second enabled account they change nothing. Two real accounts were tried on a Mac, and a conversation moved between them. Not seen for real yet: a move at a limit, at a captcha, and Qwen Code with two logins ([how it works](ACCOUNTS.md#moving-at-a-limit)).
+These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warning](ACCOUNTS.md) first. Without a group that has a second enabled account, and without [accounts of another device](ACCOUNTS.md#accounts-of-another-device), they change nothing. Two real accounts were tried on a Mac, and a conversation moved between them. Not seen for real yet: a move at a limit, at a captcha, and Qwen Code with two logins ([how it works](ACCOUNTS.md#moving-at-a-limit)).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `QWEN_PROXY_ROTATE` | `1` | Let a turn that meets a limit go to the next account of its group: a web chat turn to the next browser account, whose Chrome is started when it does not run, a Qwen Code turn to the next Qwen Code account. `0` = it stays and gets the limit error |
 | `QWEN_PROXY_ROTATE_ON` | `chat_limit,model_limit,upload_limit,code_quota` | Which limits move a turn; also possible: `code_rate`, and `block`, which can cost the next account a block too. `off` = none |
-| `QWEN_PROXY_ROTATE_CAPTCHA` | `never` | At a captcha that needs you: `never` = the request waits for you, as without a group. `wait` = it waits up to 3 minutes, then moves; pick this one when you turn it on. `now` = the next account takes the turn at once. The captcha stays open and the alert goes out either way ([more](ACCOUNTS.md#captchas-and-blocks)) |
+| `QWEN_PROXY_ROTATE_CAPTCHA` | `never` | At a captcha that needs you: `never` = the request waits for you, as without a group. `wait` = it waits up to 3 minutes, or as set below, then moves; pick this one when you turn it on. `now` = the next account takes the turn at once. The captcha stays open and the alert goes out either way ([more](ACCOUNTS.md#captchas-and-blocks)) |
+| `QWEN_PROXY_ROTATE_CAPTCHA_WAIT` | `180` | With `QWEN_PROXY_ROTATE_CAPTCHA=wait`: how many seconds (30 to 180) a request waits for you at a captcha before another account takes it. A request that no other account can take still waits 3 minutes |
 | `QWEN_PROXY_ROTATE_ORDER` | `list` | `list` = the order of the group. `least_used` = a new conversation starts on the account that took the fewest sends of the model in the last 24 hours (Qwen Code: of any model in the last 7 days, as its limit is weekly and the account's), or since its last limit when that is over. Without the record of sends (`QWEN_PROXY_SEND_LOG=0`, a file that cannot be read, a disk that takes over 1 s) the group's order is used |
 | `QWEN_PROXY_ROTATE_RETURN` | `0` | Bring a conversation that moved back to the group's first account once no limit of that account is known any more, with your next message (never between a tool call and its result); its whole history is then sent again. Only with `QWEN_PROXY_ROTATE_ORDER=list` |
 | `QWEN_PROXY_ROTATE_RESERVE` | `1` | `QWEN_CODE_RESERVE` counts as a limit, so the next account is used before anyone's reserve |

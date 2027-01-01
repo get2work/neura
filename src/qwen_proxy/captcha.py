@@ -12,7 +12,7 @@ for ``QWEN_PROXY_BLOCK_BACKOFF`` seconds, fails at once with :class:`QwenBlocked
 
 With ``QWEN_PROXY_ROTATE_CAPTCHA`` on, a captcha that a turn of a group met outlives the requests that wait for it: one task
 per account keeps it pending until it is solved (:meth:`CaptchaState.keep`), and a turn that another account can take
-(:data:`LEAVES`) leaves it at once, or when the captcha is 3 minutes old.
+(:data:`LEAVES`) leaves it at once, or when the captcha is as old as ``QWEN_PROXY_ROTATE_CAPTCHA_WAIT`` says, 3 minutes at most.
 
 Clients that give up and ask again meet the same captcha again and again: the window comes forward and the phone is alerted once
 in 3 minutes, when that got through (:class:`_Way`); the sound plays whenever somebody waits.
@@ -94,7 +94,8 @@ _NC_JS = r"""(() => {
 
 
 # Set by a turn that may go to another account (``server.moving``): asked with whether this request posted the turn, it
-# says how the turn leaves a captcha: ``now``, ``wait``, or None when it stays. Not set: the request cannot move at all.
+# says how the turn leaves a captcha: ``now``, ``wait``, or None when it stays. Not set: the request cannot move at all. One with an
+# attribute ``seconds`` speaks for a turn of another computer: that one's rules count, not the settings here, and so long it waits.
 LEAVES: contextvars.ContextVar[Callable[[bool], str | None] | None] = contextvars.ContextVar("captcha_leaves", default=None)
 # Awaited when the captcha is gone and the request goes out again: raises when the account may not have it any more.
 AGAIN: contextvars.ContextVar[Callable[[], Awaitable[None]] | None] = contextvars.ContextVar("captcha_again", default=None)
@@ -224,6 +225,12 @@ class CaptchaState:
         """Seconds until the pending captcha has waited for a person as long as any request does."""
         return self._timeout - (self._clock() - self._since) if self._since is not None else 0.0
 
+    def moves(self, seconds: float | None = None) -> bool:
+        """The pending captcha is as old as ``QWEN_PROXY_ROTATE_CAPTCHA_WAIT`` or, for another computer, ``seconds``: what another
+        account can take goes there."""
+        whole = get_settings().rotate_captcha_wait if seconds is None else seconds
+        return self._since is not None and self._clock() - self._since >= whole
+
     def keep(self, page: CDPPage, kind: CaptchaKind, on_block: Callable[[], None] | None = None) -> None:
         """Keep the captcha pending until it is gone, whatever becomes of the requests."""
         if self.kept:
@@ -273,10 +280,12 @@ class CaptchaState:
         self._attending -= 1
 
     async def until_solved(self, until: float) -> bool:
-        """Wait for the person with everybody else: whether the pending captcha went before ``until`` (monotonic) and
-        before :meth:`remaining` was over."""
+        """Wait for the person with everybody else, for a turn that another account can take: whether the pending captcha went
+        before ``until`` (monotonic), before :meth:`remaining` was over and before it :meth:`moves` such turns."""
+        seconds = getattr(LEAVES.get(), "seconds", None)
+        until = min(until, time.monotonic() + waits.move_after(seconds))
         while self.pending and not self.blocked:
-            if self.remaining() <= 0 or time.monotonic() >= until:
+            if self.remaining() <= 0 or self.moves(seconds) or time.monotonic() >= until:
                 return False
             await asyncio.sleep(_POLL)
         return not self.blocked
@@ -584,11 +593,16 @@ async def wait_for_human(page: CDPPage, *, appear_timeout: float = 5, timeout: f
         handed = captcha.hand_to_human()
         if handed:
             BREAKER.note(_account(page), "captcha")
-        leaves = LEAVES.get() if _kept() else None
+        leaves = LEAVES.get()
+        seconds = getattr(leaves, "seconds", None)
+        if seconds is None and not _kept():
+            leaves = None
         how = leaves(taken is not None) if leaves is not None and not taken else None
         if leaves is not None:
             captcha.keep(page, kind, on_block)
+            stays = min(deadline, loop.time() + waits.person_left(moves=False))
             deadline = min(deadline, loop.time() + waits.person_left(moves=how is not None))
+            leave_at = loop.time() + waits.move_after(seconds)
         if how is None:  # the person is all it has
             captcha.attend()
             attends = True
@@ -612,6 +626,15 @@ async def wait_for_human(page: CDPPage, *, appear_timeout: float = 5, timeout: f
             if loop.time() >= deadline or (how == "wait" and captcha.remaining() <= 0):
                 outcome = "timeout"
                 raise CaptchaRequired(f"a {kind} captcha is waiting in {_chrome(page)} and was not solved within {timeout:g} s")
+            if how == "wait" and (captcha.moves(seconds) or loop.time() >= leave_at):
+                how = leaves(taken is not None)
+                if how is not None:
+                    outcome = "left"
+                    raise CaptchaRequired(f"a {kind} captcha is waiting in {_chrome(page)}, and the turn does not wait longer for it")
+                # Whoever could take the turn is gone since: the person has their whole time.
+                deadline, attends = stays, True
+                captcha.attend()
+                _tell(page, kind, captcha, came=True)
             if not captcha.kept:
                 _tell(page, kind, captcha)
             await asyncio.sleep(_POLL)

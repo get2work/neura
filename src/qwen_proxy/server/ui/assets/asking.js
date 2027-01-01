@@ -5,7 +5,7 @@ import { post } from "./api.js";
 import { el } from "./dom.js";
 import { openDialog } from "./dialog.js";
 
-/** Asks in a dialog; true for `yes`, false however else it closes. */
+/** Asks in a dialog; true for `yes`, false however else it closes. `text`: a paragraph, or a list of them. */
 export function ask(title, text, yes) {
   return new Promise((resolve) => {
     openDialog(title, (dlg) => {
@@ -18,7 +18,7 @@ export function ask(title, text, yes) {
       dlg.dialog.addEventListener("close", () => resolve(false));
       const cancel = el("button", { class: "btn", type: "button", text: "Cancel", onclick: answer(false) });
       const go = el("button", { class: "btn btn-primary", type: "button", text: yes, onclick: answer(true) });
-      return { body: [el("p", { class: "setup-question", text })], actions: [cancel, go], focus: cancel };
+      return { body: [text].flat().map((part) => el("p", { class: "setup-question", text: part })), actions: [cancel, go], focus: cancel };
     });
   });
 }

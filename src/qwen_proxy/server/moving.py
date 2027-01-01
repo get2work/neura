@@ -1,8 +1,8 @@
 """A web chat turn that goes to the next account of its group when a limit stops it (``QWEN_PROXY_ROTATE``, on by default; a
 group without a second enabled account never gets here: :func:`web_rules`).
 
-Public API: WEB_EVENTS, HOMES, MOVES, clear, web_rules, Carried, Placed, Prepared, Moving, usable, signed_in,
-open_account, held, place, not_running, check_group, in_group,
+Public API: WEB_EVENTS, HOMES, MOVES, clear, web_rules, first_known, Carried, Placed, Prepared, Moving, usable, signed_in,
+open_account, held, place, on_device, not_running, check_group, in_group,
 still_on.
 
 :class:`Moving` drives one ``rotation.Turn``: the app prepares the turn for an account (its login, its project, a request of
@@ -16,10 +16,15 @@ that can be known without it says that the turn can go there. Of many turns that
 allows it; ``captcha.LEAVES`` is how the captcha code asks. After every wait the group is read again (:func:`in_group`), and
 an account that was switched off is asked nothing more, not even about the turn it had. A conversation too long for an
 account: ``handoff``. Qwen Code: ``code_moving``.
+
+An account of a paired device (``nodes.members``) is one more account to go to. Its device gives the turn its login, project and
+chat; what the project holds is read on this computer. It is asked how its accounts are only once a turn may need them. A captcha
+there is left to the person there.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import time
@@ -48,6 +53,7 @@ from ..errors import (
 )
 from ..fallback import SendBudget
 from ..model_info import prompt_cap, prompt_chars
+from ..nodes.members import group_of, members
 from ..projects import ProjectDetails, ProjectRef
 from ..providers import scope
 from ..rotation import Ask, Homes, Member, Rules, Trouble, Turn
@@ -58,8 +64,8 @@ from .eventlog import current, note
 from .shared import SCOUTS, STARTS, Scout
 
 __all__ = [
-    "WEB_EVENTS", "HOMES", "MOVES", "clear", "web_rules", "Carried", "Placed", "Prepared", "Moving", "usable", "signed_in",
-    "open_account", "held", "place", "not_running", "check_group", "in_group", "still_on",
+    "WEB_EVENTS", "HOMES", "MOVES", "clear", "web_rules", "first_known", "Carried", "Placed", "Prepared", "Moving", "usable",
+    "signed_in", "open_account", "held", "place", "on_device", "not_running", "check_group", "in_group", "still_on",
 ]
 
 log = logging.getLogger("qwen_proxy.server")
@@ -68,7 +74,8 @@ WEB_EVENTS = frozenset({"chat_limit", "model_limit", "upload_limit", "block"})
 _WALLS = (rotation.CAPTCHA, "block")  # they can belong to this computer rather than to the account
 
 HOMES = Homes()
-_files_noted: set[tuple[str, str]] = set()
+_files_noted: set[tuple[str, str, bool]] = set()
+_asking: set[asyncio.Future[None]] = set()
 
 
 class MoveStats:
@@ -105,16 +112,35 @@ def clear() -> None:
 
 def web_rules(chosen: Chosen) -> Rules | None:
     """The rules for a turn on ``chosen``; None when it stays there: rotation is off, or its group has no second account
-    this caller may use."""
+    this caller may use. A group whose only account is on a paired device has rules too: there is no other way to that one."""
     rules = rotation.current_rules()
     if not rules.on or chosen.group is None or chosen.only_default or chosen.known is None:
         return None
     events, walls = rules.events & WEB_EVENTS, rules.captcha
-    if not (events or walls != "never") or sum(m.enabled for m in rotation.members(chosen.known, chosen.group, BROWSER)) < 2:
+    everyone = members(chosen.known, chosen.group, BROWSER)
+    if not (events or walls != "never") or sum(m.enabled for m in everyone) < 2 and not any(m.remote for m in everyone):
         return None
     if BREAKER.open:  # not None: a conversation that moved stays where it went
         events, walls = events - {"block"}, "never"
     return Rules(True, events, rules.order, rules.go_back, captcha=walls, reserve=False)  # the reserve is Qwen Code's
+
+
+async def first_known(chosen: Chosen, rules: Rules) -> None:
+    """Before a :class:`Moving` that may return to the group's first account: when that is on a paired device, how it is now."""
+    assert chosen.group is not None and chosen.known is not None
+    if rules.go_back and members(chosen.known, chosen.group, BROWSER)[0].remote:
+        await _hear(_everyone(chosen)[:1])
+
+
+def _everyone(chosen: Chosen) -> tuple[Member, ...]:
+    assert chosen.group is not None and chosen.known is not None
+    return members(chosen.known, chosen.group, BROWSER, lambda config: DEFAULT_WEB if config is None else RUNTIMES.web(config))
+
+
+async def _hear(remote: Sequence[Member]) -> None:
+    from ..nodes import client
+
+    await client.refresh([m.runtime.device for m in remote])
 
 
 @dataclass(frozen=True)
@@ -140,7 +166,7 @@ class Placed:
 
 @dataclass
 class Prepared:
-    """A turn ready for one account."""
+    """A turn ready for one account. ``login``: None on a paired device, which has its own."""
 
     backend: ChatBackend
     login: Any
@@ -158,25 +184,30 @@ class Moving:
     ``request()`` is the turn without anything of an account, ``prepare(member, answering, home, carried)`` gives it for
     one (``home``: the account it comes from), ``run`` its events (``app._turn_events``). Before that ``reach(member, home,
     fits, start)`` gets an account to move to ready; ``fits`` is asked with the length of the project's instruction first,
-    and without ``start`` nothing is started or waited for."""
+    and without ``start`` nothing is started or waited for. ``home`` is always an account of this computer: for a conversation
+    on a paired device the group's first one, or None when it has none here."""
 
     def __init__(self, chosen: Chosen, rules: Rules, ask: Ask, messages: Sequence[Mapping[str, Any]],
                  request: Callable[[], ChatRequest],
                  prepare: Callable[[Member, Any, Member | None, Carried | None], Awaitable[Prepared]],
                  run: Callable[[Prepared], AsyncIterator[StreamEvent]], enter: Callable[[Any], None],
-                 reach: Callable[[Member, Member, Callable[[int], None], bool], Awaitable[None]] | None = None,
+                 reach: Callable[[Member, Member | None, Callable[[int], None], bool], Awaitable[None]] | None = None,
                  answering: Any = None) -> None:
         assert chosen.group is not None and chosen.known is not None
         self.group = chosen.group.name
         self.messages = messages
         self.budget = SendBudget()  # of the whole request: fallback.MAX_SENDS over all its accounts
         home, self._carried = HOMES.find(self.group, BROWSER, messages)
-        everyone = rotation.members(chosen.known, chosen.group, BROWSER,
-                                    lambda config: DEFAULT_WEB if config is None else RUNTIMES.web(config))
-        self._ids = [m.id for m in everyone]
+        everyone = _everyone(chosen)
+        self._ids = [m.id for m in everyone if not m.remote]
+        self._remote = [m for m in everyone if m.remote]
+        self._heard = False  # of the devices, in this request
+        self._here = rotation.first(m for m in everyone if not m.remote)
+        self._tools = _tool_run() if self._remote else None
         self._files = any(map(_binary, _parts(messages)))
         rules = rotation.returning(rules, everyone, replace(ask, new_file=self._files), messages)
-        self.turn = Turn(self.group, rotation.ordered(everyone, rules, home), ask, rules, home=home, look=self._look)
+        self.turn = Turn(self.group, rotation.ordered(everyone, rules, home), ask, rules, home=home, look=self._look,
+                         backup_on=self._here if self._remote else None)
         self._size: int | None = None
         self._leaving: handoff.Leaving | None = None  # the conversation, when it goes on with a summary
         self._posted = 0  # turns posted before the current account got this one
@@ -203,6 +234,14 @@ class Moving:
         """What takes long (another account, a person) is left to :meth:`events`: a client that leaves is noticed there."""
         if self.turn.rules.order == "least_used":
             self.turn.by_use(await recent_sends(self._ids, WEB, self.turn.ask.model))
+        if self._remote:
+            first = self.turn._queue[0]
+            if first.remote or rotation.why_not(first, self.turn.ask) is not None:
+                await self._news()
+            elif self.turn.rules.leaves(rotation.CAPTCHA):  # whether anybody could take the turn is asked in the middle of it
+                asking = asyncio.ensure_future(self._news())
+                _asking.add(asking)
+                asking.add_done_callback(_asking.discard)
         self._settle()
         member = self._pick()
         if self._answering is not None and self.turn.own is not None:
@@ -246,6 +285,8 @@ class Moving:
                 self._scout_back()
                 if not self._may_leave(exc) or not self.budget.left:
                     raise self._final(exc)
+                if self.turn.current is not None and self.turn.current.remote and rotation.event_of(exc) is None:
+                    log.info("account %s did not take the turn: %s", self.turn.current.label, exc.message)
             finally:
                 await _aclose(events)
             await self._next()
@@ -253,9 +294,16 @@ class Moving:
     async def _next(self) -> None:
         """The next account, prepared; raises the error the turn ends with when there is none."""
         while True:
+            if self._remote and self._picked is None:
+                await self._news()
             member, self._picked = self._picked or self._pick(), None
             if await self._try(member):
                 return
+
+    async def _news(self) -> None:
+        """How the accounts of the devices are now. Until then the turn counts on them: nobody waits for a device before that."""
+        await _hear(self._remote)
+        self._heard = True
 
     def _pick(self) -> Member:
         try:
@@ -263,6 +311,19 @@ class Moving:
         except QwenError:
             self._enter(self.turn.own)  # the error is told on the conversation's own account
             raise
+        finally:
+            self._tell_run()
+
+    def _tell_run(self) -> None:
+        """Whoever runs tools with this turn is told why a device did not get it."""
+        if self._tools is None:
+            return
+        from . import host_tools
+
+        for member, trouble in self.turn.troubles.items():
+            if member.remote:
+                why = trouble.error.message if trouble.event == "tools" else rotation._says(trouble, time.time())
+                host_tools.skipped(self._tools, member.label, f"is at a limit {why}" if why.startswith("until ") else why)
 
     async def _try(self, member: Member) -> bool:
         """Prepare the turn for ``member``; False when it goes on elsewhere."""
@@ -273,19 +334,23 @@ class Moving:
         self._posted = self.budget.posted
         self._at_captchas(member)
         try:
-            if member == own:
+            if member == own and not member.remote:
                 await self._person(member)
                 await self._still(member)()
                 ready = await self._prepare(member, self._answering, None, self._carried)
                 await self._address(member, ready)
                 await self._remember_project(ready)
             else:
-                self._skipped_wall(own)
-                if self._reach is not None:
-                    await self._reach(member, own, lambda more: self._fits(member, more), needed)
-                if needed:
+                here = self._here if own.remote else own  # where the turn's project is read
+                if member != own:
+                    self._skipped_wall(own)
+                if self._remote:
+                    await self._still(member)()
+                if self._reach is not None and member != here:
+                    await self._reach(member, here, partial(self._fits, member) if self._is_new_on(member) else _any_length, needed)
+                if needed and member != own:
                     self._scout = await SCOUTS.go(member, self.turn.ask.model, lambda: self._look(member, self.turn.ask))
-                ready = await self._prepare(member, self._answering, own, self._carried)
+                ready = await self._prepare(member, self._answering, None if member == here else here, self._carried)
                 await self._address(member, ready)
         except QwenError as exc:
             self._scout_back()
@@ -318,8 +383,10 @@ class Moving:
         assert self.turn.current is not None
         if event is not None:
             SCOUTS.bad(self.turn.current.id)
-        if isinstance(exc, WafBlocked):  # the captcha code notes the others itself
+        if isinstance(exc, WafBlocked):  # the captcha code notes the others itself, but for those of a paired device
             BREAKER.note(self.turn.current.id)
+        elif self.turn.current.remote and event in _WALLS:
+            BREAKER.note(self.turn.current.id, event)
         if event not in _WALLS or not self.turn.rules.leaves(event):
             return self.turn.may_leave(exc, sent=posted > 0)
         taken = posted > (0 if exc.taken else 1)
@@ -332,6 +399,7 @@ class Moving:
         return leaves and not self._stopped
 
     def _final(self, exc: QwenError) -> QwenError:
+        self._tell_run()
         error = self.turn.final(exc)
         if self._stopped:
             error = rotation._copy(error)
@@ -393,7 +461,8 @@ class Moving:
         blocked = captcha.block_error(state)
         if blocked is not None:
             raise blocked
-        if not solved:
+        # With nobody left to take it the turn goes on as one that has only the person, who has the rest of the 3 minutes.
+        if not solved and (state.remaining() <= 0 or waits.person_left(moves=False) <= 0 or self._behind_captcha(member)):
             raise CaptchaRequired(f"a captcha waits for you in the Chrome of account {member.label}, and nobody solved it in time")
         self.budget.stopped.pop(member.id, None)  # else create_chat raises what a summary met there
         self.turn._notes.pop((member, None), None)  # the captcha is over: what comes now is told, and a backup model may answer
@@ -423,28 +492,40 @@ class Moving:
     async def _address(self, member: Member, ready: Prepared) -> None:
         """What the turn gets from this module for ``member``. A ConversationTooLong when an account it would move to, or come
         to from Qwen Code, is not sent that much: the whole prompt with what the project there adds to it."""
+        assert self.turn.own is not None
         moved, carried = member != self.turn.own, ready.project.carried
         if not moved and self._carried is not None and self._carried.project == ready.project.name:
             carried = self._carried
+        elif moved and self.turn.own.remote and member == self._here:
+            # Back on the account the device's turns take their project from: as ``place`` would say it.
+            there, mine = await _instruction(ready), self._carried
+            if mine is not None and mine.project == ready.project.name and mine.instruction.strip() not in ("", there.strip()):
+                carried = mine
+            ready.project = replace(ready.project, instruction=there, carried=carried)
         ready.chat = replace(ready.chat, sends=self.budget, hold=self._holds, all_files=moved, may_send=self._still(member),
-                             preface=carried.instruction if carried else None)
-        arrives = not moved and self.from_code and self.turn.home is None and not _has_chat(ready)
-        more = prompt_chars(await _instruction(ready) if arrives else ready.project.instruction)
+                             preface=carried.instruction if carried and not member.remote else None)
+        arrives = self._is_new_on(member) if member.remote else (
+            not moved and self.from_code and self.turn.home is None and not _has_chat(ready))
+        more = prompt_chars(await _instruction(ready) if arrives and not member.remote else ready.project.instruction)
         if moved or arrives:
             ready.chat.carry = self._carry(member, ready, more)
-        elif ready.use_cache and handoff.enabled(moves=True):
+        elif not member.remote and ready.use_cache and handoff.enabled(moves=True):
             ready.chat.carry = partial(handoff.again, member.runtime, ready.chat, more)
         if (moved or arrives) and ready.chat.carry is None:
             from ..client import new_chat_chars
 
             self._must_fit(member, ready.chat.model, new_chat_chars(ready.chat) + more)
 
+    def _is_new_on(self, member: Member) -> bool:
+        """Whether ``member`` does not have the conversation: it would be sent all of it."""
+        return member != self.turn.own or self.turn.home is None
+
     def _source(self, own: Member) -> ChatRequest:
         """A scoped summary must match the project and preface on the account it LEAVES."""
         from ..apikey import default_login
 
         request = replace(self._request(), account=own.id)
-        if not scope.scoped():
+        if own.remote or not scope.scoped():  # what a device holds of the conversation is known there
             return request
         project = scope.native_project()
         return replace(request, account=own.id if own.id != accounts.DEFAULT else default_login(get_settings())[0],
@@ -463,7 +544,10 @@ class Moving:
             asked = replace(self._source(own), may_send=self._still(own))
             if login is not None:
                 asked = replace(asked, token=login.token, account=login.account)
-            self._leaving = handoff.Leaving(asked, self.budget, own.runtime if member != own else None, backend, any_project=True)
+            old = own.runtime if member != own and not own.remote else None
+            self._leaving = handoff.Leaving(asked, self.budget, old, backend, any_project=True)
+        self._leaving.spare = member.remote and (self.turn.ask.backup or any(
+            not m.remote and m != member and self._look(m, self.turn.ask) is None for m in self.turn._queue))
         return self._leaving.carry(handoff.web_target(member.runtime, ready.chat, ready.backend, more=more))
 
     def _summary_fits(self, member: Member, more: int = 0) -> bool:
@@ -473,7 +557,7 @@ class Moving:
         own = self.turn.own
         assert own is not None
         asked = self._source(own) if scope.scoped() else replace(self._request(), account=own.runtime.id)
-        return handoff.Leaving(asked, self.budget, own.runtime, any_project=True).carry(
+        return handoff.Leaving(asked, self.budget, None if own.remote else own.runtime, any_project=True).carry(
             handoff.web_target(member.runtime, asked, more=more)) is not None
 
     def _fits(self, member: Member, more: int = 0) -> None:
@@ -493,7 +577,7 @@ class Moving:
     def _holds(self, exc: QwenError) -> bool:
         if not self.budget.left:
             return False
-        if self.turn.current != self.turn.own and self.budget.posted == self._posted:
+        if self.turn.current not in (self.turn.own, self.turn.backup_on) and self.budget.posted == self._posted:
             return True  # nothing went out there: another account takes the model before a backup model does
         return self.turn.holds(exc)
 
@@ -503,7 +587,8 @@ class Moving:
         assert self._ready is not None
         SCOUTS.good(self.turn.current.id, self.turn.ask.model)
         self._scout_back()
-        carried = self._carried if self.turn.current == self.turn.own else self._ready.project.carried
+        stayed = self.turn.current == self.turn.own and not self.turn.current.remote
+        carried = self._carried if stayed else self._ready.project.carried
         HOMES.put(self.group, BROWSER, self.messages, self.turn.current.id, carried)
 
     def _moved(self, member: Member, project_note: str | None) -> None:
@@ -528,10 +613,12 @@ class Moving:
 
     def _look(self, member: Member, ask: Ask) -> Trouble | None:
         """``rotation.why_not``, and what matters for an account the whole conversation would have to be sent to."""
-        if member == self.turn.own:
-            return rotation.why_not(member, ask)  # its upload limit stops only a turn that fails without the upload
-        found = rotation.why_not(member, replace(ask, new_file=self._files))
-        if found is not None:
+        why_not = rotation._web_limits if member.remote and not self._heard else rotation.why_not
+        own = member == self.turn.own  # its upload limit stops only a turn that fails without the upload
+        found = why_not(member, ask if own else replace(ask, new_file=self._files))
+        if found is None and member.remote and self._heard:
+            found = lacks_tools(self._tools, member)
+        if own or found is not None:
             return found
         starting = STARTS.trouble(member)
         if starting is not None:
@@ -548,6 +635,27 @@ class Moving:
 
             self._size = new_chat_chars(self._request())
         return self._size
+
+
+def lacks_tools(run: Any, member: Member) -> Trouble | None:
+    """A device whose MCP servers do not cover those of the ``run`` (``host_tools``): its tools would have to run there."""
+    if run is None:
+        return None
+    from ..nodes import client
+
+    status = client.known(member.runtime.device)
+    error = run.trouble(status.servers if status is not None else ())
+    return None if error is None else Trouble("tools", error)
+
+
+def _tool_run() -> Any:
+    from . import host_tools
+
+    return host_tools.run_of()
+
+
+def _any_length(more: int) -> None:
+    """The account has the conversation already."""
 
 
 async def _instruction(ready: Prepared) -> str:
@@ -598,17 +706,20 @@ def check_group(group: str, home: Member, member: Member) -> None:
     """Raise an AccountDisabled unless ``group`` still has both accounts, and ``member`` is still on: the group may have been
     changed since the turn began, and what the conversation holds stays inside it."""
     known = accounts.load_groups()
-    found = known.group(group)
-    enabled = {m.id: m.enabled for m in rotation.members(known, found, BROWSER)} if found is not None else {}
-    gone = next((m for m in (home, member) if m.id not in enabled), None)
+    found = group_of(known, group)
+    enabled = {m.id: m.enabled for m in members(known, found, BROWSER)} if found is not None else {}
+    # What a paired device was sent came from here: that it is not used any more keeps the turn from no account of this computer.
+    gone = next((m for m in (home, member) if m.id not in enabled and (m is member or not m.remote)), None)
     if gone is None and enabled[member.id]:
         return
     if found is None:
         what, said = f"group {group} was removed", "was not asked, as the group was removed"
     elif gone is None:
         what, said = f"account {member.label} was disabled", "is disabled"
+    elif gone.remote:
+        what, said = f"this computer stopped using {gone.label}", "is not used any more"
     else:
-        what = f"account {gone.label} was taken out of group {group}"
+        what = f"account {gone.label} was taken out of {rotation.said(group)}"
         said = "left the group" if gone == member else f"was not asked, as {gone.label} left the group"
     error = AccountDisabled(f"{what} while the turn waited")
     error.said = said
@@ -718,11 +829,12 @@ async def held(ref: ProjectRef, backend: ChatBackend, token: str | None, account
 
 
 async def place(ref: ProjectRef | None, there: ProjectDetails, carried: Carried | None, backend: ChatBackend,
-                token: str | None, account: str | None) -> Placed:
+                token: str | None, account: str | None, copy: Any = None) -> Placed:
     """The turn's project ``ref`` on the account it goes to, by its name; created there when it may be. It must have every
     file it has on the turn's own account (``there``), or the answer would be given without them: else a ProjectError. The
     chat gets the instruction it began with, ``carried`` from an earlier account or that of ``there``: from the project when
-    that has none of its own, else as system text of the new chat (``Placed.carried``)."""
+    that has none of its own, else as system text of the new chat (``Placed.carried``). ``copy``: for a turn of a paired device, which
+    enters no project by its name (``node_projects.Copy``)."""
     if ref is None:
         return Placed()
     web, name = web_of(backend), ref.name or ""
@@ -732,15 +844,24 @@ async def place(ref: ProjectRef | None, there: ProjectDetails, carried: Carried 
     first, notes = there.instruction, []
 
     def lacks_files(files: str) -> ProjectError:
-        if (name, web.label) not in _files_noted:
-            _files_noted.add((name, web.label))
+        new = (name, web.label, copy is not None) not in _files_noted
+        _files_noted.add((name, web.label, copy is not None))
+        if copy is not None:  # nobody can add them to a project that is made for another device
+            why = "projects with files cannot be used on another device yet, so this device is passed over"
+            if new:
+                log.warning("project %s of another Neura has %d file(s) that account %s does not have: %s", name, there.files, web.label, why)
+            error = ProjectError(f"project {name} has files; {why}")
+            error.said = "cannot take a project with files yet"
+            return error
+        if new:
             log.warning("project %s has %d file(s) that account %s does not have (%s): its turns do not go there. Add the "
                         "files to the project on that account too", name, there.files, web.label, files)
         return ProjectError(f"project {name} lacks its files on account {web.label}")
 
     wanted = replace(ref, source="suffix")  # never the default project in its place
     try:
-        _, project_id = await projects.find(wanted, transport, token=token, account=account)
+        project_id = (await copy.find() if copy is not None
+                      else (await projects.find(wanted, transport, token=token, account=account))[1])
     except ProjectNotFound:
         if there.files:
             raise lacks_files("no such project there") from None
@@ -748,7 +869,8 @@ async def place(ref: ProjectRef | None, there: ProjectDetails, carried: Carried 
     if project_id is None:
         if there.files:
             raise lacks_files("no such project there")
-        project_id = await projects.ensure(wanted, transport, token=token, account=account, instruction=first)
+        project_id = (await copy.create(first) if copy is not None
+                      else await projects.ensure(wanted, transport, token=token, account=account, instruction=first))
         mine, notes = ProjectDetails(first, 0), ["created"]
     else:
         mine = await projects.details(project_id, transport, token=token, max_age=0)
@@ -777,6 +899,23 @@ async def place(ref: ProjectRef | None, there: ProjectDetails, carried: Carried 
             notes.append("an instruction of its own")
     note(project=name, project_source=ref.source)
     return Placed(str(project_id), name, mine.instruction, kept, "; ".join(notes) or None)
+
+
+def on_device(member: Member, chat: ChatRequest, answering: Any, ref: ProjectRef | None, there: ProjectDetails | None,
+              carried: Carried | None, left: tuple[ChatBackend, Any] | None) -> Prepared:
+    """The turn for an account of a paired device, which does :func:`place` itself. ``there``: what the turn's project ``ref``
+    holds on this computer. Nothing of an account here goes along."""
+    project, placed = None, Placed()
+    if ref is not None and there is not None:
+        name = ref.name or ""
+        if carried is None or carried.project != name:
+            carried = Carried(name, there.instruction)
+        project = name, there
+        placed = Placed(None, name, carried.instruction, carried)
+        note(project=name, project_source=ref.source)
+    given = placed.carried
+    backend = member.runtime.client(project=project, carried=(given.project, given.instruction) if given is not None else None)
+    return Prepared(backend, None, chat, True, answering, placed, left)
 
 
 def _missing(there: ProjectDetails, mine: ProjectDetails) -> list[tuple[str, int]] | None:

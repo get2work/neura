@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass
@@ -298,6 +299,7 @@ class ChatCache:
     def __init__(self, max_chats: int = 256, idle_seconds: float = 7200, *, clock: Callable[[], float] = time.monotonic,
                  live: LiveModels | None = None) -> None:
         self._live = live
+        self._apart: weakref.WeakSet[ChatCache] = weakref.WeakSet()
         self.max_chats = max_chats
         self.idle_seconds = idle_seconds
         self._clock = clock
@@ -313,8 +315,17 @@ class ChatCache:
     def __len__(self) -> int:
         return len(self._records)
 
+    def apart(self) -> ChatCache:
+        """Another cache for chats on the same account, which :meth:`chat` never mixes with these: for one paired device. Whoever tells
+        this one that chats are gone tells that one too."""
+        cache = ChatCache(self.max_chats, self.idle_seconds, clock=self._clock, live=self._live)
+        self._apart.add(cache)
+        return cache
+
     def clear(self) -> None:
         """Forget every chat and reset the counters."""
+        for cache in list(self._apart):
+            cache.clear()
         self._records.clear()
         self._openings.clear()
         self.reused = self.new = 0
@@ -325,6 +336,8 @@ class ChatCache:
         """Stop matching these chats without clearing other conversations or the reuse counters."""
         for key in [k for k, r in self._records.items() if r.chat_id in ids]:
             self._records.pop(key).forgotten = True
+        for cache in list(self._apart):
+            cache.forget(ids)
 
     @staticmethod
     def _enabled() -> bool:

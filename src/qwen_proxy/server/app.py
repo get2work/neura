@@ -84,6 +84,8 @@ from ..mcp.http import McpEndpoint, endpoint_url
 from ..mlx_support import MLX, MLX_HEADER
 from ..model_info import prompt_chars
 from ..models import DEFAULT_MODEL, FALLBACK_MODELS, ModelRef, expand_variants, parse_model_id, project_variants
+from ..nodes import client as nodes_client
+from ..nodes import members as nodes
 from ..projects import ProjectDetails, ProjectRef
 from ..providers import scope as provider_scope
 from ..providers.errors import ProviderError
@@ -92,7 +94,7 @@ from ..rotation import Ask, Member, moving_groups
 from ..settings import check_settings, display_url, get_settings
 from ..signin import SIGNINS
 from ..terminal import product, program
-from . import code_moving, device_api, eventlog, moving, pair_api, paired_mcp, shared
+from . import code_moving, device_api, eventlog, host_tools, moving, node_peer, pair_api, paired_mcp, shared
 from .dashboard import install_dashboard
 from .errors import install_handlers, sse_error_frame
 from .eventlog import note
@@ -324,8 +326,12 @@ def _named_group(request: Request, known: accounts.Accounts) -> accounts.Group:
 
 def _grouped(request: Request, own_key: bool, default_chat: bool, ref: ModelRef | None, messages: list[Message]) -> Chosen:
     """The accounts of a request that names none: its group's (``X-Qwen-Group``, else the one its project is in, else the
-    one for other projects), or the default account's without a group. ``own_key``: a login of the caller's own is in no
-    group. ``default_chat``: it goes on in a chat of the default account, which only that login has."""
+    one for other projects), or the default account's without a group (``nodes.members.extend``). ``own_key``: a login of the
+    caller's own is in no group. ``default_chat``: it goes on in a chat of the default account, which only that login has."""
+    def without() -> Chosen:
+        chosen = RUNTIMES.choose(None)
+        return nodes.extend(chosen, known) if may_choose else chosen
+
     asked = bool(request.headers.getlist("x-qwen-group"))
     may_choose = _trusted_caller(request)
     if asked and not may_choose:  # before anything is looked up: the answer is the same whether the group exists
@@ -346,7 +352,7 @@ def _grouped(request: Request, own_key: bool, default_chat: bool, ref: ModelRef 
         error.busy = exc.busy
         raise error from None
     if not asked and not known.groups:
-        return RUNTIMES.choose(None)
+        return without()
     group = _named_group(request, known) if asked else None
     if default_chat:
         if group is not None and accounts.DEFAULT not in group.browser:
@@ -358,7 +364,7 @@ def _grouped(request: Request, own_key: bool, default_chat: bool, ref: ModelRef 
         raise AccountConflict(f"project {project.name} is in group {mine.name}, not {group.name}")  # type: ignore[union-attr]
     group = group or mine or known.rest
     if group is None:
-        return RUNTIMES.choose(None)
+        return without()
     if not may_choose and accounts.DEFAULT not in group.browser:
         raise not_for_this_caller()
     if project is not None and project.name:
@@ -384,9 +390,10 @@ def _note_left_chats(project: str, group: accounts.Group) -> None:
                     "with the old conversation_id still uses the old account", project, group.name, left)
 
 
-def _note_account(account: Any) -> None:
-    """The account a turn runs on, for the dashboard and the timing line; nothing while no account was added."""
-    if account.id is not None or accounts.configured():
+def _note_account(account: Any, *, one_of: bool = False) -> None:
+    """The account a turn runs on, for the dashboard and the timing line; nothing while no account was added. ``one_of``: the turn
+    has others to go to, as those of a paired device."""
+    if one_of or account.id is not None or accounts.configured():
         note(account=account.id or accounts.DEFAULT, account_label=account.label)
 
 
@@ -555,6 +562,8 @@ async def _code_turn(
             raise chosen.no_code(model)
         note(backend="web", backend_reason="the account has no Qwen Code account")
         return None
+    if of_group is not None:
+        await of_group.ask(stalled=stalled)
     down = of_group.web_down(stalled=stalled) if of_group is not None else None
     if isinstance(chosen.code, CodeRuntime):
         if chosen.code.route.may_take(body, stalled=stalled, web_down=down):
@@ -627,6 +636,23 @@ async def _turn_events(
             request = replace(request, token=login.token)
         finally:
             await _aclose(events)
+
+
+async def _device_events(request: ChatRequest, backend: ChatBackend) -> AsyncIterator[StreamEvent]:
+    """The events of a turn on a paired device, which has the login, its refresh and the chat. What the row says of a chat is
+    from an attempt or a summary on this computer."""
+    events = backend.create_chat(request)
+    try:
+        async for event in events:
+            note(chat=None, chat_id=None)
+            if isinstance(event, UsageEvent):
+                note(tokens={"prompt": event.input_tokens, "completion": event.output_tokens})
+            yield event
+    except QwenError:
+        note(chat=None, chat_id=None)
+        raise
+    finally:
+        await _aclose(events)
 
 
 def _has_backup(model: str, chat_type: str) -> bool:
@@ -742,10 +768,11 @@ def _usage(event: UsageEvent | None) -> dict[str, int]:
 
 
 def _done_fields(done: DoneEvent | None) -> dict[str, Any]:
-    # Not OpenAI fields: they let a client continue the Qwen chat explicitly, and name the model that answered.
+    # Not OpenAI fields: they let a client continue the Qwen chat explicitly, and name the model that answered. A turn on a paired
+    # device has no chat here, and an empty id sent back would be refused.
     if done is None:
         return {}
-    fields = {"conversation_id": done.conversation_id, "parent_id": done.parent_id}
+    fields = {"conversation_id": done.conversation_id, "parent_id": done.parent_id} if done.conversation_id else {}
     if done.model:
         fields["qwen_model"] = done.model
     return fields
@@ -1306,7 +1333,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             log.info("dashboard: %s/ui", display_url(settings))
         if groups := moving_groups():
             log.info("a turn that meets a limit goes to the next account of its group (%s); `%s config set QWEN_PROXY_ROTATE 0` "
-                     "and a restart switch that off", ", ".join(group.name for group in groups), program())
+                     "and a restart switch that off", ", ".join(group.name or nodes.said(group.name) for group in groups), program())
         # In the background, so the server answers at once; a request meanwhile waits for the same browser.
         browser_done = asyncio.Event()
         starting = asyncio.ensure_future(_background(browser_done, app)) if backend_factory is None else None
@@ -1397,7 +1424,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
 
         closing = {asyncio.ensure_future(work): what for what, work in (
             ("the local assistant", MLX.close()), ("local inference", providers.local.close()),
-            ("the phone alerts", phone_alert.close()),
+            ("the phone alerts", phone_alert.close()), ("the connections to paired devices", nodes_client.close()),
+            ("the turns of paired devices", node_peer.close(app)),
             ("the added accounts", added_accounts()), ("the Qwen backend", web()), ("the Qwen Code route", qwen_code()))}
         for service, label in ((pairing, "device pairing"), (bridge, "paired tools")):
             if service is not None:
@@ -1606,7 +1634,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
     async def chat_completions(request: Request) -> Response:
         if MLX_HEADER in request.headers:
             raise InvalidRequest(f"MLX requests must go to a local MLX-VLM server, not {product()}")
-        return await providers.respond(request, await _json_body(request))
+        return await host_tools.answering(request, await _json_body(request), providers.respond)
 
     async def qwen_chat(request: Request, body: dict[str, Any]) -> Response:
         from ..chat_log import CHATS
@@ -1669,6 +1697,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             return moving.Prepared(backend, login, chat, use_cache, answering, project, None if home is None else own_side)
 
         def run(ready: moving.Prepared) -> AsyncIterator[StreamEvent]:
+            if ready.login is None:
+                return _device_events(ready.chat, ready.backend)
             return _turn_events(ready.backend, ready.login, ready.chat, use_cache=ready.use_cache)
 
         async def backend_on(member: Member) -> ChatBackend:
@@ -1676,16 +1706,25 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
 
         async def prepared_on(member: Member, answering: _Answering | None, home: Member | None,
                               carried: moving.Carried | None) -> moving.Prepared:
+            if member.remote:
+                answering = answering or _Answering(ref.base)
+                return moving.on_device(member, asked_turn(on_model=answering), answering, *own_project, carried, own_side)
             return await prepared(await backend_on(member), answering, member, home, carried)
 
         own_project: tuple[ProjectRef | None, ProjectDetails | None] = (None, None)
         own_side: tuple[ChatBackend, _Login] | None = None
         opener: Callable[[Member], Awaitable[None]] | None = opened
 
-        async def reach(member: Member, home: Member, fits: Callable[[int], None], start: bool = True) -> None:
+        async def reach(member: Member, home: Member | None, fits: Callable[[int], None], start: bool = True) -> None:
             nonlocal own_project, own_side, opener
             opener = opened if start else None
             assert chosen.group is not None
+            if home is None:
+                if _asked_project(request, ref, messages) is not None:
+                    raise AccountError("what a project holds is read on this computer, and the group has no account here that is on")
+                own_project, own_side = (None, None), None
+                fits(0)
+                return
             asked = await moving.still_on(chosen.group.name, home)  # else only what is known of it counts
             there = await backend_on(home) if asked else home.runtime.client()  # first: a turn that must stay opens no Chrome
             login = await _login(request, body.get("token"), there)
@@ -1693,23 +1732,26 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             own_project = await _held_project(request, ref, messages, there, login, asked=asked)
             fits(prompt_chars(own_project[1].instruction) if own_project[1] is not None else 0)
             await moving.in_group(chosen.group.name, home, member)
-            await moving.usable(member, get_backend, opener)
+            if not member.remote:
+                await moving.usable(member, get_backend, opener)
 
         async def web_turn(role_sent: bool = False) -> tuple[AsyncIterator[StreamEvent], _Answering]:
-            if backend is None:
+            rules = moving.web_rules(chosen)
+            stays = (rules is None or chat_type not in _REUSABLE_CHAT_TYPES or files or body.get("conversation_id")
+                     or body.get("parent_id"))  # ids of one login
+            if backend is None and stays:
                 raise chosen.no_web()
             waits.go_on()
-            rules = moving.web_rules(chosen)
-            if (rules is None or chat_type not in _REUSABLE_CHAT_TYPES or files or body.get("conversation_id")
-                    or body.get("parent_id")):  # ids of one login
+            if stays:
                 _note_account(chosen.web)
                 ready = await prepared(backend)
                 return run(ready), ready.answering
+            await moving.first_known(chosen, rules)
             if role_sent:
                 rules = replace(rules, on=False)  # part of the reply is out: only where the conversation is
             turn = moving.Moving(chosen, rules, Ask(ref.base, backup=_has_backup(ref.base, chat_type)), messages,
-                                 request=asked_turn, prepare=prepared_on, run=run, enter=lambda member: _note_account(member.runtime),
-                                 reach=reach, answering=_Answering(ref.base))
+                                 request=asked_turn, prepare=prepared_on, run=run,
+                                 enter=lambda member: _note_account(member.runtime, one_of=True), reach=reach, answering=_Answering(ref.base))
             if of_group is not None:
                 of_group.web, turn.from_code = turn, bool(of_group.troubles)
             await turn.begin()
@@ -1898,6 +1940,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             "model": _opt_str(body, "model") or DEFAULT_MODEL,
             "usage": {"prompt_tokens": 0, "total_tokens": 0},
         }
+
+    host_tools.add_routes(app)
 
     async def media_turn(
         request: Request, *, prompt: str, model: str | None, chat_type: str, kind: str, token: Any,

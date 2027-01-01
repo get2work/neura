@@ -25,6 +25,14 @@ const EVENTS = {
   too_long: ["conversation too long", "cannot take a conversation this long"],
   return: ["back to the first account", null],
   failed: ["failed before sending", "failed before the message was sent"],
+  // An account on a paired device (rotation.NEVER_STAYS).
+  offline: ["device offline", "was offline"],
+  version: ["device needs an update", "is on a device with another version of Neura"],
+  revoked: ["not allowed there", "was not allowed by its device"],
+  unknown: ["state not known", "was in a state that is not known"],
+  busy: ["device busy", "was on a busy device"],
+  tools: ["other tools there", "was on a device without the same tools"],
+  not_movable: ["cannot be sent there", "cannot be sent this request"],
 };
 
 const plain = (event) => String(event ?? "").replaceAll("_", " ") || "reason not recorded";
@@ -48,10 +56,19 @@ let unnamed = null; // what an id without a label is; null: the server never lis
 let told = new Map(); // the labels in the last status, for a server without GET /accounts
 let unlisted = false; // whether this server is one
 
-const known = (id) => names.get(id) ?? (unread.has(id) ? null : unnamed) ?? (unlisted ? told.get(id) : null);
+// The accounts of paired devices, which GET /accounts does not list.
+const afar = new Map();
+const isAfar = (id) => id.startsWith("node-");
+
+/** Remembers accounts of paired devices, as [id, name]. */
+export function learnAfar(rows) {
+  for (const [id, name] of rows) afar.set(id, name);
+}
+
+const known = (id) => (isAfar(id) ? afar.get(id) : names.get(id) ?? (unread.has(id) ? null : unnamed) ?? (unlisted ? told.get(id) : null));
 
 /** The label of an account id, or what is known about one without. */
-export const nameOf = (id) => known(String(id)) ?? (id ? String(id) : "unknown account");
+export const nameOf = (id) => known(String(id)) ?? (!id ? "unknown account" : isAfar(String(id)) ? "an account on another device" : String(id));
 
 const listedIn = (data) => [data?.browser, data?.code].flat().filter((account) => account?.id);
 
@@ -82,7 +99,7 @@ export function learnStatus(accounts) {
  *  True when that brought new ones. Draw first and again then: the names are not worth waiting for. */
 export async function learnFor(ids) {
   // Also once when nothing was listed yet: "default" alone does not say whether there are others.
-  const missing = ids.map(String).filter((id) => !asked.has(id) && (!names.has(id) || unnamed === null));
+  const missing = ids.map(String).filter((id) => !isAfar(id) && !asked.has(id) && (!names.has(id) || unnamed === null));
   if (!missing.length) return false;
   for (const id of missing) asked.add(id);
   const before = lists;
@@ -102,7 +119,7 @@ export async function learnFor(ids) {
 
 /** The account a request ran on (`account`, sent once accounts were added), or null when there is only the default one. */
 export function requestAccount(req) {
-  if (!req.account || (unnamed !== null && !several)) return null;
+  if (!req.account || (unnamed !== null && !several && !afar.size && !isAfar(String(req.account)))) return null;
   // A server without the accounts route still sends the label the account had.
   return known(String(req.account)) ?? req.account_label ?? String(req.account);
 }
@@ -165,9 +182,10 @@ const tokens = (text) => String(text ?? "").toLowerCase().split(",").map((t) => 
 /**
  * Checkboxes that write the setting's comma list into its text `field`, which stays what is saved. `sync()` reads the
  * field back after the page has set it; `onEdit` runs after a tick changed it. Events the page does not know stay in the list.
+ * `switches`: for a place where every tick is saved at once.
  */
-export function eventChoices(field, label, onEdit) {
-  const boxes = CHOICES.map(([value]) => el("input", { type: "checkbox", value, onchange: write }));
+export function eventChoices(field, label, onEdit, { switches = false } = {}) {
+  const boxes = CHOICES.map(([value]) => el("input", { type: "checkbox", value, onchange: write, ...(switches && { role: "switch", class: "switch", "data-key": `${ROTATE_ON}:${value}` }) }));
 
   function write() {
     const others = tokens(field.value).filter((t) => !CHOICES.some(([value]) => value === t));

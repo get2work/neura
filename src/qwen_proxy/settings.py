@@ -286,6 +286,7 @@ _LABELS = {
     "QWEN_PROXY_ROTATE": "Move at a limit",
     "QWEN_PROXY_ROTATE_ON": "Which limits",
     "QWEN_PROXY_ROTATE_CAPTCHA": "At a captcha",
+    "QWEN_PROXY_ROTATE_CAPTCHA_WAIT": "How long to wait at a captcha before moving",
     "QWEN_PROXY_ROTATE_ORDER": "Order of the accounts",
     "QWEN_PROXY_ROTATE_RETURN": "Go back to the first account",
     "QWEN_PROXY_ROTATE_RESERVE": "Count Qwen Code's reserve as a limit",
@@ -462,10 +463,14 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "Whether a turn moves when Qwen shows a captcha that needs you. The captcha stays open and the alert goes out "
                 "either way.", off="never", soft=True, choices=(
                     Choice("never", "Never move", "As today: you get the alert, and the turn waits for you."),
-                    Choice("wait", "Wait, then move", "It waits for you up to 3 minutes per request, then moves. The one to "
+                    Choice("wait", "Wait, then move", "It waits for you, up to 3 minutes or as set below, then moves. The one to "
                                                       "pick when you turn this on."),
                     Choice("now", "Move at once", "The next account takes the turn; the captcha stays open for you."),
                 )),
+    SettingSpec("QWEN_PROXY_ROTATE_CAPTCHA_WAIT", "int", "rotate_captcha_wait", 180,
+                "With \"Wait, then move\": how long a request waits for you at a captcha before another account takes it. A request "
+                "that no other account can take still waits 3 minutes.", off=180, soft=True, minimum=30, maximum=180, step=10,
+                unit="s"),
     SettingSpec("QWEN_PROXY_ROTATE_ORDER", "str", "rotate_order", "list",
                 "Which account of a group a new conversation starts on, and which one comes next.", off="list", soft=True,
                 choices=(
@@ -692,6 +697,7 @@ class Settings:
     rotate: bool = True
     rotate_on: str = "chat_limit,model_limit,upload_limit,code_quota"
     rotate_captcha: str = "never"
+    rotate_captcha_wait: int = 180
     rotate_order: str = "list"
     rotate_return: bool = False
     rotate_reserve: bool = True

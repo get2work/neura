@@ -1,6 +1,6 @@
 """One object per Qwen account with everything the running proxy keeps for it.
 
-Public API: DefaultWeb, WebAccount, NoWeb, DefaultCode, CodeRuntime, DEFAULT_WEB, DEFAULT_CODE, Chosen, Runtimes,
+Public API: DefaultWeb, WebAccount, NoWeb, DefaultCode, CodeRuntime, SharedCode, DEFAULT_WEB, DEFAULT_CODE, Chosen, Runtimes,
 RUNTIMES, web_of, not_for_this_caller.
 
 Limits, captchas, log-ins, pacing, chat reuse and projects belong to one Qwen login, so each added account has its own
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from copy import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from .captcha import CaptchaState
     from .chat_cache import ChatCache
     from .client import QwenClient
+    from .code.auth import CodeAuth
     from .code.login_flow import LoginFlow
     from .code.router import CodeRoute
     from .concurrency import TurnLimiter
@@ -47,7 +49,7 @@ if TYPE_CHECKING:
     from .usage import UsageState
 
 __all__ = [
-    "DefaultWeb", "WebAccount", "NoWeb", "DefaultCode", "CodeRuntime", "DEFAULT_WEB", "DEFAULT_CODE", "Chosen", "Runtimes",
+    "DefaultWeb", "WebAccount", "NoWeb", "DefaultCode", "CodeRuntime", "SharedCode", "DEFAULT_WEB", "DEFAULT_CODE", "Chosen", "Runtimes",
     "RUNTIMES", "web_of", "not_for_this_caller",
 ]
 
@@ -382,6 +384,125 @@ class CodeRuntime:
                 "verified": verified, **self.route.snapshot()}
 
 
+class SharedCode:
+    """The default Qwen Code login for turns of paired devices (``RUNTIMES.shared_code``). Nobody asks whose it is for turns of this
+    computer, and it can change at any time. A grant is for one login, so here Qwen is asked, once per access token, and
+    only for a grant. The weekly limit counts here only when it was read with that same login in the default Chrome."""
+
+    id = accounts.DEFAULT
+    label = accounts.DEFAULT
+
+    def __init__(self) -> None:
+        self._who: tuple[str, str] | None = None  # (access token, the email Qwen said it is)
+        self._asked: tuple[str | None, float] = (None, 0.0)  # the token it is not known for, and when to ask again
+        self._why = ""  # and why: failed (the request), silent (the answer names nobody), unsaved
+        self._confirming = asyncio.Lock()
+        self._webs: tuple[NoWeb, NoWeb] | None = None
+
+    @property
+    def login(self) -> str | None:
+        """The fingerprint of the login there is now, None while Qwen has not said whose it is."""
+        who = self._who
+        return accounts.code_fingerprint(who[1]) if who is not None and who[0] == _token_of(DEFAULT_CODE.route.auth) else None
+
+    @property
+    def confirmed(self) -> bool:
+        return self.login is not None
+
+    @property
+    def problem(self) -> str | None:
+        """Why nobody knows whose the login is that there is now, once Qwen was asked: ``failed``, ``silent`` or ``unsaved``."""
+        asked = self._asked[0]
+        return self._why if not self.confirmed and asked is not None and asked == _token_of(DEFAULT_CODE.route.auth) else None
+
+    @property
+    def route(self) -> CodeRoute:
+        """The default route, but it sees no web account: ``web.usage`` is empty, or what :meth:`read_weekly` read."""
+        if self._webs is None:
+            self._webs = NoWeb(), NoWeb()
+        route = copy(DEFAULT_CODE.route)
+        route.web = self._webs[self.confirmed]
+        return route
+
+    async def confirm(self) -> None:
+        """Ask Qwen whose login this is, unless it said so for this access token. :attr:`confirmed` says whether it is known."""
+        from .code.auth import _in_thread
+        from .server.eventlog import set_account_secrets
+
+        auth = DEFAULT_CODE.route.auth
+        async with self._confirming:
+            try:
+                for _ in range(3):
+                    if auth.load() is None:
+                        return
+                    token = await auth.access_token()
+                    if self._who is not None and self._who[0] == token:
+                        await _in_thread(accounts.note_code_login, self._who[1])
+                        return
+                    if self._asked[0] == token and time.monotonic() < self._asked[1]:
+                        return
+                    self._asked, self._why = (token, time.monotonic() + CONFIRM_AGAIN), "failed"
+                    email = str((await auth.userinfo()).get("email") or "").strip().lower()
+                    if not email:
+                        self._why = "silent"
+                        raise QwenError("Qwen did not say")
+                    if _token_of(auth) != token:
+                        continue  # it was renewed or replaced meanwhile, so the answer can be about either
+                    set_account_secrets(accounts.CODE_LOGIN, [email])
+                    await _in_thread(accounts.note_code_login, email)
+                    if self._webs is not None and (self._who is None or self._who[1] != email):
+                        self._webs[1].usage.clear()
+                    self._who = token, email
+                    return
+            except (QwenError, ConfigError) as exc:
+                if isinstance(exc, ConfigError):
+                    self._why = "unsaved"
+                log.warning("could not check whose the default Qwen Code login is (%s); paired devices cannot use it until that works", exc)
+
+    async def read_weekly(self, transport: Any) -> None:
+        """The weekly limit for :attr:`route`, when the default Chrome runs and has this very login before and after the reading."""
+        from .code.router import USAGE_MAX_AGE
+
+        if not self.confirmed or not hasattr(transport, "known_owner"):
+            return
+        assert self._who is not None
+        same, usage = accounts._fingerprint(accounts.DEFAULT, self._who[1]), self.route.web.usage
+        owner = await transport.known_owner()
+        if owner in (same, None) and not usage.stale_for(USAGE_MAX_AGE):
+            return
+        if (owner or await transport.shared_owner()) == same:
+            await usage.read(transport, refresh=True)  # without a token: with the login of the page
+            owner = await transport.known_owner()
+        if owner != same or accounts._fingerprint(accounts.DEFAULT, self._who[1]) != same:
+            usage.clear()
+
+    def auth_for(self, identity: str) -> CodeAuth:
+        """The login for one turn that was granted for ``identity``."""
+        return _OneLogin(self, identity)  # type: ignore[return-value]
+
+
+class _OneLogin:
+    """``CodeAuth`` that gives out only tokens Qwen said are of one login: another one can come between a check and the send, and
+    with the renewal after a 401."""
+
+    def __init__(self, shared: SharedCode, identity: str) -> None:
+        self._shared = shared
+        self._identity = identity
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(DEFAULT_CODE.route.auth, name)
+
+    async def access_token(self, rejected: str | None = None) -> str:
+        from .nodes.wire import NodeUnverified
+
+        token = await DEFAULT_CODE.route.auth.access_token(rejected)
+        await self._shared.confirm()
+        who = self._shared._who
+        if who is None or who[0] != token or accounts.code_fingerprint(who[1]) != self._identity:
+            raise NodeUnverified("Qwen did not confirm that the Qwen Code login is the one that was granted")
+        return token
+
+
 def _token_of(auth: Any) -> str | None:
     credentials = auth.load()
     return credentials.access_token if credentials is not None else None
@@ -456,12 +577,14 @@ class Runtimes:
         self._web: dict[str, WebAccount] = {}
         self._code: dict[str, CodeRuntime] = {}
         self._replaced: list[CodeRuntime] = []  # a turn may still use one; closed at the shutdown
+        self.shared_code = SharedCode()
 
     def clear(self) -> None:
         """Forget every account without closing it (tests)."""
         self._web.clear()
         self._code.clear()
         self._replaced.clear()
+        self.shared_code = SharedCode()
 
     async def close(self) -> None:
         """Server shutdown: also ends every Chrome the proxy started, and no other."""

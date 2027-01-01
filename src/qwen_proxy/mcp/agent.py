@@ -5,6 +5,7 @@ TOOL_WARNING_COUNT, HttpStatusError, truncate, api_base, post_json, request_json
 catalog_ids, local_model_error, local_failure.
 
 The loop talks to a running qwen-proxy over HTTP only; it never imports the client.
+With ``hosts`` it asks there whose Qwen a reply came from: the calls of a paired device's run on that device.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ MAX_RESULT_CHARS = 20_000
 TOOL_WARNING_COUNT = 60
 DEFAULT_HTTP_TIMEOUT = 300.0
 CATALOG_TIMEOUT = 20.0
+HOST_TIMEOUT = 20.0
+_HOST_CALLS = 700.0  # a device gives one call 600 s, and four run at once
 
 DENIED = (
     "The user declined to run this tool call. Do not try it again; "
@@ -43,15 +46,24 @@ NOT_ALLOWED = (
     "This tool needs the user's approval and nobody can approve it in this session, "
     "so it was not run. Carry on without it."
 )
+MOVED = (
+    " Tools run on more than one computer in this task. From here on each result names its own: files, paths, repositories "
+    "and running programs may differ between them, and the next call may run on another one."
+)
+_closing: set[asyncio.Task[None]] = set()
+_BREAKS = re.compile("[\x7f-\x9f\u2028\u2029]")  # what JSON lets through, in a paired device's arguments
 
 Approver = Callable[[ToolInfo, dict], Any]
 """``approver(tool, arguments)`` -> ``"run" | "deny" | "always"`` (may be async)."""
 HttpPost = Callable[[str, dict], Awaitable[dict]]
+HostPost = Callable[[str, dict, float], Awaitable[dict]]
+"""``hosts(url, payload, timeout)`` -> the JSON answer of ``/v1/node_tools/...``."""
 
 
 @dataclass
 class AgentResult:
-    """How a run ended. ``stopped`` is ``final``, ``max_steps`` or ``error`` (see ``error``)."""
+    """How a run ended. ``stopped`` is ``final``, ``max_steps`` or ``error`` (see ``error``). ``hosts``: how many calls ran on
+    each computer, when a paired device could have taken them; ``moved``: one did; ``skipped``: which did not, and why."""
 
     answer: str
     calls: list[str]
@@ -59,6 +71,9 @@ class AgentResult:
     stopped: str
     error: str | None = None
     used_servers: set[str] = field(default_factory=set)
+    hosts: dict[str, int] = field(default_factory=dict)
+    moved: bool = False
+    skipped: list[str] = field(default_factory=list)
 
 
 def truncate(text: str, limit: int = MAX_RESULT_CHARS) -> str:
@@ -196,6 +211,7 @@ class _Call:
     decision: str = ""
     result: str = ""
     seconds: float = 0.0
+    host: str = ""  # set once a paired device ran a call of this run
 
     @cached_property
     def key(self) -> tuple[str, Any]:
@@ -268,6 +284,90 @@ class _History:
         return batch
 
 
+def _unknown(exc: Exception) -> str:
+    import aiohttp
+
+    from ..terminal import product
+
+    if isinstance(exc, (OSError, aiohttp.ClientError)) and not isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return f"the connection to {product()} was lost. Nothing was run again."
+    return str(exc) or type(exc).__name__
+
+
+class _Hosts:
+    """The computers of one run. The server knows which reply came from which; the loop knows which calls are alike."""
+
+    def __init__(self, post: HostPost, api: str, run: str) -> None:
+        self._post, self._url, self._run = post, api + "/node_tools/", run
+        self._alike: dict[tuple[str, Any], str] = {}
+        self.counts: dict[str, int] = {}
+        self.moved = False
+        self.told = 0  # replies that ran nothing, as the model first had to hear where its tools run now
+        self.skipped: list[str] = []
+        self.lost: str | None = None
+
+    async def open(self, tools: Sequence[ToolInfo]) -> bool:
+        """False when the server does not take the run: then nobody can say where a reply came from, and no call is run."""
+        from ..nodes.wire import tool_fingerprint
+
+        try:
+            rows = [{"name": t.name, "server": t.server, "tool": t.tool, "fp": tool_fingerprint(t.server, t.tool, t.schema)}
+                    for t in tools]
+            await self._post(self._url + "run", {"run": self._run, "tools": rows}, HOST_TIMEOUT)
+        except Exception as exc:
+            log.warning("the tool run could not be registered, so no tool can run in it: %s", exc)
+            return False
+        return True
+
+    async def place(self, calls: list[_Call]) -> list[_Call]:
+        """Run the calls of a paired device there. Returns those to run here. After ``lost`` nothing more may run."""
+        started = time.monotonic()
+        names = ", ".join(call.name for call in calls)
+        rows = [{"id": call.id, "same": self._alike.get(call.key)} for call in calls]
+        try:
+            answer = await self._post(self._url + "calls", {"run": self._run, "calls": rows}, _HOST_CALLS * (1 + len(calls) // 4))
+            host, here, refused = answer["host"], answer["here"], answer["refused"]
+            results, unknown = answer["results"], answer["unknown"]
+            self.moved = self.moved or answer["moved"] is True
+            self.told += answer["told"] is True
+            given = answer["given"]
+        except Exception as exc:
+            known = isinstance(exc, HttpStatusError) and 400 <= exc.status < 500  # refused before anything was called
+            self.lost = (f"{names} was not run: {exc.message}" if known else
+                         f"Whether {names} ran, and on which computer, is unknown: {_unknown(exc)}")
+            for call in calls:
+                call.decision, call.result = "lost", f"Error: {self.lost}"
+            return []
+        mine = []
+        for call in calls:
+            if call.id in refused:
+                call.decision, call.result = "not run", str(refused[call.id])
+                if call.id in given:
+                    self._alike.setdefault(call.key, call.id)
+                continue
+            self._alike.setdefault(call.key, call.id)
+            self.counts[host or here] = self.counts.get(host or here, 0) + 1
+            call.host = (host or here) if self.moved else ""
+            if host is None:
+                mine.append(call)
+                continue
+            call.seconds = time.monotonic() - started
+            if call.id in results:
+                call.result = results[call.id]["text"]
+            else:
+                call.decision = "outcome unknown"
+                call.result = f"Error: whether it ran on {host} is unknown"
+                self.lost = (f"Whether {call.name} ran on {host} is unknown: {unknown.get(call.id, 'no answer')}. "
+                             f"Look there before you ask for it again.")
+        return mine
+
+    async def close(self) -> None:
+        try:
+            self.skipped = list((await self._post(self._url + "end", {"run": self._run}, HOST_TIMEOUT))["skipped"])
+        except Exception as exc:
+            log.info("the end of a tool run was not told: %s", exc)
+
+
 class Agent:
     """Runs a task: ask the model, run the tool calls it makes, feed results back, repeat.
 
@@ -289,6 +389,8 @@ class Agent:
         max_steps: int = 10,
         on_event: Callable[[str, dict], None] | None = None,
         http: HttpPost | None = None,
+        hosts: HostPost | None = None,
+        nodes: Callable[[], bool] | None = None,
     ) -> None:
         self.manager = manager
         self.api = api_base(base_url)
@@ -300,6 +402,8 @@ class Agent:
         self.max_steps = max(1, int(max_steps))
         self.on_event = on_event
         self._http = http
+        self._hosts = hosts
+        self._nodes = nodes  # whether replies can come from paired devices now; read in a thread
         self._always: set[str] = set()
 
     def is_auto(self, tool: ToolInfo) -> bool:
@@ -335,7 +439,27 @@ class Agent:
         return "run" if answer == "run" else "deny"
 
     async def run(self, task: str, *, system: str | None = None) -> AgentResult:
-        """Loop until a final answer, ``max_steps`` or a failed completion."""
+        """Loop until a final answer, ``max_steps``, a failed completion or a call on a paired device whose outcome is unknown."""
+        agent_id = uuid.uuid4().hex
+        hosts = None
+        if self._hosts is not None and (offered := self.offered()):
+            hosts = _Hosts(self._hosts, self.api, agent_id)
+            hosts = hosts if await hosts.open(offered) else None
+        try:
+            result = await self._loop(task, system, agent_id, hosts)
+        except BaseException:
+            if hosts is not None:
+                # The one who asked is gone; the devices still hear that the run is over.
+                closing = asyncio.create_task(hosts.close())
+                _closing.add(closing)
+                closing.add_done_callback(_closing.discard)
+            raise
+        if hosts is not None:
+            await hosts.close()
+            result.hosts, result.moved, result.skipped = hosts.counts, hosts.moved, hosts.skipped
+        return result
+
+    async def _loop(self, task: str, system: str | None, agent_id: str, hosts: _Hosts | None) -> AgentResult:
         if error := model_error(self.model):
             return AgentResult("", [], 0, "error", error)
         model = self.model.strip()
@@ -363,10 +487,12 @@ class Agent:
         calls: list[str] = []
         used: set[str] = set()
         last_text = ""
-        agent_id = uuid.uuid4().hex
         history = _History()
+        labelled = False
 
-        for step in range(1, self.max_steps + 1):
+        step, most = 0, self.max_steps
+        while step < most:
+            step += 1
             self._emit("llm", {"step": step})
             payload: dict[str, Any] = {"model": model, "messages": list(messages), "stream": False,
                                        "agent_id": agent_id}
@@ -412,19 +538,39 @@ class Agent:
                 elif await self._approve(call, by_name[call.name]):
                     pending.append(call)
                     used.add(by_name[call.name].server)
+            lost = None
+            if pending and hosts is not None:
+                pending = await hosts.place(pending)
+                lost = hosts.lost
+            elif pending and (self._hosts is not None or self._nodes is not None and await asyncio.to_thread(self._nodes)):
+                # Not registered, or devices came in use since it began: this reply can be one of theirs.
+                lost = ("it is not known which computer asked for " + ", ".join(call.name for call in pending)
+                        + ", so nothing was run. Start the task again.")
+                for call in pending:
+                    call.decision, call.result = "lost", f"Error: {lost}"
+                pending = []
             if pending:
                 await self._execute(pending)
             for call, source in batch:
                 result = source.result
                 error = result.startswith("Error: ")
-                if source.decision != "skipped" and (error or source.decision in ("deny", "not_allowed")):
+                if source.decision not in ("skipped", "not run") and (error or source.decision in ("deny", "not_allowed")):
                     history.refused[call.key] = source
                 decision = source.decision if call is source else "replay"
                 self._emit("result", {"name": call.name, "chars": len(result), "seconds": call.seconds, "error": error})
-                calls.append(f"{call.name}({_short(call.raw)}) - {decision}, {len(result)} chars, "
+                on = f" on {source.host}" if source.host else ""
+                asked = _short(call.raw if hosts is None else _BREAKS.sub(" ", call.raw))
+                calls.append(f"{call.name}({asked}){on} - {decision}, {len(result)} chars, "
                              f"{call.seconds:.1f} s" + (", error" if error else ""))
+                if source.host:
+                    result = f"[ran on {source.host}]{'' if labelled else MOVED}\n{result}"
+                    labelled = True
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
-        return AgentResult(last_text, calls, self.max_steps, "max_steps", None, used)
+            if lost is not None:
+                return AgentResult(last_text, calls, step, "error", lost, used)
+            if hosts is not None:  # a move takes no step from the task, but moves without end do end
+                most = self.max_steps + min(hosts.told, self.max_steps)
+        return AgentResult(last_text, calls, step, "max_steps", None, used)
 
     @staticmethod
     def _validate(call: _Call, tool: ToolInfo | None, offered: Sequence[ToolInfo]) -> None:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
@@ -22,7 +23,7 @@ from ..contracts import DEFAULT_MODEL
 from ..errors import ConfigError
 from ..models import parse_model_id
 from ..terminal import product, program
-from .agent import (CATALOG_TIMEOUT, Agent, HttpStatusError, _answer, api_base, catalog_ids,
+from .agent import (CATALOG_TIMEOUT, Agent, AgentResult, HttpStatusError, _answer, api_base, catalog_ids,
                     local_failure, local_model_error, model_error, request_json)
 from .config import config_path, load_servers, log_path_for
 from .manager import McpManager
@@ -105,7 +106,9 @@ def explain(exc: BaseException, *, root: str, timeout: float) -> str:
             return (f"Qwen refused the login (401). Log in to chat.qwen.ai in {name}'s Chrome window, "
                     f"or set a fresh QWEN_API_KEY and restart {name}.")
         if exc.status == 429:
-            return "Qwen is rate limiting requests (429). Wait a minute, then retry."
+            # Of a group of accounts (rotation.verdict, code_moving): which are out, and why.
+            each = f" {message}" if re.search(r"; (no account of|nor can Qwen Code) ", message) else ""
+            return "Qwen is rate limiting requests (429). Wait a minute, then retry." + each
         if exc.status == 504:
             return (f"Qwen did not answer in time (504). Retry; if it keeps happening, check {name}'s "
                     "Chrome window for a captcha.")
@@ -120,6 +123,25 @@ def explain(exc: BaseException, *, root: str, timeout: float) -> str:
 
 async def _default_http(method: str, url: str, payload: dict | None, timeout: float) -> dict:
     return await request_json(method, url, payload, timeout=timeout, allow_redirects=False)
+
+
+# ---------------------------------------------------------------------------
+# Paired devices
+
+
+def _uses_nodes() -> bool:
+    """Whether turns may go to a paired device. If not, an agent run asks for nothing that it did not ask for before."""
+    from ..nodes import store
+
+    return store.config().routes
+
+
+def _where(result: AgentResult) -> list[str]:
+    """Which computers ran the tools, and which device was passed over."""
+    lines = ["", *result.skipped] if result.moved or result.skipped else []
+    if lines and result.hosts:
+        lines.insert(1, "Tools ran on: " + ", ".join(f"{name} ({count})" for name, count in result.hosts.items()))
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +317,8 @@ class QwenTools:
             agent = Agent(
                 manager, base_url=self.api, model=model_id, approver=None,
                 max_steps=max_steps, http=self._agent_post,
+                hosts=self._host_post if provider == "Qwen" and await asyncio.to_thread(_uses_nodes) else None,
+                nodes=_uses_nodes if provider == "Qwen" else None,
             )
             offered = agent.offered()
             report = manager.report()
@@ -310,7 +334,7 @@ class QwenTools:
             # The SDK's disconnect scope otherwise cancels each await in close() too.
             with CancelScope(shield=True):
                 await manager.close()
-        log_text = "\n".join(result.calls) or "(none)"
+        log_text = "\n".join([*(result.calls or ["(none)"]), *_where(result)])
         if result.stopped == "error":
             raise ToolError(f"the agent stopped: {result.error}\n\n## Tool calls\n{log_text}")
         if result.stopped != "final":
@@ -325,6 +349,9 @@ class QwenTools:
         if unused:
             out.append("Servers not used: " + ", ".join(unused))
         return "\n".join(out)
+
+    async def _host_post(self, url: str, payload: dict, timeout: float) -> dict:
+        return await self._http("POST", url, payload, timeout)
 
     async def _agent_post(self, url: str, payload: dict) -> dict:
         # Agent reports local delivery failures itself, including errors after tool execution.

@@ -80,6 +80,8 @@ An accepted update is not a successful installation. The dashboard may disconnec
 
 **If Install Update is unavailable:** Update checks must be enabled and point to the official `get2work/neura` repository. Your installed revision must be behind `main`, with no local commits ahead of it. Only pip installs from the official Git URL in a writable, isolated virtual environment qualify. Local checkouts, editable installs and forks don't. Stop any external proxy before installing.
 
+**"Install failed. Check Git, pip and connectivity."** Neura needs Python 3.11 or newer. With an environment made with Python 3.10 every update ends like this: [make the environment again](GUIDE.md#update-from-python-310).
+
 **macOS: GitHub certificate error.** If Python reports `unable to get local issuer certificate`, it couldn't verify GitHub's certificate. Both the app and dashboard update checks keep TLS verification enabled and use the macOS CA file when available unless you've set `SSL_CERT_FILE` or `SSL_CERT_DIR`.
 
 On older Neura builds with Python from Python.org, use Finder to open `/Applications/Python 3.x/Install Certificates.command` for the Python version Neura uses. See [Python's installation steps](https://docs.python.org/3/using/mac.html#installation-steps). Quit and reopen Neura, then check again. For other Python installations, configure trusted CA certificates for that Python or [upgrade manually](#update-an-existing-installation-once) in the same virtual environment. Don't disable TLS verification.
