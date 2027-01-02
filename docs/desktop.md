@@ -70,6 +70,8 @@ The other URLs are copy-only. Use **API base** (`/v1`) as the base URL in your O
 
 If the app started the proxy with a [WireGuard listener](GUIDE.md#wireguard), switch between **Local** and **WireGuard** for the same Open and Copy options. Use local URLs on the computer running the proxy and WireGuard URLs only on trusted peers.
 
+With WireGuard configured, a row says whether the [firewall](GUIDE.md#wireguard) lets your WireGuard network in, and why not. **Ports and firewall manager**, here and in the menu, adds the [manager](GUIDE.md#ports-and-firewall-manager) to the dashboard on this computer; it is off by default.
+
 ## Subsequent updates
 
 1. On the **dashboard**, choose **Overview → Update → Check for updates**. Or choose **Check for Updates** in the window or menu. A check never installs anything. The dashboard's ordinary update report and background checks don't make an install offer.

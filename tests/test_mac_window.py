@@ -65,6 +65,8 @@ def kit(monkeypatch, desktop):
     native.NSAlert.alloc().init.side_effect = alert
     native.NSButton.buttonWithTitle_target_action_.side_effect = control
     native.NSSegmentedControl.segmentedControlWithLabels_trackingMode_target_action_.side_effect = control
+    native.NSButton.checkboxWithTitle_target_action_.side_effect = control
+    native.NSControlStateValueOn, native.NSControlStateValueOff = 1, 0
     native.NSTextField.labelWithString_.side_effect = lambda text: Mock(
         intrinsicContentSize=lambda: SimpleNamespace(width=80))
     native.NSTextField.wrappingLabelWithString_.side_effect = lambda text: Mock()
@@ -372,6 +374,86 @@ def test_wireguard_switch_and_server_actions(app, desktop, no_real_tabs):
     settle(app)
     assert ui.network.selectedSegment() == 0 and enabled(ui.buttons["stop"])
     assert [c for c in desktop.calls if isinstance(c, str)] == ["start", "stop", "start", "restart"]
+
+
+def test_the_manager_is_switched_through_the_worker(app, monkeypatch):
+    from qwen_proxy.ports import switch
+
+    ui = app.window
+    assert app.view.ports is False and ui.ports.setState_.call_args.args == (0,) and enabled(ui.ports)
+    ui.ports.click()
+    assert app.busy == "ports"
+    settle(app)
+    assert switch.state() == (True, "") and app.view.ports is True and ui.ports.setState_.call_args.args == (1,)
+    assert app.view.browser_url("open:Ports").endswith("/ui#ports/wireguard")
+    app.last = ("", 0.0)  # a double click counts once
+    app.icon.click("Ports and Firewall Manager")
+    settle(app)
+    assert switch.state() == (False, "") and app.view.browser_url("open:Ports") is None
+    monkeypatch.setenv("NEURA_PORT_MANAGER", "1")
+    app.last = ("", 0.0)
+    app.submit("ports")
+    settle(app)
+    assert app.view.ports is None and not enabled(ui.ports)
+
+
+def test_the_settings_file_is_opened_only_when_it_is_new(app, monkeypatch):
+    """Windows cannot replace a file that is open: an app that kept reading it made the server fail to save a setting."""
+    from qwen_proxy import settings_store
+    from qwen_proxy.ports import switch
+    from qwen_proxy.settings import config_file_path
+
+    def polled():
+        app.last = ("", 0.0)  # the same click again counts, here
+        app.submit("login")
+        assert app.busy == "login"
+        settle(app)
+        return app.view.ports
+
+    settings_store.set_value("QWEN_DEBUG", "1")
+    os.utime(config_file_path(), (1e9, 1e9))
+    polled()
+    opened, state = [], switch.state
+    monkeypatch.setattr(switch, "state", lambda: opened.append(1) or state())
+    assert [polled() for _ in range(5)] == [False] * 5 and not opened
+    settings_store.set_value(switch.KEY, "1")  # a command, or the server that saves one setting after another
+    assert polled() is False and not opened
+    os.utime(config_file_path(), (1.1e9, 1.1e9))
+    assert polled() is True and polled() is True and len(opened) == 1
+
+
+def test_firewall_row_reads_reviews_and_allows(app, desktop, monkeypatch, kit):
+    """The same row as on Windows. The Mac's firewall is fake; nobody has tried this on a Mac."""
+    import subprocess
+
+    from qwen_proxy import tray_firewall
+    from qwen_proxy.ports import mac
+    from qwen_proxy.ports.report import Report
+
+    ui, said = app.window, [Report("missing", "No entry for Python.", "Let it in:\n/opt/Python.app", next="Allow it.")]
+    assert ui.firewall_row.setHidden_.call_args.args == (True,)
+    asked = []
+    monkeypatch.setattr(tray_firewall, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(mac, "inspect", lambda *args: asked.append(args) or said[0])
+    monkeypatch.setattr(mac, "apply", lambda report, *, confirm, live: said.__setitem__(0, Report("ok", "Let in.")) or said[0])
+    owner = tray_firewall.ProxyProcess()  # the fixture replaced the one of tray_process
+    owner._proc = Mock(spec=subprocess.Popen, pid=42)
+    owner._proc.poll.return_value = None
+    desktop.snapshot = replace(RUNNING, origin=URL[:-3], wireguard="10.77.0.5/24")
+    pump(app.tick, lambda: app.view.snapshot == desktop.snapshot)
+    owner._status = app.view.snapshot
+    monkeypatch.setattr(app, "process", owner)
+    pump(ui.pump, lambda: ui.firewall.report is said[0])
+    assert asked == [("10.77.0.5/24", 8134, 42)] and text(ui.firewall_reason) == "No entry for Python. Allow it."
+    assert not kit.alerts and ui.sheet is None and "rule missing" in text(ui.firewall_status)  # macOS asks by itself
+    ui.review.click()
+    alert, = kit.alerts
+    assert [button.title for button in alert.buttons] == ["Cancel", "Allow"] and "/opt/Python.app" in alert.setInformativeText_.call_args.args[0]
+    _, done = alert.beginSheetModalForWindow_completionHandler_.call_args.args
+    done(1001)
+    pump(ui.pump, lambda: ui.firewall.report is not None and ui.firewall.report.state == "ok")
+    assert text(ui.firewall_status) == "Let in."
+    monkeypatch.setattr(app, "process", desktop)
 
 
 def test_cancel_stale_confirmation_and_failed_check(app, monkeypatch):

@@ -22,7 +22,7 @@ test("every reason that keeps a turn from a paired device has words, and none is
   const words = [...script.slice(script.indexOf("(rotation.NEVER_STAYS)"), script.indexOf("\n};")).matchAll(/^  (\w+): \[/gm)].map((match) => match[1]);
   assert.deepEqual(words.filter((event) => ![...events, "unknown"].includes(event)), []); // "unknown" comes with the null in a status
   assert.deepEqual(events.filter((event) => !script.includes(`\n  ${event}: [`)), []);
-  assert.equal(eventText("version"), "device needs an update");
+  assert.equal(eventText("version"), "computer needs an update");
 });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));

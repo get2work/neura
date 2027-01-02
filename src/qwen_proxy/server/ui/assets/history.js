@@ -50,7 +50,7 @@ function sentTable(account, name) {
 /** On a phone the rows are drawn as blocks (.table-stack), which takes a table's meaning away from screen readers: say it. */
 export function stacked(table) {
   table.setAttribute("role", "table");
-  for (const [selector, role] of [["thead, tbody", "rowgroup"], ["tr", "row"], ["th", "columnheader"], ["td", "cell"]]) {
+  for (const [selector, role] of [["thead, tbody, tfoot", "rowgroup"], ["tr", "row"], ["th", "columnheader"], ['th[scope="row"]', "rowheader"], ["td", "cell"]]) {
     for (const node of table.querySelectorAll(selector)) node.setAttribute("role", role);
   }
   return table;

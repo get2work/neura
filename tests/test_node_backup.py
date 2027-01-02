@@ -4,6 +4,8 @@ test_node_routing (web) and test_node_code_order (Qwen Code). Not here: two comp
 
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import replace
 
 import pytest
@@ -18,10 +20,13 @@ from qwen_proxy.mcp.server import QwenTools
 from qwen_proxy.nodes import client, store, wire
 from qwen_proxy.rotation import Ask, Member, Rules, Trouble, Turn
 from qwen_proxy.usage import USAGE
+from test_b_browser import quiet_captcha  # noqa: F401 (autouse fixture)
+from test_b_captcha import FakePage
 from test_code_moving import CODE_C, codes, out, says  # noqa: F401 (fixture: codes)
 from test_handoff import NEWEST, limited, past
 from test_integration_chat import frames, qwen_sse
 from test_moving import BOTH, ask, error, row, said, talk, use, world  # noqa: F401 (fixture: world)
+from test_moving_start import until
 from test_node_code_order import DEVICE, main
 from test_node_code_order import device  # noqa: F401 (fixture)
 from test_node_routing import (  # noqa: F401 (fresh: autouse)
@@ -317,6 +322,65 @@ async def test_a_captcha_that_waits_here_while_the_device_is_known_to_be_out(mon
         reply = said(await ask(it, *talk("1"), stream=stream))
         assert reply.startswith("default-" if rule == "never" else "z13-")
         assert it.trace == [f"mac {STRONG}" if rule == "never" else f"z13 {WEAK}"]
+
+
+@BOTH
+async def test_a_fresh_turn_during_a_captcha_redraw_stays_away(monkeypatch, stream):
+    async with pair(monkeypatch, rotate_captcha="wait", rotate_captcha_wait=30, **SWITCH) as it:
+        state, page, reads = it.state.captcha, FakePage(["puzzle"]), []
+
+        async def see(expression, **kwargs):
+            assert expression == captcha._VISIBLE_JS
+            if asyncio.current_task() is not state._keeper:
+                reads.append(1)
+                if len(reads) == 1:
+                    return None                                                       # one look during a redraw
+            return "puzzle"
+
+        page.evaluate = see
+        state.begin()
+        state.hand_to_human()
+        state.keep(page, "puzzle")
+        state.end("left")
+        monkeypatch.setattr(state, "_clock", lambda: time.time() + 31)
+        try:
+            reply = await ask(it, *talk("fresh"), stream=stream)
+            assert said(reply).startswith("z13-") and it.trace == [f"z13 {STRONG}"]
+            assert reads and state.pending and state.kept
+        finally:
+            state.forget()
+
+
+@BOTH
+async def test_a_captcha_solved_a_moment_ago_does_not_keep_the_weaker_model_from_here(monkeypatch, stream):
+    """The turn that waited sees first that it is gone; the keeper looks up to 0.25 s later, here once the turn is over."""
+    async with pair(monkeypatch, rotate_captcha="wait", rotate_captcha_wait=30, **SWITCH) as it:
+        page, state, gone, real = FakePage(["puzzle"]), it.state.captcha, 0.0, it.default.stream
+        monkeypatch.setattr(state, "_clock", lambda: time.time() + gone)
+        late = asyncio.Event()
+
+        async def see(expression, **kwargs):
+            assert expression == captcha._VISIBLE_JS
+            if page.script == [None] and asyncio.current_task() is state._keeper:
+                await late.wait()
+            return page.script[0]
+
+        async def meets(path, payload, *, token=None):
+            if payload["model"] == STRONG:
+                await captcha.wait_for_human(page)
+            async for chunk in real(path, payload, token=token):
+                yield chunk
+
+        page.evaluate = see
+        it.default.stream, it.default.out, it.z13.out = meets, {STRONG}, {STRONG}
+        turn = asyncio.ensure_future(ask(it, *talk("1"), stream=stream))
+        await until(lambda: state.kept)
+        page.script, gone = [None], 31.0
+        assert said(await turn).startswith("default-") and it.trace == [f"mac {STRONG}", f"z13 {STRONG}", f"mac {WEAK}"]
+        assert state.pending                                                          # for everybody else until the keeper looked
+        late.set()
+        await until(lambda: not state.pending)
+        assert state.last_outcome == "solved"
 
 
 @BOTH

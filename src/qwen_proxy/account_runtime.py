@@ -64,6 +64,7 @@ class DefaultWeb:
     id: str | None = None
     label = accounts.DEFAULT
     profile = None  # QWEN_BROWSER_PROFILE
+    watched = False  # for a moment: another computer was given its login of then (``server.node_peer``)
 
     @property
     def signing_in(self) -> bool:
@@ -123,8 +124,8 @@ class DefaultWeb:
         return projects.PROJECTS
 
     def watches_login(self) -> bool:
-        """Its login only matters to the added accounts, which must not have the same one."""
-        return accounts.configured()
+        """Its login only matters to the added accounts, which must not have the same one, and to who was given this one."""
+        return self.watched or accounts.configured()
 
     async def check_login(self, email: str) -> int:
         from .code.auth import _in_thread

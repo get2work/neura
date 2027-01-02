@@ -518,7 +518,7 @@ Object.assign(globalThis, {
   FileReader: FakeFileReader,
   Image: FakeImage,
   requestAnimationFrame: (fn) => setTimeout(fn, 0),
-  getSelection: () => "",
+  getSelection: () => ({ toString: () => "", selectAllChildren: (node) => { globalThis.document.selected = node; } }),
   matchMedia: () => ({ matches: false, addEventListener() {} }),
   localStorage: {
     getItem: (key) => storage.get(key) ?? null,

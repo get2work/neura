@@ -1,0 +1,109 @@
+/* Ports and firewall (ports.js). */
+
+#panel-ports > * { max-width: 980px; }
+.ports { overflow-wrap: anywhere; }
+.ports p { margin: 0; }
+.ports .toolbar:empty { display: none; }
+
+/* the answer */
+.port-answer { display: flex; align-items: flex-start; gap: var(--s-4); padding: var(--s-5); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.port-answer > div { display: grid; justify-items: start; gap: var(--s-1); min-width: 0; }
+.port-answer h3 { margin: 0; font-size: var(--text-xl); line-height: var(--leading-tight); outline-offset: 4px; }
+.port-answer p { color: var(--text-muted); }
+.port-answer > .icon { flex: none; }
+.port-answer.is-ok { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); background: linear-gradient(var(--ok-soft), var(--ok-soft)) var(--surface); }
+.port-answer.is-ok > .icon { color: var(--ok); }
+.port-answer.is-warn { border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); background: linear-gradient(var(--warn-soft), var(--warn-soft)) var(--surface); }
+.port-answer.is-warn > .icon { color: var(--warn); }
+.port-answer.is-bad { border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); background: linear-gradient(var(--bad-soft), var(--bad-soft)) var(--surface); }
+.port-answer.is-bad > .icon { color: var(--bad); }
+
+/* what needs a hand */
+.ports > .servers { margin-top: var(--s-3); }
+.port-problem { display: grid; gap: var(--s-2); padding: var(--s-4) var(--s-5); }
+.port-problem .port-next { font-weight: var(--weight-medium); }
+.port-problem .toolbar { margin-top: var(--s-2); }
+.port-problem .fold { margin: 0; }
+.port-problem .kv { margin-top: var(--s-2); }
+
+/* what is fine, one line each */
+.port-list { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.port-row + .port-row { border-top: 1px solid var(--border); }
+.port-row > summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-3); min-height: 44px; padding: var(--s-2) var(--s-5); cursor: pointer; list-style: none; }
+.port-row > summary::-webkit-details-marker, .door summary::-webkit-details-marker { display: none; }
+.port-row > summary:hover, .door > details > summary:hover { background: var(--hover); }
+.port-row > summary:focus-visible, .door > details > summary:focus-visible { outline-offset: -2px; border-radius: var(--r-md); }
+.port-row:first-child > summary { border-radius: var(--r-lg) var(--r-lg) 0 0; }
+.port-row:last-child:not([open]) > summary { border-radius: 0 0 var(--r-lg) var(--r-lg); }
+.port-row:only-child:not([open]) > summary { border-radius: var(--r-lg); }
+.port-row .icon { color: var(--text-faint); }
+.port-row.is-ok .icon { color: var(--ok); }
+.port-name { font-weight: var(--weight-medium); }
+.port-state { color: var(--text-muted); font-size: var(--text-sm); }
+.port-more { display: grid; gap: var(--s-3); padding: var(--s-1) var(--s-5) var(--s-4); font-size: var(--text-sm); }
+.port-row > .port-more { padding-left: calc(var(--s-5) + 16px + var(--s-3)); }
+.ports-wall { margin-top: var(--s-3) !important; }
+.ports > div > .inline-note { margin-top: var(--s-1); }
+
+/* what Neura changed */
+.port-made, .doors, .door-ports { margin: 0; padding: 0; list-style: none; }
+.port-made { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.port-made > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s-2) var(--s-4); padding: var(--s-3) var(--s-5); }
+.port-made > li + li { border-top: 1px solid var(--border); }
+.port-made .ports-id { display: block; }
+.ports .toolbar > .inline-error { flex-basis: 100%; }
+
+/* other open doors */
+.ports-others { margin-top: var(--s-8); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.ports-others > summary { padding: var(--s-4) var(--s-5); cursor: pointer; }
+.ports-others > summary:focus-visible { outline-offset: -2px; border-radius: var(--r-lg); }
+.ports-others-title { font-size: var(--text-lg); font-weight: var(--weight-strong); }
+.ports-others > summary > .muted { display: block; margin-left: var(--s-4); }
+.ports-others > :not(summary) { margin-inline: var(--s-5); }
+.ports-others > .state { margin-bottom: var(--s-5); }
+.ports-others > div:last-child:not(:empty) { padding-bottom: var(--s-5); }
+.ports-tools { margin-top: var(--s-2); }
+.ports-others .section { margin-top: var(--s-5); }
+.ports-others h4 { font-size: var(--text-md); }
+.ports-others .section > p { margin-bottom: var(--s-2); }
+.ports-others .section > .btn { margin-top: var(--s-2); }
+.door { border-top: 1px solid var(--border); }
+.door > details > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--s-3); padding: var(--s-2); cursor: pointer; list-style: none; }
+.door-name { padding-left: 1.1em; font-weight: var(--weight-medium); text-indent: -1.1em; }
+.door-name::before { content: "▸"; display: inline-block; width: 1.1em; color: var(--text-faint); text-indent: 0; }
+.door > details[open] .door-name::before { content: "▾"; }
+.door-marks { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: var(--s-1); }
+.door-reason { grid-column: 1 / -1; padding-left: 1.1rem; }
+.door .port-more { padding: var(--s-2) var(--s-2) var(--s-4) calc(var(--s-2) + 1.1rem); }
+.door-ports { display: grid; gap: var(--s-3); }
+.door-ports > li { display: grid; gap: var(--s-2); }
+.door-changed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); padding: 0 var(--s-2) var(--s-3) calc(var(--s-2) + 1.1rem); }
+
+/* the offer */
+.ports-offer { display: grid; gap: var(--s-4); overflow-wrap: anywhere; }
+.ports-offer p { margin: 0; }
+.ports-offer .callout:not(.ports-strong) { border-color: var(--border); border-left-color: var(--border-strong); background: var(--surface-2); }
+.ports-strong { display: flex; align-items: flex-start; gap: var(--s-2); }
+.ports-strong .icon { flex: none; margin-top: 2px; color: var(--warn); }
+.ports-wait { display: flex; align-items: center; gap: var(--s-2); margin: var(--s-4) 0 0; }
+.ports-wait .spinner { flex: none; }
+.ports-result { display: flex; align-items: flex-start; gap: var(--s-3); font-size: var(--text-md); }
+.ports-result .icon { flex: none; }
+.ports-result.is-ok .icon { color: var(--ok); }
+.ports-result.is-warn .icon { color: var(--warn); }
+
+@media (max-width: 600px) {
+  .port-answer { gap: var(--s-3); padding: var(--s-4); }
+  .port-answer h3 { font-size: var(--text-lg); }
+  .port-problem { padding-inline: var(--s-4); }
+  .port-row > summary { grid-template-columns: auto minmax(0, 1fr); gap: 0 var(--s-3); padding-inline: var(--s-4); }
+  .port-row .port-state { grid-column: 2; font-size: var(--text-xs); }
+  .port-row > .port-more { padding-inline: var(--s-4); }
+  .port-made > li { grid-template-columns: minmax(0, 1fr); padding-inline: var(--s-4); }
+  .ports-others > summary { padding-inline: var(--s-4); }
+  .ports-others > summary > .muted { margin-left: 0; }
+  .ports-others > :not(summary) { margin-inline: var(--s-2); }
+  .ports .btn-small { min-height: 40px; }
+  .ports .kv, .ports-offer .kv { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .ports .kv dd, .ports-offer .kv dd { margin-bottom: var(--s-2); }
+}

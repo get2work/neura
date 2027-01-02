@@ -293,6 +293,7 @@ _LABELS = {
     "QWEN_PROXY_ROTATE_RESERVE": "Count Qwen Code's reserve as a limit",
     "QWEN_PROXY_ROTATE_BACKUP_DEVICES": "Also try the backup model on other devices",
     "QWEN_PROXY_HANDOFF": "Conversations too long to move",
+    "QWEN_PROXY_PORT_MANAGER": "Ports and firewall manager",
     "QWEN_PROXY_FREEBUFF": "Use Freebuff",
     "QWEN_PROXY_FREEBUFF_PORT": "Port of Freebuff's Chrome",
     "QWEN_PROXY_FREEBUFF_TIMEOUT": "How long to wait for Freebuff",
@@ -325,6 +326,9 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "Also listen on this computer's WireGuard IPv4 address. The prefix selects the peers trusted with the "
                 "API, MCP and dashboard. Leave empty to keep sharing off.", check=_check_wireguard, off="",
                 placeholder="10.77.0.5/24"),
+    SettingSpec("QWEN_PROXY_PORT_MANAGER", "bool", "port_manager", False,
+                "Show the ports of this computer and what its firewall lets in on the dashboard, and change rules there after the system "
+                "asked for an administrator. Only on this computer itself. Switched in the window of the Neura app.", off=False, soft=True),
     SettingSpec("QWEN_DEBUG", "bool", "debug", False, "Write much more detail to the log, for tracking down a problem."),
     SettingSpec("QWEN_PUBLIC_URL", "str", "public_url",
                 help="The address people use to reach this server when it sits behind another proxy; it is shown in "
@@ -680,6 +684,7 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8090
     wireguard: str = ""
+    port_manager: bool = False
     debug: bool = False
     public_url: str | None = None
     allowed_hosts: tuple[str, ...] = ()

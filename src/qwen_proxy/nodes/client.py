@@ -247,9 +247,10 @@ async def _json(pair: _Pair, body: Mapping[str, Any], seconds: float) -> dict[st
         return await _whole(reply, pair)
 
 
-async def ask(device: str, body: Mapping[str, Any], *, seconds: float = MANAGE_SECONDS) -> dict[str, Any]:
-    """The JSON answer to ``body`` (``wire.run_end_request``, ...); raises the error it is."""
-    return _checked(await _json(await _paired(device), body, seconds), device)
+async def ask(device: str, body: Mapping[str, Any], *, seconds: float = MANAGE_SECONDS, sends: bool = True) -> dict[str, Any]:
+    """The JSON answer to ``body`` (``wire.run_end_request``, ...); raises the error it is. ``sends`` False: also while this computer
+    is not the main one."""
+    return _checked(await _json(await _paired(device, sends=sends), body, seconds), device)
 
 
 async def _frames(content: aiohttp.StreamReader, pair: _Pair, most: int) -> AsyncIterator[bytes]:
@@ -300,7 +301,8 @@ class _Node:
     def __init__(self, device: str) -> None:
         self.device = device
         self.name = "the paired device"
-        self.state = "offline"
+        self.state = "offline"  # which keeps every turn away until it has answered
+        self.heard = False
         self.status: wire.Status | None = None
         self.seen: float | None = None
         # On perf_counter: Python 3.11 has a monotonic clock of 15 ms steps on Windows, and an answer can take less.
@@ -321,7 +323,7 @@ class _Node:
         return self.task
 
     def lost(self) -> None:
-        self.state, self.began = "offline", time.perf_counter()
+        self.state, self.heard, self.began = "offline", True, time.perf_counter()
 
     def forget(self) -> None:
         """Something changed there: the next one who wants to know asks again."""
@@ -334,7 +336,7 @@ class _Node:
         except Exception as exc:
             state = "error"
             log.warning("the state of a paired device could not be read: %s", type(exc).__name__)
-        self.state, self.began = state, began if began >= self.changed else None
+        self.state, self.heard, self.began = state, True, began if began >= self.changed else None
         if found is not None:
             self.seen = time.time()
         if found is not None or state not in ("offline", "error"):
@@ -380,7 +382,7 @@ class _Node:
                     for a in found.accounts]
             shown = wire.status_reply(found.name, rows, now=time.time(), busy=found.busy, use=found.use, manage=found.manage,
                                       tools=found.tools, servers=found.servers)
-        return {"id": self.device, "name": self.name, "state": self.state, "seen": self.seen, "status": shown}
+        return {"id": self.device, "name": self.name, "state": self.state if self.heard else "checking", "seen": self.seen, "status": shown}
 
 
 def _no_less(at: float | None) -> float | None:
@@ -422,8 +424,10 @@ async def close() -> None:
 async def status(device: str, *, max_age: float | None = None) -> dict[str, Any]:
     """The device as the dashboard shows it: ``id``, ``name``, ``state``, ``seen`` and ``status`` (``wire.status_reply``, in this
     computer's time; the last one known while it is offline). It is asked when what is known is older than ``max_age``
-    seconds. Never raises."""
+    seconds. ``math.inf``: what is known, at once; ``checking`` before its first answer. Never raises."""
     node, came = _node(device), time.perf_counter()
+    if max_age == math.inf:
+        return node.view()
     while node.stale(came, max_age):
         [task], _ = await asyncio.wait({node.start()})
         if task.cancelled():  # Neura stops

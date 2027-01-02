@@ -151,6 +151,117 @@ async def test_a_turn_behind_the_captcha_of_its_account_waits_as_long(alone):
     assert await state.until_solved(time.monotonic() + 180) is True
 
 
+async def test_one_look_that_misses_the_captcha_solves_it_for_nobody_else(alone, monkeypatch):
+    """The page is drawn anew just as one turn looks. That turn goes out, and the captcha is still there."""
+    state, look, missed = captcha.CAPTCHA, captcha._ended, []
+    first, second = waiting(lambda posting: "wait"), waiting(lambda posting: "wait")
+    await until(lambda: state._keeper and state._waiters == 3)
+
+    async def ended(page):
+        if asyncio.current_task() is first and not missed:
+            missed.append(1)
+            return "solved"
+        return await look(page)
+
+    monkeypatch.setattr(captcha, "_ended", ended)
+    await asyncio.wait_for(first, 30)
+    assert state.pending and state.snapshot()["state"] == "waiting"
+    behind = asyncio.create_task(state.until_solved(time.monotonic() + 180))
+    await still(second, behind)
+    alone.gone = 31.0
+    assert await asyncio.wait_for(behind, 30) is False
+    with pytest.raises(CaptchaRequired):
+        await asyncio.wait_for(second, 30)
+    assert await state.until_solved(time.monotonic() + 180) is False                  # one that comes new
+    assert state.pending and state.kept and missed == [1]
+    alone.page.script = [None]
+    await until(lambda: not state.pending)
+
+
+async def test_a_tab_that_does_not_answer_holds_no_turn_back(alone, monkeypatch):
+    monkeypatch.setattr(captcha, "_LOOK_TIMEOUT", 0.05)
+    turn = waiting(lambda posting: "wait")
+    await until(lambda: captcha.CAPTCHA._keeper)
+    monkeypatch.setattr(alone.page, "evaluate", lambda *args, **kwargs: asyncio.sleep(60))
+    alone.gone = 31.0
+    assert await asyncio.wait_for(captcha.CAPTCHA.until_solved(time.monotonic() + 180), 10) is False and captcha.CAPTCHA.pending
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+
+
+async def test_the_keeper_can_confirm_the_same_solution_between_looks(alone):
+    state, page, reads = captcha.CAPTCHA, alone.page, []
+    first = asyncio.Event()
+
+    async def see(expression, **kwargs):
+        if asyncio.current_task() is state._keeper:
+            await first.wait()
+        else:
+            reads.append(1)
+            first.set()
+            await until(lambda: not state.pending)
+        return None
+
+    page.evaluate = see
+    state.begin()
+    state.keep(page, "puzzle")
+    state.end("left")
+    alone.gone = 31.0
+    assert await state.until_solved(time.monotonic() + 180)
+    assert len(reads) == 2 and state.last_outcome == "solved"
+
+
+@pytest.mark.parametrize("change", ["reload", "closed", "page", "keeper", "challenge", "blocked", "loading", "unknown", "unreadable", "cancel"])
+async def test_the_last_look_must_still_be_of_the_same_captcha(alone, change):
+    state, page, reads = captcha.CAPTCHA, alone.page, []
+    started = asyncio.Event()
+
+    async def see(expression, **kwargs):
+        assert expression == captcha._VISIBLE_JS
+        if asyncio.current_task() is state._keeper:
+            await asyncio.Event().wait()
+        assert kwargs["gesture"] is False
+        reads.append(1)
+        if len(reads) == 1:
+            return None
+        if change == "reload":
+            state.reloading(page, 123)
+        elif change == "closed":
+            page.closed = True
+        elif change == "page":
+            state._kept_on = FakePage([None])
+        elif change == "keeper":
+            state.forget()
+        elif change == "challenge":
+            state.begin()
+            state.end("left")
+        elif change == "blocked":
+            state.block(60, "300")
+        elif change in ("loading", "unknown"):
+            return change
+        elif change == "unreadable":
+            raise OSError
+        else:
+            started.set()
+            await asyncio.Event().wait()
+        return None
+
+    page.evaluate = see
+    state.begin()
+    state.keep(page, "puzzle")
+    state.end("left")
+    alone.gone = 31.0
+    turn = asyncio.create_task(state.until_solved(time.monotonic() + 180))
+    if change == "cancel":
+        await asyncio.wait_for(started.wait(), 5)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    else:
+        assert not await turn
+    assert len(reads) == 2
+
+
 # -- a turn of another computer: its LEAVES has ``seconds`` -----------------------------------------------
 
 

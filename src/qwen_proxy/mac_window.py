@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from functools import lru_cache
+
+from .tray_firewall import Firewall
 
 _WIDTH = 520
 _INSET = 20
@@ -31,6 +34,10 @@ def _target_class():
             return False
 
     return QwenProxyWindowTarget
+
+
+def kit_state(kit, on):
+    return kit.NSControlStateValueOn if on else kit.NSControlStateValueOff
 
 
 class MacWindow:
@@ -69,6 +76,19 @@ class MacWindow:
         self.network.setControlSize_(kit.NSControlSizeSmall)
         self.addresses = self._column([], 6)
         self.feedback = self._text("", secondary=True)
+        self.firewall = Firewall()
+        self.reviewing = None
+        self.firewall_status = self._text("")
+        self.firewall_reason = self._wrapping_label(3)
+        self.firewall_reason.setTextColor_(kit.NSColor.secondaryLabelColor())
+        self.review = self._button("Details…", "firewall:review")
+        self.recheck = self._button("Check Again", "firewall:check")
+        for button in (self.review, self.recheck):
+            button.setControlSize_(kit.NSControlSizeSmall)
+        self.firewall_row = self._column([
+            self._row(self.firewall_status, self._space(), self.review, self.recheck), self.firewall_reason], 2)
+        self.ports = kit.NSButton.checkboxWithTitle_target_action_("Ports and firewall manager", self.target, b"pressed:")
+        self.ports.setIdentifier_("ports")
         self.notice = self._wrapping_label()
 
         for key, title in (("start", "Start"), ("stop", "Stop"), ("restart", "Restart"),
@@ -82,8 +102,10 @@ class MacWindow:
             self._row(buttons["start"], buttons["stop"], buttons["restart"], self._space()),
             self._rule(),
             self._row(self._text("Connections", bold=True), self.network, self._space(), self.feedback),
+            self.firewall_row,
             self.addresses,
             self._rule(),
+            self.ports,
             self.notice,
             self._row(buttons["check"], buttons["install"], self._space(), buttons["quit"]),
         ], 12)
@@ -212,6 +234,9 @@ class MacWindow:
             self._connections(links)
         if not links:
             self.empty.setStringValue_("Looking up links…" if app.busy else "No connections available.")
+        self._firewall()
+        self.ports.setState_(kit_state(self.kit, view.ports))
+        self.ports.setEnabled_(app.enabled("ports"))
         for key, button in self.buttons.items():
             button.setEnabled_(app.enabled(key))
         for key, button in self.link_buttons.items():
@@ -228,6 +253,59 @@ class MacWindow:
         frame = self.window.frame()
         self.window.setContentSize_((_WIDTH + 2 * _INSET, size.height + 2 * _INSET))
         self.window.setFrameTopLeftPoint_((frame.origin.x, frame.origin.y + frame.size.height))
+
+    def pump(self):
+        """On the menu's timer, as the window of Windows does."""
+        with suppress(Exception):  # The optional check must never take down the menu.
+            if self.firewall.tick(self.controller, reviewing=self.reviewing is not None):
+                self.refresh()
+
+    def _firewall(self):
+        check, app = self.firewall, self.controller
+        check.sync(app)
+        if self.reviewing is not None and self.reviewing is not check.report:
+            self.reviewing = None  # The sheet stays, but its answer no longer counts.
+        self.firewall_row.setHidden_(check.target is None)
+        if check.target is None:
+            return
+        text, good, reason = check.words()
+        if check.approved and not check.pending and check.report:
+            text, reason = check.report.message, ""
+        colors = self.kit.NSColor
+        color = {True: colors.systemGreenColor, False: colors.systemOrangeColor}.get(good, colors.secondaryLabelColor)
+        self.firewall_status.setTextColor_(color())
+        self.firewall_status.setStringValue_(text)
+        self.firewall_reason.setStringValue_(reason)
+        self.firewall_reason.setHidden_(not reason)
+        self.review.setTitle_("Review…" if check.actionable else "Details…")
+        self.review.setHidden_(check.report is None)
+        for button in (self.review, self.recheck):
+            button.setEnabled_(not app.busy and not check.pending)
+
+    def _review(self):
+        app, check = self.controller, self.firewall
+        if self.sheet is not None or app.busy or check.sync(app) or not check.report or not app.ready.is_set():
+            return
+        change, report = check.actionable, check.report
+        if not change and app.enabled("open:Ports"):
+            app.submit("open:Ports")
+            return
+        self.reviewing = report
+        alert = self.kit.NSAlert.alloc().init()
+        alert.setMessageText_("Let other devices reach Neura?" if change else "WireGuard and the macOS firewall")
+        alert.setInformativeText_(report.proposal if change else " ".join(filter(None, (report.message, report.next))))
+        alert.addButtonWithTitle_("Cancel" if change else "Close")
+        if change:
+            alert.addButtonWithTitle_("Allow")
+
+        def answer(response):
+            current, self.reviewing = self.reviewing, None
+            if change and response == self.kit.NSAlertSecondButtonReturn and current is report:
+                check.start(app, confirmed=report)
+                self.refresh()
+
+        check.reviewed = check.issue
+        self._present(alert, answer)
 
     def show(self):
         self.kit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
@@ -253,6 +331,15 @@ class MacWindow:
                 board.clearContents()
                 ok = board.setString_forType_(url, self.kit.NSPasteboardTypeString)
                 self.feedback.setStringValue_("Copied " + key if ok else "Copy failed")
+        elif action == "ports":
+            # A click already turned the box: it shows what config.env says, so it waits for the worker.
+            self.ports.setState_(kit_state(self.kit, self.controller.view.ports))
+            self.controller.submit("ports")
+        elif action == "firewall:check":
+            self.firewall.start(self.controller, manual=True)
+            self.refresh()
+        elif action == "firewall:review":
+            self._review()
         elif action == "install":
             if self.sheet is None and self.controller.ready.is_set() and self.controller.enabled("install"):
                 self._confirm()

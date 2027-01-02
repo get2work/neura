@@ -304,9 +304,11 @@ def test_the_summary_prompt_keeps_the_users_wording_and_a_length_target():
     text = rollover.summary_prompt()
     for piece in ("dense, structured handoff I can paste into a new chat", "1. Core objective and rules",
                   "2. Key decisions and current state", "3. Open tasks", "Leave out conversational filler",
-                  "file paths, addresses, offsets and edge cases", "30,000 characters, 40,000 at most",
+                  "per file what changed, done or not", "the next step first", "4. Tried: commands, tests, results, failures",
+                  "numbers, commands, file paths, addresses, offsets and edge cases", "30,000 characters, 40,000 at most",
                   "Do not call any tool. Reply with the summary only."):
         assert piece in text
+    assert len(text) <= 614  # as before 2027-01-01: an ordinary rollover pays nothing for the better question
 
 
 @pytest.mark.parametrize(("value", "mode"), [(None, "summary"), ("summary", "summary"), (" FULL ", "full")])

@@ -45,6 +45,7 @@ from ..chat_log import ChatRecord
 from ..contracts import ChatBackend, is_chat_id, is_chat_uuid
 from ..errors import AccountError, ConfigError, InvalidRequest, QwenError, classify
 from ..mcp.config import DEFAULT_TIMEOUT, ServerEntry
+from ..ports import switch
 from ..restarting import AT_START as _RESTART
 from ..settings import (
     SETTINGS,
@@ -92,7 +93,7 @@ _KEEP = ("***", "")  # an edit form sends these for a stored env/header value it
 LOCKED = frozenset({
     "QWEN_HOST", "QWEN_PUBLIC_URL", "QWEN_PROXY_ALLOWED_HOSTS", "QWEN_PROXY_ALLOWED_ORIGINS", "QWEN_PROXY_UI",
     "QWEN_CHROME", "QWEN_BROWSER_PROFILE", "QWEN_PROXY_MCP_CONFIG", "QWEN_PROXY_URL",
-    "QWEN_PROXY_DUMP_SSE", "QWEN_PROXY_ALLOW_API_RESET", "QWEN_PROXY_UPDATE_REPO",
+    "QWEN_PROXY_DUMP_SSE", "QWEN_PROXY_ALLOW_API_RESET", "QWEN_PROXY_UPDATE_REPO", "QWEN_PROXY_PORT_MANAGER",
 })
 UNUSED = frozenset({"QWEN_PROXY_URL"})  # still accepted in config.env; nothing reads it, so the page has no row for it
 _LEVELS = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "WARNING": logging.WARNING, "ERROR": logging.ERROR}
@@ -134,7 +135,7 @@ _GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
      ("QWEN_BROWSER", "QWEN_BROWSER_HEADLESS", "QWEN_PROXY_BROWSER_PATH", "QWEN_CHROME", "QWEN_BROWSER_PROFILE")),
     ("Server", "Where the server listens, who may reach it, and its logging.",
      ("QWEN_PORT", "QWEN_HOST", "QWEN_PUBLIC_URL", "QWEN_PROXY_ALLOWED_HOSTS", "QWEN_PROXY_ALLOWED_ORIGINS",
-      "QWEN_PROXY_WIREGUARD", "QWEN_PROXY_UI", "QWEN_DEBUG", "QWEN_PROXY_DUMP_SSE")),
+      "QWEN_PROXY_WIREGUARD", "QWEN_PROXY_PORT_MANAGER", "QWEN_PROXY_UI", "QWEN_DEBUG", "QWEN_PROXY_DUMP_SSE")),
     ("MCP", "The built-in HTTP endpoint at /mcp, the MCP servers file and legacy stdio settings.",
      ("QWEN_PROXY_MCP_CONFIG", "QWEN_PROXY_MCP_MODEL", "QWEN_PROXY_MCP_TIMEOUT", "QWEN_PROXY_MCP_LOG_LEVEL")),
     ("Updates and usage", "Whether {product} looks for a newer version on GitHub, keeps a record of its use of Qwen, and "
@@ -326,7 +327,8 @@ def _pending(spec: SettingSpec, settings: Settings, stored: dict[str, str]) -> s
     return None if wanted == format_value(spec, running) else wanted
 
 
-def _setting_row(spec: SettingSpec, settings: Settings, stored: dict[str, str], locked_why: str | None) -> dict[str, Any]:
+def _setting_row(spec: SettingSpec, settings: Settings, stored: dict[str, str], locked_why: str | None,
+                 here: bool) -> dict[str, Any]:
     source = settings.winning_source(spec.key)
     value = settings.get(spec.key)
     if spec.is_secret:
@@ -348,6 +350,8 @@ def _setting_row(spec: SettingSpec, settings: Settings, stored: dict[str, str], 
         "pending": _pending(spec, settings, stored),
     }
     if locked_why == "not_allowed" and spec.key in (setup_api.DEVICE, setup_api.SHARE):
+        row.update(value=None, pending=None, source=None, overridden=False)
+    if spec.key == switch.KEY and not here:  # no other device learns how it stands
         row.update(value=None, pending=None, source=None, overridden=False)
     return setup_api.browser_row(row) if spec.key == setup_api.BROWSER else row
 
@@ -751,7 +755,7 @@ def install_dashboard(
         from .app import _trusted_caller, health_body
 
         settings = get_settings()
-        health = health_body(_trusted_caller(request, reads=True))
+        health = health_body(_trusted_caller(request, reads=True), request.app)
         server = {
             "version": __version__, "started_at": _iso(state.started),
             "uptime_s": int(time.monotonic() - state.started_mono),
@@ -880,8 +884,10 @@ def install_dashboard(
     @router.get("/ui/api/settings")
     async def settings_list(request: Request) -> dict[str, Any]:
         from ..settings_store import stored_values
+        from .local_api import _direct_dashboard
 
         settings = get_settings()
+        switch.follow(settings)
         path = settings.config_path or config_file_path()
         stored = stored_values(path)
         grouped = {key for _, _, keys in _GROUPS for key in keys}
@@ -889,11 +895,11 @@ def install_dashboard(
         rest = tuple(s.key for s in SETTINGS if s.key not in grouped | UNUSED)
         if rest:
             groups.append(("Other", "Settings not sorted into a group yet.", rest))
-        title = product()
+        title, here = product(), _direct_dashboard(request)
         return {
             "path": str(path), "locked_note": f"Only for experts, not changeable here. `{program()} config set` changes them.",
             "groups": [{"name": name, "description": about.format(product=title),
-                        "settings": [_setting_row(SPECS_BY_KEY[k], settings, stored, setup_api.locked_why(k, LOCKED, request))
+                        "settings": [_setting_row(SPECS_BY_KEY[k], settings, stored, setup_api.locked_why(k, LOCKED, request), here)
                                      for k in keys]}
                        for name, about, keys in groups],
         }
@@ -1456,6 +1462,7 @@ def install_dashboard(
         return _projects_body(state, "; ".join(notes) or None)
 
     from .captcha_view_api import add_routes as add_captcha_view_routes
+    from .firewall_api import add_routes as add_firewall_routes
     from .freebuff_api import add_routes as add_freebuff_routes
     from .local_api import add_routes as add_local_routes
     from .provider_api import add_routes as add_provider_routes
@@ -1470,6 +1477,7 @@ def install_dashboard(
     setup_api.add_routes(router, writes, lambda updates: _save_settings(state, updates))
     add_captcha_view_routes(app, router, writes, lambda updates: _save_settings(state, updates), current_backend)
     add_freebuff_routes(router, writes, lambda updates: _save_settings(state, updates))
+    add_firewall_routes(app, router, writes)
 
     @router.api_route("/ui/{rest:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def nothing_here(rest: str) -> None:

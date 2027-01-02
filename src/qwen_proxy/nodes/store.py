@@ -1,7 +1,7 @@
 """Which accounts of paired devices this computer uses (``nodes.json``), and what it lets paired devices use here
 (``node-grants.json``).
 
-Public API: RIGHTS, Account, RemoteMember, NodesConfig, config, set_main, set_members, member_id, Right, Grant, grants,
+Public API: RIGHTS, Account, RemoteMember, NodesConfig, config, set_main, set_members, set_config, member_id, Right, Grant, grants,
 granted, set_grant, GrantedAccount, check, still, on_revoke, login_of.
 
 Both files are in the private ``local-pairing`` folder, under ``pair_store``'s lock and its rules: atomic, never repaired. They
@@ -213,6 +213,14 @@ def set_members(rows: Sequence[Mapping[str, Any]]) -> NodesConfig:
     except (ValueError, TypeError):
         raise InvalidRequest("each member needs device, kind, account, group and position, and is there once") from None
     return _change(members=[asdict(m) for m in found])
+
+
+@_safe
+def set_config(main: str | None, members: Iterable[RemoteMember]) -> NodesConfig:
+    """Both at once: a main that is named before its members are right would send to those of before."""
+    rows = [asdict(m) for m in members]
+    _main(main), _members(rows)
+    return _change(main=main, members=rows)
 
 
 # ---------------------------------------------------------------------------

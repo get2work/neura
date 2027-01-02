@@ -12,7 +12,7 @@ const running = { ...idle, id: "run-1", state: "running", check: "all" };
 const asking = { ...running, state: "asking", lines: ["For you <img>\nprivate", "Cost: 2 messages"],
   question: { id: "first", text: "Go on?", choices: [{ value: "yes", label: "Send messages" }, { value: "no", label: "No" }] } };
 const done = { ...running, state: "done", lines: asking.lines, report: "look: PASSED\nall: NOT PROVEN <b>" };
-const accounts = { browser: [{ id: "default", default: true }, { id: "one", label: "Spare" }, { id: "two", label: "Two" }, { id: "off", enabled: false }] };
+const accounts = { browser: [{ id: "default", default: true }, { id: "one", label: "Spare" }, { id: "two", label: "Two" }, { id: "off", enabled: false }, { id: "node-1", label: "Flow Z13", device: { name: "Flow Z13" } }] };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const button = (root, label) => root.querySelectorAll("button").find((b) => b.textContent === label);
 const click = async (root, label) => {
@@ -133,7 +133,8 @@ test("a stale question reads the fresh result, copy and its fallback hold only t
   assert.deepEqual(copied, [done.report]);
   delete navigator.clipboard;
   await click(panel, "Copy report");
-  assert.equal(panel.querySelector("textarea").value, done.report);
+  assert.equal(document.selected.textContent, done.report);
+  assert.match(panel.textContent, /Could not copy\. It is selected: copy it by hand\./);
   assert.equal(server.writes.length, 1);
 });
 

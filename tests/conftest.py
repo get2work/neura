@@ -72,6 +72,7 @@ def _reset_process_state() -> None:
     account_runtime.RUNTIMES.clear()  # the default account's state is the singletons here
     SIGNINS.clear()
     eventlog._account_secrets.clear()
+    eventlog._stopping = False  # a test that ran the app's shutdown leaves it on, and nothing is shared then
     app._left_noted.clear()
     moving.clear()
     relogin.RELOGIN.clear()
@@ -147,6 +148,19 @@ def no_computer_name(monkeypatch: pytest.MonkeyPatch) -> None:
     from qwen_proxy import phone_alert
 
     monkeypatch.setattr(phone_alert, "computer_name", lambda: "")
+
+
+@pytest.fixture(autouse=True)
+def no_admin_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test asks Windows or macOS for an administrator, or changes this computer's firewall; tests of a change fake the system."""
+    from qwen_proxy import windows_firewall
+    from qwen_proxy.ports import mac
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a test reached the system's administrator prompt")
+
+    monkeypatch.setattr(windows_firewall, "_runas", refuse)
+    monkeypatch.setattr(mac, "_run", refuse)
 
 
 @pytest.fixture

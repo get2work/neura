@@ -1,4 +1,8 @@
-"""Local Windows firewall check for the running tray child. Call on a worker thread."""
+"""Whether Windows Firewall lets the WireGuard network in to one port of Neura, and the one rule that does. Call on a worker thread.
+
+Reading is native (``ports.windows``) and needs no administrator. Only ``apply`` starts Windows PowerShell: it reads the same things
+once more, and again behind the prompt of Windows, where the rule is made only if nothing changed.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +11,6 @@ import ctypes
 import hashlib
 import ipaddress
 import json
-import os
 import re
 import subprocess
 import sys
@@ -17,9 +20,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
+from .ports import rules, windows
+from .ports.report import Report
 from .wireguard import interface
 
-__all__ = ["Report", "inspect", "apply"]
+__all__ = ["Report", "inspect", "apply", "elevated", "read_back"]
 
 
 @dataclass(frozen=True)
@@ -38,20 +43,13 @@ class _Scope:
         return _name(self.address, self.port)
 
 
-@dataclass(frozen=True)
-class Report:
-    state: str
-    message: str
-    proposal: str = ""
-    scope: _Scope | None = None
-
-
 _OFF = Report("off", "Windows firewall check not applicable.")
-_WAITING = Report("waiting", "Waiting for the WireGuard adapter and Neura dashboard listener.")
-_UNKNOWN = Report("unknown", "Could not verify Windows Firewall for this WireGuard dashboard. Check Inbound Rules manually.")
-_CHANGED = Report("unknown", "The listener or firewall settings changed. Check again before making any change.")
+_CHANGED = Report("unknown", "The listener or firewall settings changed. Nothing was changed.", next="Check again.")
+_SETTINGS = "Look at the inbound rules in Windows Defender Firewall with Advanced Security."
+_ADMIN = "Ask the administrator of this computer."
 _BUSY = threading.Lock()
-_READ_SECONDS = 25
+_READ_SECONDS = 60
+CANCELLED, CHANGED = 1223, 10  # ERROR_CANCELLED, and the exit code of our scripts
 
 
 def _name(address: str, port: int) -> str:
@@ -60,7 +58,7 @@ def _name(address: str, port: int) -> str:
 
 # The same read runs again inside the Windows consent boundary. No file, user
 # module, interpreter from the app install or shell-expanded argument is run.
-_SNAPSHOT = r"""& {
+_HEAD = r"""& {
 param([string]$packet)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -68,90 +66,70 @@ $WarningPreference = 'SilentlyContinue'
 $env:PSModulePath = $PSHOME + '\Modules'
 $env:PATH = [Environment]::SystemDirectory
 $q = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($packet)))
-function One([array]$items) {
-    if ($items.Count -ne 1) { throw 'Ambiguous result' }
+$policy = 'SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy'
+$group = 'SOFTWARE\Policies\Microsoft\WindowsFirewall'
+function Hash([string]$text) {
+    [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))
+}
+"""
+_SNAPSHOT = _HEAD + r"""
+function One([array]$items, [string]$what) {
+    if ($items.Count -ne 1) { throw $what }
     return $items[0]
+}
+function Values([string]$path, [string[]]$only) {
+    $out = [ordered]@{}
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path)
+    if ($key) {
+        try {
+            $names = $key.GetValueNames()
+            [Array]::Sort($names, [StringComparer]::Ordinal)
+            foreach ($n in $names) { if (!$only -or $only -contains $n) { $out[$n] = $key.GetValue($n) } }
+        } finally { $key.Close() }
+    }
+    return $out
 }
 function Endpoint {
     $ips = @(Get-NetIPAddress -AddressFamily IPv4 -PolicyStore ActiveStore | Where-Object IPAddress -eq $q.ip)
     $sockets = @(Get-NetTCPConnection -State Listen | Where-Object {
-        $_.LocalPort -eq $q.port -and $_.LocalAddress -in @($q.ip,'0.0.0.0','::')
+        $_.LocalPort -eq $q.port -and $_.LocalAddress -eq $q.ip -and $_.OwningProcess -eq $q.pid
     })
     if (!$ips.Count -or !$sockets.Count) { return }
-    $ip = One $ips
-    $s = One $sockets
-    if ($s.LocalAddress -ne $q.ip -or $s.OwningProcess -ne $q.pid) { throw 'Listener' }
+    $ip = One $ips 'Address'
+    $s = One $sockets 'Listener'
     if ([string]$ip.AddressState -ne 'Preferred') { return }
-    $index = [uint32]$ip.InterfaceIndex
-    $nic = One @(Get-CimInstance Win32_NetworkAdapter -Filter ('InterfaceIndex=' + $index))
-    if ($nic.NetConnectionStatus -ne 2) { return }
-    if ($nic.ServiceName -ne 'WireGuard') { throw 'Adapter' }
-    $network = One @(Get-NetConnectionProfile -InterfaceIndex $index)
-    if ($ip.InterfaceAlias -cne $nic.NetConnectionID -or $network.InterfaceAlias -cne $nic.NetConnectionID) { throw 'Alias' }
-    $category = [string]$network.NetworkCategory
+    # Win32_NetworkAdapter has no row for a WireGuard adapter.
+    $nic = One @(Get-NetAdapter -IncludeHidden | Where-Object InterfaceIndex -eq $ip.InterfaceIndex) 'Adapter'
+    $network = @(Get-NetConnectionProfile | Where-Object InterfaceIndex -eq $ip.InterfaceIndex)
+    $category = 'Public'
+    if ($network.Count) { $category = [string]$network[0].NetworkCategory }
     if ($category -eq 'DomainAuthenticated') { $category = 'Domain' }
-    $proc = One @(Get-CimInstance Win32_Process -Filter ('ProcessId=' + [uint32]$s.OwningProcess))
     [ordered]@{
-        ip=$s.LocalAddress; port=$s.LocalPort; owner=$s.OwningProcess; parent=$proc.ParentProcessId
-        program=$proc.ExecutablePath; started=$proc.CreationDate.ToUniversalTime().Ticks
-        adapter=$nic.GUID; alias=$nic.NetConnectionID; service=$nic.ServiceName; description=$nic.Description
-        profile=$category
-    }
-}
-function Policy($profile) {
-    $bit = @{Domain=1; Private=2; Public=4}[$profile]
-    if (!$bit) { throw 'Profile' }
-    $p = One @(Get-NetFirewallProfile -PolicyStore ActiveStore -Name $profile)
-    $fw = New-Object -ComObject HNetCfg.FwPolicy2
-    if (!($fw.CurrentProfileTypes -band $bit)) { throw 'Inactive' }
-    [ordered]@{
-        enabled=[string]$p.Enabled; excluded=@($p.DisabledInterfaceAliases | Where-Object { $_ })
-        inbound=[string]$p.AllowInboundRules; merge=[string]$p.AllowLocalFirewallRules
-        default=[string]$p.DefaultInboundAction; effective=$fw.DefaultInboundAction($bit)
-        modify=$fw.LocalPolicyModifyState
-    }
-}
-function Filters($rules) {
-    foreach ($r in $rules) {
-        if ([string]$r.Enabled -eq 'False' -or [string]$r.Direction -eq 'Outbound') { continue }
-        if ([string]$r.Enabled -ne 'True' -or [string]$r.Direction -ne 'Inbound') { throw 'Rule' }
-        $app = One @($r | Get-NetFirewallApplicationFilter)
-        if ($app.Program -eq 'System' -or $app.Program -match '\\(?!pythonw\.exe$)[^\\%*?]+\.exe$') { continue }
-        if ($app.Package -match '^S-1-15-2-') { continue }
-        $port = One @($r | Get-NetFirewallPortFilter)
-        if ($port.Protocol -in @('UDP','ICMPv4','ICMPv6')) { continue }
-        $svc = One @($r | Get-NetFirewallServiceFilter)
-        if ($svc.Service -and $svc.Service -ne 'Any' -and $svc.Service -notmatch '[*?]') { continue }
-        $addr = One @($r | Get-NetFirewallAddressFilter)
-        $nic = One @($r | Get-NetFirewallInterfaceFilter)
-        $type = One @($r | Get-NetFirewallInterfaceTypeFilter)
-        $sec = One @($r | Get-NetFirewallSecurityFilter)
-        [ordered]@{
-            name=$r.Name; display=$r.DisplayName; profile=[string]$r.Profile; action=[string]$r.Action
-            status=[string]$r.PrimaryStatus; enforcement=[string]$r.EnforcementStatus; edge=[string]$r.EdgeTraversalPolicy
-            protocol=[string]$port.Protocol; ports=@($port.LocalPort); sourcePorts=@($port.RemotePort)
-            local=@($addr.LocalAddress); remote=@($addr.RemoteAddress); interfaces=@($nic.InterfaceAlias)
-            program=[string]$app.Program; service=[string]$svc.Service; package=[string]$app.Package; type=[string]$type.InterfaceType
-            auth=[string]$sec.Authentication; override=[string]$sec.OverrideBlockRules
-            localUser=[string]$sec.LocalUser; remoteUser=[string]$sec.RemoteUser; machine=[string]$sec.RemoteMachine
-            dynamic=[string]$port.DynamicTarget; keywords=[string]$r.RemoteDynamicKeywordAddresses
-        }
+        ip=$s.LocalAddress; port=$s.LocalPort; owner=$s.OwningProcess
+        started=(Get-Process -Id $s.OwningProcess).StartTime.ToFileTimeUtc()
+        adapter=$nic.InterfaceGuid; alias=$nic.Name; kind=$nic.InterfaceType; profile=$category
     }
 }
 function Snapshot {
     $e = Endpoint
     if (!$e) { return @{waiting=$true} }
-    $all = @(Get-NetFirewallRule -PolicyStore ActiveStore -All)
-    if (!$all.Count) { throw 'No active policy' }
-    $persistent = @(Get-NetFirewallRule -PolicyStore PersistentStore -All | Where-Object {
-        $_.Name -eq $q.name -or $_.DisplayName -eq $q.name
-    })
-    $named = @($all | Where-Object { $_.Name -eq $q.name -or $_.DisplayName -eq $q.name })
-    $rules = @(Filters $all | Sort-Object { $_.name })
-    $policy = Policy $e.profile
+    $folders = @{Public=@('PublicProfile'); Private=@('StandardProfile','PrivateProfile'); Domain=@('DomainProfile')}[$e.profile]
+    $names = 'EnableFirewall','DefaultInboundAction','DoNotAllowExceptions','AllowLocalPolicyMerge','DisabledInterfaces'
+    $p = [ordered]@{local=[ordered]@{}; mdm=[ordered]@{}; group=[ordered]@{}}
+    foreach ($store in @(@('local',$policy),@('mdm',($policy + '\Mdm')),@('group',$group))) {
+        foreach ($folder in $folders) {
+            $found = Values ($store[1] + '\' + $folder) $names
+            foreach ($n in $found.Keys) { $p[$store[0]][$n] = $found[$n] }
+        }
+    }
+    $r = [ordered]@{
+        local=(Values ($policy + '\FirewallRules')); group=(Values ($group + '\FirewallRules'))
+        mdm=(Values ($policy + '\Mdm\FirewallRules'))
+    }
+    $running = [string](Get-Service -Name MpsSvc).Status -eq 'Running'
     $now = Endpoint
     if ((ConvertTo-Json $e -Compress) -cne (ConvertTo-Json $now -Compress)) { throw 'Changed' }
-    [ordered]@{endpoint=$e; policy=$policy; rules=$rules; named=$named.Count; persistent=$persistent.Count}
+    [ordered]@{endpoint=$e; running=$running; policy=$p; rules=$r}
 }
 $json = ConvertTo-Json (Snapshot) -Depth 6 -Compress
 """
@@ -160,8 +138,7 @@ _READ = _SNAPSHOT + r"""
 [Console]::WriteLine($json)
 }"""
 _CREATE = _SNAPSHOT + r"""
-$hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($json))
-if ([Convert]::ToBase64String($hash) -cne $q.digest -or [DateTime]::UtcNow.Ticks -gt $q.until) { exit 10 }
+if ((Hash $json) -cne $q.digest -or [DateTime]::UtcNow.Ticks -gt $q.until) { exit 10 }
 New-NetFirewallRule -PolicyStore PersistentStore -Name $q.name -DisplayName $q.name `
     -Enabled True -Direction Inbound -Action Allow -EdgeTraversalPolicy Block -OverrideBlockRules $false `
     -Protocol TCP -LocalPort $q.port -LocalAddress $q.ip -RemoteAddress $q.remote `
@@ -185,13 +162,14 @@ def _command(script: str, request: dict) -> list[str]:
 
 
 def _snapshot(request: dict) -> bytes:
+    """What Windows PowerShell reads, without an administrator: what has to be the same behind the prompt."""
     system = _system32()
     env = dict(SystemRoot=str(system.parent), WINDIR=str(system.parent), PATH=str(system),
                PSModulePath=str(system / "WindowsPowerShell" / "v1.0" / "Modules"))
     result = subprocess.run(_command(_READ, request), cwd=str(system), env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=_READ_SECONDS,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if len(result.stdout) > 4 << 20:
+    if len(result.stdout) > 16 << 20:
         raise ValueError
     return result.stdout.strip()
 
@@ -231,17 +209,21 @@ def _runas(command: list[str]) -> int:
         ole.CoUninitialize()
 
 
-def _create(request: dict, live: Callable[[], bool] | None) -> int:
+def elevated(script: str, request: dict, live: Callable[[], bool] | None) -> int:
+    """Run one of our fixed scripts as an administrator, after Windows asked. Its exit code; 1223: the person said no. TimeoutError:
+    nobody saw its end."""
     # Windows may wait indefinitely for a UAC response. Limit both our wait and
     # the lifetime of consent in the elevated process, even if the tray exits.
     request["until"] = (int(time.time()) + 90 + 11644473600) * 10_000_000
-    command = _command(_CREATE, request)
+    command = _command(script, request)
     status = []
 
     def ask() -> None:
         try:
             # Stop or Quit can also arrive while this thread is being scheduled.
-            status.append(10 if live is not None and not live() else _runas(command))
+            status.append(CHANGED if live is not None and not live() else _runas(command))
+        except TimeoutError:
+            pass  # it may still run
         except Exception:
             status.append(-1)
 
@@ -253,168 +235,141 @@ def _create(request: dict, live: Callable[[], bool] | None) -> int:
     return status[0]
 
 
-def _worker() -> str:
-    # tray_process._executable bypasses the venv redirector on Windows.
-    python = sys.executable if sys.prefix == sys.base_prefix else sys._base_executable
-    return str(PureWindowsPath(python).with_name("pythonw.exe"))
+# ---------------------------------------------------------------------------
+# What is there
 
 
-def _scope(address: str, port: int, pid: int, endpoint: dict) -> _Scope:
-    program, alias, profile = endpoint["program"], endpoint["alias"], endpoint["profile"]
-    if (any(type(endpoint[k]) is not int for k in ("port", "owner", "parent", "started"))
-            or endpoint["ip"] != address.split("/")[0] or endpoint["port"] != port or endpoint["owner"] != pid
-            or endpoint["parent"] != os.getpid() or endpoint["started"] <= 0
-            or not program.isprintable() or not re.fullmatch(r"[A-Za-z]:\\[^%*?\[\]`\"<>|:]{1,250}", program)
-            or program.casefold() != _worker().casefold()
-            or endpoint["service"].lower() != "wireguard"
-            or not re.fullmatch(r"WireGuard Tunnel(?: #\d+)?", endpoint["description"], re.I)
-            or not re.fullmatch(r"\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}", endpoint["adapter"], re.I)
-            or not re.fullmatch(r"[a-zA-Z0-9_=+.-][a-zA-Z0-9 _=+.-]{0,63}", alias)
-            or alias.strip() != alias or alias.lower() in ("any", "all", "none", "notconfigured")
-            or profile not in ("Public", "Private", "Domain")):
-        raise ValueError
-    return _Scope(address, port, pid, endpoint["started"], program, endpoint["adapter"], alias, profile)
+def _facts(address: str, port: int, pid: int) -> dict:
+    """The endpoint, the settings of its profile and every rule. ``waiting``: why there is nothing to check yet. Raises OSError."""
+    ip = address.split("/")[0]
+    adapter = next((a for a in windows.adapters() if ip in (one for one, _ in a.addresses)), None)
+    if adapter is None:
+        return {"waiting": f"This computer does not have the address {ip} now. Connect WireGuard."}
+    there = [s for s in windows.sockets() if s.port == port and s.address in (ip, "0.0.0.0", "::")]
+    mine = [s for s in there if s.pid == pid]
+    if not mine or all(s.address != ip for s in mine) and any(s.address == ip for s in there):
+        other = next((s.pid for s in there if s.pid != pid), None)
+        if other is None:
+            return {"waiting": f"Nothing of Neura listens on {ip}, port {port}, yet."}
+        name = windows.Programs().names.get(other) or "Another program"
+        return {"waiting": f"{name} (process {other}) uses port {port} on {ip}."}
+    profile = windows.categories().get(adapter.guid.casefold(), "Public")
+    return {
+        "endpoint": {"ip": ip, "port": port, "owner": pid, "started": windows.Programs.started(pid),
+                     "program": windows.Programs.path(pid) or "",
+                     "adapter": adapter.guid, "alias": adapter.name, "kind": adapter.kind, "tunnel": adapter.tunnel, "profile": profile,
+                     # A tunnel often has /32, and then Windows alone knows what it takes for the local network.
+                     "subnet": "" if adapter.network(ip).endswith("/32") else adapter.network(ip)},
+        "running": windows.service_running(), "policy": windows.profile(profile), "rules": windows.raw_rules(),
+    }
 
 
-def _policy(p: dict) -> Report | None:
-    if p["enabled"] == "False":
-        return Report("off", "Windows Firewall is off for the WireGuard profile.")
-    if p["enabled"] != "True" or p["excluded"] not in ([], ["NotConfigured"]):
-        return _UNKNOWN
-    if p["inbound"] == "False" or p["modify"] == 2:
-        return Report("blocked", "Windows policy restricts inbound rules. Ask your administrator to review it.")
-    if (p["merge"] not in ("True", "False", "NotConfigured") or p["inbound"] not in ("True", "NotConfigured")
-            or type(p["modify"]) is not int or p["modify"] not in (0, 1) or type(p["effective"]) is not int):
-        return _UNKNOWN
-    default = {0: "Block", 1: "Allow"}.get(p["effective"])
-    if not default or p["default"] not in (default, "NotConfigured"):
-        return _UNKNOWN
-    return None
+def setting(policy: dict, name: str) -> int | str | None:
+    """The value that counts: a policy of the organisation wins."""
+    return next((policy[store][name] for store in ("group", "mdm", "local") if name in policy.get(store, {})), None)
 
 
-def _ports(values: list, port: int) -> bool:
-    if not isinstance(values, list) or not values:
-        raise ValueError
-    for value in values:
-        if value == "Any":
-            return True
-        if not re.fullmatch(r"[0-9]+(?:-[0-9]+)?", value):
-            raise ValueError
-        start, _, end = value.partition("-")
-        if not 1 <= int(start) <= int(end or start) <= 65535:
-            raise ValueError
-        if int(start) <= port <= int(end or start):
-            return True
-    return False
+def in_force(found: list[rules.Rule], policy: dict) -> list[rules.Rule]:
+    """Without this computer's own rules where a policy says that they do not count."""
+    return found if _own_rules_count(policy) else [rule for rule in found if rule.store != "local"]
 
 
-def _addresses(values: list, target: ipaddress.IPv4Network) -> str:
-    if not isinstance(values, list) or not values:
-        raise ValueError
-    match = "none"
-    for value in values:
-        if value == "Any":
-            return "full"
-        if "-" in value:
-            lo, hi = map(ipaddress.ip_address, value.split("-"))
-            if lo > hi:
-                raise ValueError
-        else:
-            net = ipaddress.ip_network(value)
-            lo, hi = net.network_address, net.broadcast_address
-        if lo.version == 6:
-            continue
-        if lo <= target.network_address and hi >= target.broadcast_address:
-            return "full"
-        if lo <= target.broadcast_address and hi >= target.network_address:
-            match = "partial"
-    return match
+def _own_rules_count(policy: dict) -> bool:
+    return next((policy[store]["AllowLocalPolicyMerge"] for store in ("group", "mdm") if "AllowLocalPolicyMerge" in policy.get(store, {})), 1) != 0
 
 
-def _match(rule: dict, scope: _Scope) -> str:
-    """Exclude only disjoint rules. Partial or unsupported permits must also stop an offer."""
-    profiles = {p.strip() for p in rule["profile"].split(",")}
-    if not profiles <= {"Any", "Private", "Domain", "Public"}:
-        return "unknown"
-    if not profiles.intersection(("Any", scope.profile)):
-        return "none"
-    protocol = rule["protocol"]
-    if protocol not in ("TCP", "Any", "6", "256"):
-        if protocol in ("UDP", "ICMPv4", "ICMPv6") or protocol.isdecimal() and int(protocol) < 256:
-            return "none"
-        return "unknown"
-    if not _ports(rule["ports"], scope.port):
-        return "none"
-    program = rule["program"]
-    if program != "Any" and program.casefold() != scope.program.casefold():
-        if program == "System" or re.search(r"\\(?!pythonw\.exe$)[^\\%*?]+\.exe$", program, re.I):
-            return "none"
-        return "unknown"
-    aliases = rule["interfaces"]
-    if not isinstance(aliases, list) or not aliases:
-        return "unknown"
-    if not any(a.casefold() in ("any", scope.alias.casefold()) for a in aliases):
-        return "unknown" if any(re.search(r"[*?\[\]`]", a) for a in aliases) else "none"
+def _peers(address: str) -> tuple[rules.Span, ...]:
+    network = ipaddress.IPv4Interface(address).network
+    low, high = int(network.network_address), int(network.broadcast_address)
+    return ((low, high) if network.prefixlen >= 31 else (low + 1, high - 1),)
+
+
+def _exact(rule: rules.Rule | None, scope: _Scope) -> bool:
+    """Whether a rule is the very one that ``apply`` makes."""
+    if rule is None:
+        return False
     tunnel = ipaddress.IPv4Interface(scope.address)
-    if _addresses(rule["local"], ipaddress.IPv4Network(tunnel.ip)) == "none":
-        return "none"
-    if rule["keywords"]:
-        return "unknown"
-    peers = _addresses(rule["remote"], tunnel.network)
-    if peers == "none":
-        return "none"
-    if rule["action"] == "Block":
-        return "blocked"
-    if (rule["action"] != "Allow" or peers != "full" or rule["status"] != "OK" or rule["enforcement"] != "Full"
-            or rule["sourcePorts"] != ["Any"] or rule["auth"] != "NotRequired" or rule["override"] != "False"
-            or any(rule[key] != "Any" for key in ("type", "dynamic", "service", "package", "localUser", "remoteUser", "machine"))):
-        return "unknown"
-    return "ok"
+    try:
+        return (rule.id == scope.name == rule.one("Name") and rule.store == "local" and rule.active and rule.inbound
+                and rule.one("Action") == "Allow" and rule.protocol == 6 and rule.all("Profile") == [scope.profile]
+                and rule.all("LPort") == [str(scope.port)] and not rule.all("LPort2_10") and rule.program.casefold() == scope.program.casefold()
+                and [g.casefold() for g in rule.all("IF")] == [scope.adapter.casefold()] and not rule.all("RA6", "LA6", "RPort", "RPort2_10")
+                and [ipaddress.ip_network(a) for a in rule.all("LA4")] == [ipaddress.ip_network(tunnel.ip)]
+                and [ipaddress.ip_network(a) for a in rule.all("RA4")] == [tunnel.network])
+    except ValueError:
+        return False
 
 
-def _exact(rule: dict, scope: _Scope) -> bool:
-    tunnel = ipaddress.IPv4Interface(scope.address)
-    return (rule["name"] == rule["display"] == scope.name and rule["interfaces"] == [scope.alias]
-            and rule["profile"] == scope.profile and rule["program"].casefold() == scope.program.casefold()
-            and rule["protocol"] in ("TCP", "6") and rule["ports"] == [str(scope.port)] and rule["edge"] == "Block"
-            and len(rule["local"]) == len(rule["remote"]) == 1
-            and ipaddress.ip_network(rule["local"][0]) == ipaddress.IPv4Network(tunnel.ip)
-            and ipaddress.ip_network(rule["remote"][0]) == tunnel.network)
+def read_back(rule: str) -> rules.Rule | None:
+    """One of this computer's own rules as it is now. Raises OSError."""
+    raw = windows._values(windows.STORES["local"]).get(rule)
+    return None if raw is None else rules.parse(rule, raw)
 
 
-def _evaluate(data: dict, address: str, port: int, pid: int) -> Report:
-    if data == {"waiting": True}:
-        return _WAITING
-    scope = _scope(address, port, pid, data["endpoint"])
-    if result := _policy(data["policy"]):
-        return result
-    if not isinstance(data["rules"], list) or any(type(data[k]) is not int for k in ("named", "persistent")):
-        return _UNKNOWN
-    allowed = ambiguous = exact = False
-    for rule in data["rules"]:
-        try:
-            match = _match(rule, scope)
-            if match == "blocked":
-                return Report("blocked", "An explicit Windows Firewall block may cover this dashboard. Review Inbound Rules manually.")
-            if match == "ok":
-                allowed = True
-                exact |= _exact(rule, scope)
-            ambiguous |= match == "unknown"
-        except (TypeError, KeyError, ValueError, AttributeError):
-            ambiguous = True
-    if ambiguous:
-        return _UNKNOWN
-    if allowed:
-        verified = exact and data["named"] == data["persistent"] == 1
-        return Report("ok", "Windows Firewall has a matching inbound rule.", scope=scope if verified else None)
-    if data["policy"]["effective"] == 1:
-        return Report("off", "The WireGuard profile does not block inbound traffic by default.")
-    # Managed rules can already grant access even when local changes are disabled.
-    missing = "Windows Firewall blocks inbound connections by default. No matching dashboard rule was found."
-    if data["policy"]["merge"] == "False" or data["policy"]["modify"] == 1:
-        return Report("blocked", missing + " Local rules are restricted. Ask your administrator to review inbound rules.")
-    if data["named"] or data["persistent"]:
-        return Report("unknown", "A rule with this name already exists. Check Windows Firewall manually.")
+def _scope(facts: dict, address: str, port: int, pid: int) -> tuple[_Scope, str]:
+    """With the reason why no rule can be offered for it; "": one can."""
+    e = facts["endpoint"]
+    if e["ip"] != address.split("/")[0] or e["port"] != port or e["owner"] != pid:
+        raise ValueError
+    scope = _Scope(address, port, pid, e["started"], e["program"], e["adapter"], e["alias"], e["profile"])
+    if not e["tunnel"]:
+        return scope, "This address is not on a VPN adapter, so Neura offers no rule for it."
+    if not scope.started or not re.fullmatch(r"[A-Za-z]:\\[^%*?\[\]`\"<>|:]{1,250}", scope.program) or not scope.program.isprintable():
+        return scope, "Windows does not say exactly which program this is, so Neura offers no rule for it."
+    if not scope.alias or not scope.alias.isprintable() or re.search(r"[*?\[\]`]", scope.alias):
+        return scope, "The name of the WireGuard adapter has characters that Windows reads as a pattern. Rename it, then check again."
+    return scope, ""
+
+
+def _evaluate(facts: dict, address: str, port: int, pid: int) -> Report:
+    if "waiting" in facts:
+        return Report("waiting", facts["waiting"] if isinstance(facts["waiting"], str) else "Waiting for WireGuard and the dashboard.")
+    scope, why_not = _scope(facts, address, port, pid)
+    policy, whose = facts["policy"], "WireGuard" if facts["endpoint"]["tunnel"] else "local"
+    if facts["running"] is False:
+        return Report("off", "The service of Windows Firewall does not run, so it turns nobody away.")
+    if setting(policy, "EnableFirewall") == 0:
+        return Report("off", f"Windows Firewall is off for {scope.profile.lower()} networks such as {scope.alias}. "
+                             "Another security program may still turn devices away.")
+    if scope.adapter.casefold() in str(setting(policy, "DisabledInterfaces") or "").casefold():
+        return Report("off", f"Windows Firewall is switched off for {scope.alias}.")
+    if setting(policy, "DoNotAllowExceptions") == 1:
+        return Report("blocked", f"Windows blocks all incoming connections on {scope.profile.lower()} networks, whatever the rules say.",
+                      next="Switch that off in Windows Security, Firewall & network protection.")
+    found = windows.parsed(facts["rules"])
+    target = rules.Target(port=port, address=scope.address.split("/")[0], peers=_peers(address), profile=scope.profile, adapter=scope.adapter,
+                          program=scope.program or None, name=PureWindowsPath(scope.program).name, sids=windows.sids(pid),
+                          package=windows.package_of(scope.program), subnet=facts["endpoint"]["subnet"])
+    default_open = setting(policy, "DefaultInboundAction") == 0
+    answer = rules.decide(in_force(found, policy), target, default_open=default_open, first=scope.name)
+    rule = answer.rule
+    name = windows.title(rule.one("Name"))[:120] if rule else ""
+    if answer.state == "open":
+        if rule is None:
+            return Report("off", f"Windows Firewall lets everything in on {scope.profile.lower()} networks unless a rule blocks it.")
+        mine = _exact(rule, scope)
+        return Report("ok", f"Windows Firewall lets your {whose} network in.", scope=scope if mine else None, rule=name, neura=mine)
+    if answer.state == "some":
+        return Report("partial", f"Windows Firewall lets only some devices of your {whose} network in.", rule=name,
+                      next="To let all of them in, change that rule in the firewall settings.")
+    if answer.state == "unclear":
+        verb = "block" if rule.blocks else "allow"
+        return Report("unknown", f"The rule “{name}” may {verb} this port. It depends on something Neura cannot check ({answer.why}).",
+                      rule=name, next="Look at that rule in the firewall settings.")
+    if rule is not None:
+        managed = rule.store != "local"
+        return Report("blocked", f"The rule “{name}” blocks this port" + (", set by your organisation." if managed else "."), rule=name,
+                      next=_ADMIN if managed else "Turn that rule off if you do not need it. Windows makes one when its own question "
+                                                  "about a program is declined.")
+    missing = f"No rule lets your {whose} network in, so Windows turns it away."
+    if not _own_rules_count(policy):
+        return Report("blocked", missing + " Your organisation does not let this computer add rules.", next=_ADMIN)
+    taken = next((one for one in found if one.store == "local" and scope.name in (one.id, one.one("Name"))), None)
+    if taken is not None:
+        return Report("unknown", f"There is a rule with the name {scope.name} that does not fit any more.", rule=scope.name,
+                      next="Remove it, then check again.")
+    if why_not:
+        return Report("missing", missing, next=f"{why_not} {_SETTINGS}")
     tunnel = ipaddress.IPv4Interface(address)
     proposal = (
         f'Add one persistent Windows Firewall inbound Allow rule: {scope.name}\n'
@@ -426,32 +381,44 @@ def _evaluate(data: dict, address: str, port: int, pid: int) -> Report:
         'Windows may ask for administrator approval for Windows PowerShell. '
         'To undo, remove this rule in Windows Defender Firewall with Advanced Security > Inbound Rules.'
     )
-    return Report("missing", missing, proposal, scope)
+    return Report("missing", missing, proposal, scope, next="Allow this port. Windows asks for an administrator.")
 
 
-def _check(address: str, port: int, pid: int) -> tuple[Report, dict]:
+def inspect(address: str, port: int, pid: int, *, local: bool = False) -> Report:
+    """Pass the address and port that the running server really uses, never what a browser or a saved setting says. ``local``: it
+    may also be an address of an ordinary network, for which no rule is offered."""
     if sys.platform != "win32" or not address or not pid:
-        return _OFF, {}
+        return _OFF
     try:
-        tunnel = interface(address)
+        tunnel = ipaddress.IPv4Interface(address) if local else interface(address)
         if not tunnel or tunnel.network.prefixlen == 32:
-            return _OFF, {}
+            return Report("off", "With /32 the WireGuard address is for no other device.")
         if type(port) is not int or not 0 < port <= 65535 or type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
-            return _UNKNOWN, {}
-        request = dict(ip=str(tunnel.ip), port=port, pid=pid, name=_name(address, port))
-        raw = _snapshot(request)
-        report = _evaluate(json.loads(raw), address, port, pid)
-        if report.state == "missing" and report.scope:
-            request.update(remote=str(tunnel.network), profile=report.scope.profile, alias=report.scope.alias,
-                           program=report.scope.program, digest=base64.b64encode(hashlib.sha256(raw).digest()).decode())
-        return report, request
-    except Exception:
-        return _UNKNOWN, {}
+            raise ValueError
+    except ValueError:
+        return Report("unknown", "The WireGuard address or port in the settings cannot be used.", next="Check the WireGuard address in Settings.")
+    try:
+        return _evaluate(_facts(address, port, pid), address, port, pid)
+    except Exception as exc:  # the kind alone: its text can name a program or a file
+        return Report("unknown", f"Windows did not let Neura read its firewall ({type(exc).__name__}).",
+                      next=f"Check again. {_SETTINGS}")
 
 
-def inspect(address: str, port: int, pid: int) -> Report:
-    """Pass the active tray snapshot (never settings from the browser or pending restart)."""
-    return _check(address, port, pid)[0]
+def _offer(report: Report) -> dict | None:
+    """The request for ``_CREATE``, if PowerShell sees what the check saw."""
+    scope = report.scope
+    request = dict(ip=scope.address.split("/")[0], port=scope.port, pid=scope.pid, name=scope.name)
+    raw = _snapshot(request)
+    facts = json.loads(raw)
+    if "endpoint" not in facts:
+        return None
+    endpoint = facts["endpoint"]
+    # Which file a process runs and what kind of adapter it is are not in the packet's read; the process and the adapter are.
+    endpoint.update(program=scope.program, tunnel=endpoint["kind"] == 53, subnet="")
+    if _evaluate(facts, scope.address, scope.port, scope.pid) != report:
+        return None
+    return request | dict(remote=str(ipaddress.IPv4Interface(scope.address).network), profile=scope.profile, alias=scope.alias,
+                          program=scope.program, digest=base64.b64encode(hashlib.sha256(raw).digest()).decode())
 
 
 def apply(report: Report, *, confirm: bool = False, live: Callable[[], bool] | None = None) -> Report:
@@ -462,27 +429,33 @@ def apply(report: Report, *, confirm: bool = False, live: Callable[[], bool] | N
     if confirm is not True or report.state != "missing" or not scope:
         return report
     if type(scope) is not _Scope or type(report) is not Report:
-        return _UNKNOWN
+        return _CHANGED
     if not _BUSY.acquire(blocking=False):
         return Report("waiting", "Another firewall update is in progress.")
     try:
-        current, request = _check(scope.address, scope.port, scope.pid)
+        current = inspect(scope.address, scope.port, scope.pid)
         if current.state != "missing":
             return current
         if current != report or (live is not None and not live()):
             return _CHANGED
         try:
-            code = _create(request, live)
+            request = _offer(report)
+        except Exception:
+            return Report("unknown", "Windows PowerShell could not read the firewall, so nothing was changed.", next=f"Try again. {_SETTINGS}")
+        if request is None:
+            return _CHANGED
+        try:
+            code = elevated(_CREATE, request, live)
         except Exception:
             code = -1
-        if code == 1223:
+        if code == CANCELLED:
             return Report("unknown", "Administrator approval cancelled. No firewall change made.")
-        if code == 10:
+        if code == CHANGED:
             return _CHANGED
         if code == 0:
             after = inspect(scope.address, scope.port, scope.pid)
             if after.state == "ok" and after.scope == scope:
-                return Report("ok", f"Verified Windows Firewall rule {scope.name}.")
+                return Report("ok", f"Verified Windows Firewall rule {scope.name}.", scope=scope, rule=scope.name, neura=True)
         return Report("unknown", f"Could not confirm the change. Ask an administrator to check {scope.name} in Inbound Rules.")
     finally:
         _BUSY.release()

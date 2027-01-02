@@ -105,25 +105,34 @@ _BACK = "for (const [a, time] of stood) if (a.playState !== 'idle') a.currentTim
 # What every look at the page starts with. `words` is the page's own rule for turning its editor back into text: a list line
 # keeps what was typed in an attribute and draws a dot instead.
 _JS = r"""
-const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+// Under the message box of an empty chat Freebuff shows what else it has, with demos that play: turns, notices and controls of the app that are not
+// real. Nothing in them counts for anything here. aria-hidden does not tell them: a real turn out of sight has it too.
+const real = e => !e.closest('.workspace-app-cards,.suite-demo');
+const has = (e, q) => [...e.querySelectorAll(q)].some(real);
+const seen = e => { const r = e.getBoundingClientRect(); return real(e) && r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
 const all = (q, from = document) => [...from.querySelectorAll(q)].filter(seen);
 const label = e => (e.getAttribute('aria-label') || e.innerText || '').trim().split('\n')[0];
 // For dialogs and notices. Where nothing is drawn, one that stands still on its way in or out can have any size: it is there unless the page
 // says that it is closed.
 const there = e => document.visibilityState === 'visible' ? seen(e)
-  : e.checkVisibility({visibilityProperty: true}) && !e.closest('[hidden],[aria-hidden=true],[data-state=closed]');
+  : real(e) && e.checkVisibility({visibilityProperty: true}) && !e.closest('[hidden],[aria-hidden=true],[data-state=closed]');
 const shown = q => [...document.querySelectorAll(q)].filter(there);
 // An unused dialog that the page keeps: nothing in it, and no size even without the movements. One with anything in it counts, as its way in can
 // begin without a size too.
 const shell = e => !e.textContent.trim() && [e, ...e.querySelectorAll('*')].every(n => /^(DIV|SECTION|SPAN)$/.test(n.nodeName)
   && !n.shadowRoot && !(n.offsetWidth && n.offsetHeight));
 const dialogs = shown('[role=dialog],[role=alertdialog],dialog[open]').filter(e => !shell(e));
+// The Close button of Freebuff's advertisement for its phone app, when that is the only dialog. It comes up by itself, such as after the first answer,
+// and the button does nothing but close it. No other dialog is Neura's to close.
+const advert = dialogs.length === 1 && dialogs[0].matches('.workspace-mobile-return')
+  && dialogs[0].querySelector('h2.workspace-mobile-return-title')?.textContent.trim() === 'Get Freebuff on your phone'
+  ? all('button.workspace-mobile-return-close', dialogs[0]).find(e => label(e) === 'Close') : null;
 const named = (q, name) => all(q).find(e => label(e) === name && !e.disabled);
 const box = all('[aria-label="Message Freebuff"]')[0];
 const stop = all('button[aria-label="Stop response"]')[0];
 const chat = named('[role=radio]', 'Chat');
 const at = new URLSearchParams(location.search);
-const project = name => [...document.querySelectorAll('section.sidebar-project')].filter(e => e.getAttribute('aria-label') === name);
+const project = name => [...document.querySelectorAll('section.sidebar-project')].filter(e => real(e) && e.getAttribute('aria-label') === name);
 const line = n => n && n.nodeType === 1 && n.hasAttribute('data-list-line');
 const words = n => {
   const typed = n.nodeType === 1 ? n.getAttribute('data-mention-text') : null;
@@ -156,11 +165,11 @@ const other = !box && (at.has('settings') || all('.integrations').length > 0
   || frame && (location.pathname !== '/' || [...at.keys()].some(key => key !== 'thread' && key !== 'project')));
 // Right at the message box: what comes next to it, and next to each part that it is in. Buttons are offers, not messages.
 const far = 'main,aside,nav,h1,h2,.workspace-turn', near = [];
-for (let e = box; e && !e.matches('main,body') && !e.querySelector(far); e = e.parentElement) {
+for (let e = box; e && !e.matches('main,body') && !has(e, far); e = e.parentElement) {
   for (const way of ['previousElementSibling', 'nextElementSibling']) {
     let n = e[way];
     while (n && !seen(n)) n = n[way];
-    if (n && !n.matches(far) && !n.querySelector(far)) near.push(n);
+    if (n && !n.matches(far) && !has(n, far)) near.push(n);
   }
 }
 const talk = '.workspace-turn,[aria-label="Message Freebuff"]';
@@ -179,7 +188,7 @@ return {
   chat: chat ? chat.getAttribute('aria-checked') === 'true' : null, turns: all('.workspace-turn').length,
   notices: [...dialogs, ...(other ? [] : shown('[role=alert]'))].map(e => said(e, 'script,style'))
     .concat([...near, ...lines].map(e => said(e, 'script,style,button,[role=button],[role=menu],.cloud-composer-ads,' + talk))),
-  dialog: dialogs.length > 0, typed: wrote.length > 0,
+  dialog: dialogs.length > 0, advert: !!advert, typed: wrote.length > 0,
   name: field ? field.value : null, besides: wrote.some(e => e !== field),  // for the dialog of a new project
   challenge: all('iframe').some(e => /challenges\.cloudflare\.com|hcaptcha\.com|recaptcha/.test(e.src)),
   page: box || other ? '' : said(document.body || document, 'script,style,noscript,aside,nav,.workspace-turn,.sidebar-project,.sidebar-thread'),
@@ -211,12 +220,16 @@ _CLEAR = "if (box) { box.focus(); getSelection().selectAllChildren(box); documen
 _BOX = "box"
 _STOP = "stop"
 _CHAT = "chat"
+_ADVERT = "advert"
 _SEND = "named('button', 'Send message')"
 _NEW_CHAT = ("all('button,a').find(e => !e.getAttribute('aria-haspopup') && !e.closest('section.sidebar-project') "
              "&& label(e) === 'New chat')")
 _LOOK = f"const frame = !!({_NEW_CHAT});{_FACTS}"
 _NOTICE = f"new RegExp({json.dumps('|'.join(pattern.pattern for _, pattern in _SCREENS))}, 'i')"
+# Both open the same dialog. The second is in the card that a new account has; other places of the page have a button of that name too.
 _ADD_PROJECT = "(dialogs.length ? null : named('button', 'Add project'))"
+_ADD_PROJECT_ROW = f"{_ADD_PROJECT}?.closest('.sidebar-section-label')"
+_START_PROJECT = "(dialogs.length ? null : named('.onboarding-checklist button', 'Start a project'))"
 _PROJECT_NAME = "all('[role=dialog] input[aria-label=\"Project name\"]')[0]"
 _CREATE_PROJECT = "named('[role=dialog] button[type=submit]', 'Create project')"
 _RUN_STREAM = re.compile(r"/api/workspace/cloud/runs/([\w-]+)/stream")
@@ -777,6 +790,15 @@ class FreebuffPage:
         await self._mouse("mouseReleased", spot, "left")
         return True
 
+    async def _click_in(self, row: str, what: str, *, before: Callable[[], None] | None = None) -> bool:
+        """:meth:`_click` for a control that takes no click unless the pointer is over ``row``, and only once it came there anew."""
+        spot = await self._spot(row, left=True)
+        if spot is not None:
+            await self._point({"x": spot["x"] + 400, "y": spot["y"]})
+            await self._point(spot)
+            await asyncio.sleep(_POLL)
+        return await self._click(what, before=before)
+
     async def _key(self, key: str, code: int, *, modifiers: int = 0, commands: tuple[str, ...] = ()) -> None:
         for kind in ("keyDown", "keyUp"):
             await self._page.send("Input.dispatchKeyEvent", {
@@ -787,8 +809,10 @@ class FreebuffPage:
         """Put ``text`` into the empty message box; whether it holds exactly that now. Typing loses blank lines and continues
         lists, a dropped text arrives as it is."""
         for _ in range(_DROPS):
-            if not await self._click(_BOX) or (spot := await self._spot(_BOX, left=True)) is None:
+            if not await self._click(_BOX) and not ((await self._close_advert())[0] and await self._click(_BOX)):
                 return False
+            if (spot := await self._spot(_BOX, left=True)) is None:
+                continue  # that click itself can bring up the advertisement; under anything else the next one fails
             self._mine(_digest({**await self._facts(), "draft": text}))
             data = {"items": [{"mimeType": "text/plain", "data": text}], "dragOperationsMask": 1}
             for kind in ("dragEnter", "dragOver", "drop"):
@@ -896,8 +920,9 @@ class FreebuffPage:
         await self._free(facts)
         await self.open()
 
-    async def _want(self, done: bool) -> None:
-        """Raise what the page shows when a step had no effect."""
+    async def _want(self, done: bool, says: str = "Freebuff's page did not do what Neura asked of it, so nothing was sent. Look in its "
+                    "window.") -> None:
+        """Raise what the page shows when a step had no effect, or ``says`` when it shows nothing that explains it."""
         if done:
             return
         state = await self.state()
@@ -905,7 +930,7 @@ class FreebuffPage:
             raise trouble(state)
         if not state.visible:
             raise _covered()
-        raise NotSent("Freebuff's page did not do what Neura asked of it, so nothing was sent. Look in its window.")
+        raise NotSent(says)
 
     async def select_mode(self, mode: Literal["chat"] = "chat") -> None:
         facts = await self._facts()
@@ -960,16 +985,9 @@ class FreebuffPage:
             return await self._create_project(name) if create else None
         # It is there, but its id is not known, as the list could not be read whole.
         section = f"project({json.dumps(name)})[0]"
-        # Its button is only there while the pointer is over the project, and only once it came there anew.
         deadline = time.monotonic() + STEP_WAIT
-        while True:
-            spot = await self._spot(f"{section}?.querySelector('.sidebar-project-heading')", left=True)
-            if spot is not None:
-                await self._point({"x": spot["x"] + 400, "y": spot["y"]})
-                await self._point(spot)
-                await asyncio.sleep(_POLL)
-                if await self._click(f"all('button.sidebar-project-new', {section})[0]"):
-                    break
+        while not await self._click_in(f"{section}?.querySelector('.sidebar-project-heading')",
+                                       f"({section} ? all('button.sidebar-project-new', {section})[0] : null)"):
             await self._want(time.monotonic() < deadline)
             await asyncio.sleep(_POLL)
         return await self._in_project(name)
@@ -1003,6 +1021,8 @@ class FreebuffPage:
         """Once: when it is not certain whether the project was made, no second one is. Its dialog does not stay open."""
         if len(name) > 100:
             raise NotSent("The name of a Freebuff project has at most 100 characters. Nothing was sent.", code="freebuff_project", status=400)
+        by_hand = (f"Neura could not make the project {name!r} in Freebuff, so nothing was sent. Choose Chat in Freebuff's window, create a "
+                   f"project named {name!r} there, then send again.")
         opens = False
 
         def goes() -> None:
@@ -1010,16 +1030,18 @@ class FreebuffPage:
             opens = True
 
         try:
-            opens = await self._click(_ADD_PROJECT, before=goes)
-            if not opens:
+            deadline = time.monotonic() + STEP_WAIT
+            while not (opens := await self._click_in(_ADD_PROJECT_ROW, _ADD_PROJECT, before=goes)
+                       or await self._click(_START_PROJECT, before=goes)):
                 await self._free(await self._facts())
-            await self._want(opens)
+                await self._want(time.monotonic() < deadline, by_hand)
+                await asyncio.sleep(_POLL)
             deadline = time.monotonic() + STEP_WAIT
             while not await self._click(_PROJECT_NAME):
-                await self._want(time.monotonic() < deadline)
+                await self._want(time.monotonic() < deadline, by_hand)
                 await asyncio.sleep(_POLL)
             await self._page.send("Input.insertText", {"text": name}, timeout=ANSWER_WAIT)
-            await self._want(await self._run(f"return {_PROJECT_NAME}?.value;") == name and await self._click(_CREATE_PROJECT))
+            await self._want(await self._run(f"return {_PROJECT_NAME}?.value;") == name and await self._click(_CREATE_PROJECT), by_hand)
             await self._want(await self._until(lambda facts: bool(facts["project"]), LOAD_WAIT) is not None)
             await self._want(await self._until(lambda facts: not facts["dialog"], STEP_WAIT) is not None)
         except BaseException as exc:
@@ -1144,11 +1166,22 @@ class FreebuffPage:
         if wire is not None:
             await ended(wire.close())
 
+    async def _close_advert(self, facts: dict[str, Any] | None = None) -> tuple[bool, dict[str, Any]]:
+        """Close Freebuff's advertisement (see ``advert``) unless somebody writes; whether it was there and is gone, and what the page shows then."""
+        facts = facts or await self._facts()
+        if not facts["advert"] or facts["typed"] or facts["draft"].strip() and not self._own(facts) or not await self._click(_ADVERT):
+            return False, facts
+        log.info("Freebuff's advertisement for its phone app was closed")
+        gone = await self._until(lambda facts: not facts["dialog"], STEP_WAIT)
+        return gone is not None, gone or await self._facts()
+
     async def _free(self, facts: dict[str, Any]) -> None:
         """Raise when somebody writes in the window or has a dialog open there. What Neura left in the message box, and mere line breaks,
         are taken out."""
+        if facts["advert"]:
+            facts = (await self._close_advert(facts))[1]
         if facts["dialog"] or facts["typed"]:
-            raise NotSent("Somebody is using Freebuff's window: a dialog is open there, or there is text in a field. Nothing was sent.",
+            raise NotSent("A dialog is open in Freebuff's window, or there is text in a field. Nothing was sent. Close it there, then send again.",
                           code="freebuff_busy")
         draft = facts["draft"]
         if draft and (self._own(facts) or not draft.strip()):
@@ -1173,6 +1206,7 @@ class FreebuffPage:
             self.posted = False
             if time.monotonic() > deadline:
                 return False
+            await self._close_advert()
             await asyncio.sleep(_POLL)
         return True
 

@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import __version__, tray_desktop, tray_diagnostics, tray_install, tray_process, tray_show
+from .ports import switch
 from .restarting import RESTARTING
 from .tray_icon import image
 
@@ -31,7 +32,7 @@ _START_RETRY_FOR = 120.0
 _ASK_SECONDS = 8.0  # restarting.ANSWER_SECONDS is longer.
 _PROGRESS = {
     "start": "Starting…", "stop": "Stopping…", "restart": "Restarting…", "quit": "Quitting…",
-    "open": "Opening dashboard…", "check": "Checking for updates…", "login": "Changing login setting…",
+    "open": "Opening dashboard…", "ports": "Changing the ports and firewall manager…", "check": "Checking for updates…", "login": "Changing login setting…",
     "install": "Installing update… Keep Neura open until it relaunches.",
 }
 
@@ -111,6 +112,7 @@ class _View:
     target: str | None = None
     retrying: bool = False
     crash: str = ""
+    ports: bool | None = None  # The ports and firewall manager. None: unreadable, or set where the app cannot switch it.
 
     @property
     def state(self) -> str:
@@ -127,7 +129,7 @@ class _View:
     def browser_url(self, action: str) -> str | None:
         if action == "open":
             return self.url
-        if action == "open:WireGuard settings":
+        if action in ("open:WireGuard settings", "open:Ports"):
             if self.state != "running" or not self.url or dict(self.links).get("Dashboard") != self.url:
                 return None
             origin = self.snapshot.origin or self.url.removesuffix("/ui")
@@ -139,7 +141,9 @@ class _View:
                     return None
             except ValueError:
                 return None
-            return self.url + "#settings/phone" if self.url == origin + "/ui" else None
+            if self.url != origin + "/ui" or action == "open:Ports" and not self.ports:
+                return None
+            return self.url + ("#ports/wireguard" if action == "open:Ports" else "#settings/phone")
         label = action.removeprefix("open:")
         if label.removeprefix("WireGuard ") in ("Dashboard", "Models", "Verification"):
             return dict(self.links).get(label)
@@ -158,6 +162,8 @@ class _View:
             return self.state in ("running", "stopped") and bool(self.target)
         if action == "login":
             return self.login is not None
+        if action == "ports":
+            return self.ports is not None
         return action in ("check", "quit")
 
     def description(self, busy: str) -> str:
@@ -180,6 +186,9 @@ def _perform(process: Any, action: str, view: _View) -> str:
     if action == "login":
         tray_install.set_login(not view.login)
         return "Launch at Login turned " + ("off" if view.login else "on")
+    if action == "ports":
+        switch.turn(not view.ports)
+        return "Ports and firewall manager turned " + ("off" if view.ports else "on. Open it on the dashboard.")
     if action == "auto":
         process.start()
         return ""
@@ -225,7 +234,7 @@ def _worker(commands: queue.Queue, results: queue.Queue, windowed: bool = False,
     retry_links_at = None
     retry_at = give_up_at = None
     process = None
-    login = None
+    login = ports = read = None
     desktop = tray_desktop.Desktop()
     crash = notice = ""
     while True:
@@ -296,7 +305,8 @@ def _worker(commands: queue.Queue, results: queue.Queue, windowed: bool = False,
                 else:
                     notice = _perform(process, action, view)
             except Exception as exc:
-                name = {"auto": "Start", "login": "Launch at Login", "check": "Update check"}.get(action)
+                name = {"auto": "Start", "login": "Launch at Login", "check": "Update check",
+                        "ports": "Ports and firewall manager"}.get(action)
                 notice = f"{name or action.capitalize()} failed: {str(exc) or type(exc).__name__}"
 
         login_error = ""
@@ -308,6 +318,12 @@ def _worker(commands: queue.Queue, results: queue.Queue, windowed: bool = False,
                 login_error = f"Cannot read Launch at Login: {exc}"
                 if action == "login":
                     notice = ""
+        stamp = switch.stamp()  # A command can switch it, too. Open the file only when it is new, see there.
+        if read is None or action == "ports" or stamp != read and switch.at_rest(stamp):
+            ports = read = None
+            with suppress(OSError, ValueError):
+                on, elsewhere = switch.state()
+                ports, read = None if elsewhere else on, stamp
         snapshot = tray_process.ProxyStatus("error", "")
         if process is not None:
             try:
@@ -346,7 +362,7 @@ def _worker(commands: queue.Queue, results: queue.Queue, windowed: bool = False,
         elif snapshot.state != "error":
             crash = ""
         results.put((action, _View(snapshot, login, notice or login_error, version, links, target,
-                                   retry_at is not None, crash)))
+                                   retry_at is not None, crash, ports)))
 
 
 class _Tray:
@@ -397,7 +413,7 @@ class _Tray:
         if self.busy:
             if self.busy.startswith("open:"):
                 return "Opening link…"
-            return _PROGRESS[self.busy] if self.busy in ("open", "login", "check", "install") else ""
+            return _PROGRESS[self.busy] if self.busy in ("open", "login", "ports", "check", "install") else ""
         return _line(self.view.notice)
 
     def enabled(self, action: str) -> bool:
@@ -504,6 +520,7 @@ class _Tray:
             menu.SEPARATOR,
             button("Check for Updates", "check"),
             button("Launch at Login", "login", checked=lambda _: self.view.login),
+            button("Ports and Firewall Manager", "ports", checked=lambda _: bool(self.view.ports)),
             menu.SEPARATOR,
             button(f"Quit {_NAME}", "quit"),
         )
@@ -551,7 +568,7 @@ class _Tray:
             if mark != self.mark:
                 self.icon.icon = image(mark)
                 self.mark = mark
-            if self.window and sys.platform == "win32":
+            if self.window:
                 self.window.pump()
         except Exception as exc:
             # Never let Python exceptions escape a native timer callback.

@@ -259,7 +259,7 @@ No tools are shared by default, even with **Manage**, **Chat inference** or [Qwe
 
 Ordinary **Chat** doesn't use shared tools. [Local MCP clients](GUIDE.md#use-paired-tools-with-a-local-model) can request them explicitly.
 
-Tools that a Qwen model uses on a paired device are something else: they follow the **Run MCP tools** permission of a [main node](ACCOUNTS.md#mcp-tools-on-two-computers), not what you share here.
+Tools that a Qwen model uses on a paired device are something else: they follow the **Run MCP tools** permission of [linked accounts](ACCOUNTS.md#mcp-tools-on-two-computers), not what you share here.
 
 **Stop sharing:** On the Mac, select the Z13 under **Share MCP tools** and confirm **Revoke** beside the server. Devices stay paired. Neither revocation nor **Cancel run** undoes calls already sent. Check **Tool activity** on both computers before retrying.
 
@@ -267,21 +267,21 @@ Tools that a Qwen model uses on a paired device are something else: they follow 
 
 ### Qwen on separate computers
 
-**Pairing alone doesn't grant Qwen access.** You can still sign in separately on each computer, with different accounts if you like. To use the Flow Z13's Qwen account from the Mac, sign in on the Z13 only. The Mac doesn't need a copy of that login or a local model.
+**To use the Qwen account of another computer, [link the two](ACCOUNTS.md#link-a-mac-and-a-flow-z13).** You need no code from this page for that. Pairing alone doesn't grant Qwen access. You can still sign in separately on each computer, with different accounts if you like. To use the Flow Z13's Qwen account from the Mac, sign in on the Z13 only. The Mac doesn't need a copy of that login or a local model.
 
-There are two ways to use it, both on the **Accounts** page. They have separate permissions: allowing or revoking one leaves the other as it is.
+There is also an older text chat. The **Accounts** page shows it only when one of the two computers shares it already. The two have separate permissions: allowing or revoking one leaves the other as it is.
 
-| | [Main node](ACCOUNTS.md#accounts-of-another-device) | Text chat through another computer |
+| | [Linked accounts](ACCOUNTS.md#accounts-of-another-device) | Text chat through another computer |
 |---|---|---|
 | For | The ordinary requests of your clients and agents, which can go on at the Z13 when the Mac meets a limit | A separate chat dialog in the dashboard |
 | Accounts | Qwen chat and Qwen Code accounts, one or more, the default ones too | One browser account |
 | Tools, files, projects, groups | Yes, but [no project with files](ACCOUNTS.md#projects-and-chats-on-the-node) | No, plain text only |
-| Allow it on the Z13 | **What other computers may use here → Allow something** | **Text chat through another computer → Share Qwen** |
-| Use it on the Mac | **Main node**, then **Accounts on other devices** | **Chat** beside the Z13 |
+| Allow it on the Z13 | **Allow**, when the Mac asks | **Text chat through another computer → Share Qwen** |
+| Use it on the Mac | **Add account → Link**, then **Yes, use it** | **Chat** beside the Z13 |
 
-**Use a main node only with devices and people you trust:** the Z13's answers become part of your conversation on the Mac, and Qwen or your client there may act on them with the Mac's tools ([more](ACCOUNTS.md#accounts-of-another-device)).
+**Link only devices and people you trust:** the Z13's answers become part of your conversation on the Mac, and Qwen or your client there may act on them with the Mac's tools ([more](ACCOUNTS.md#accounts-of-another-device)).
 
-The steps for the main node are in [Accounts of another device](ACCOUNTS.md#set-up-a-mac-and-a-flow-z13). The rest of this section is about the text chat.
+The steps for linking are in [Accounts of another device](ACCOUNTS.md#link-a-mac-and-a-flow-z13). The rest of this section is about the text chat.
 
 1. Update and restart Neura on both computers. Open each dashboard directly on its own computer, not through the WireGuard dashboard or a relay. If the Mac is already paired as the hub and the Z13 as the host, keep that pairing. Otherwise [pair in the app](#pair-in-the-app). View only is enough to start.
 2. **Z13:** Open **Accounts → Text chat through another computer → Share from this computer**. Find the Mac by name and device ID. Under **Choose web account**, select an enabled, signed-in browser account (the default is fine). Keep that account's browser running on the Z13. Choose **Share Qwen**, check the hub and account and confirm. This is off by default for each hub, independent of **Chat inference**, **Automatic** and **Manage**.
@@ -289,9 +289,9 @@ The steps for the main node are in [Accounts of another device](ACCOUNTS.md#set-
 
 Neura doesn't copy existing chat history between computers. Each **Send** passes the full text of this separate dialog to the Z13 for a new request to Qwen. You can paste URLs as plain text, but Neura won't look them up or fetch links. You can't attach files or URLs. The reply comes back as plain text. This uses the Z13 account's quota. Its Qwen memory and personalization may affect replies. [Share only with a hub you trust](ACCOUNTS.md#text-chat-through-another-computer). Closing the dialog clears it on the Mac, not at Qwen.
 
-To stop just this chat, choose **Revoke** beside the Mac in **Share from this computer** on the Z13 and confirm. The devices stay paired, and what you allowed under **What other computers may use here** stays too. If the Mac shows **Offline** or **Not shared**, check that both apps are running, check the login and sharing on the Z13, then **Refresh sharing** on the Mac.
+To stop just this chat, choose **Revoke** beside the Mac in **Share from this computer** on the Z13 and confirm. The devices stay paired, and what you allowed under **Computers that use my accounts** stays too. If the Mac shows **Offline** or **Not shared**, check that both apps are running, check the login and sharing on the Z13, then **Refresh sharing** on the Mac.
 
-**Verification alerts** are separate. Through the pairing the Mac can't act on a captcha on the Z13, whichever of the two ways you use. A main node sees that one waits on an account it may use.
+**Verification alerts** are separate. Through the pairing the Mac can't act on a captcha on the Z13, whichever of the two ways you use. A linked computer sees that one waits on an account it may use.
 
 To see when the Z13 needs you, open **Settings → Phone alerts** on the Z13 and enable `QWEN_PROXY_SHARE_VERIFICATION` (off by default). **Every hub paired in the app**, including view-only hubs, can then see whether a captcha needs a person on the Z13's card under **Local models → Devices**. No account email or session is shared. Complete the captcha in the Z13's browser or, if you switched that on at the Z13, [from your phone](GUIDE.md#solve-it-from-your-phone) at the Z13's own WireGuard address.
 

@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="/ui/assets/local_devices.css">
 <link rel="stylesheet" href="/ui/assets/device_graphs.css">
 <link rel="stylesheet" href="/ui/assets/benchmark.css">
+<link rel="stylesheet" href="/ui/assets/ports.css">
 <script src="/ui/assets/theme-boot.js"></script>
 <script type="module" src="/ui/assets/app.js"></script>
 </head>
@@ -43,6 +44,7 @@
       <button class="tab" type="button" role="tab" id="tab-chats" data-icon="chats" aria-controls="panel-chats" aria-selected="false" tabindex="-1"><span class="tab-text">Qwen chats</span></button>
       <button class="tab" type="button" role="tab" id="tab-mcp" data-icon="mcp" aria-controls="panel-mcp" aria-selected="false" tabindex="-1"><span class="tab-text">MCP</span></button>
       <button class="tab" type="button" role="tab" id="tab-models" data-icon="models" aria-controls="panel-models" aria-selected="false" tabindex="-1"><span class="tab-text">Models</span></button>
+      <button class="tab" type="button" role="tab" id="tab-ports" data-icon="ports" aria-controls="panel-ports" aria-selected="false" tabindex="-1" hidden><span class="tab-text">Ports and firewall</span></button>
       <button class="tab" type="button" role="tab" id="tab-settings" data-icon="settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1"><span class="tab-text">Settings</span></button>
     </nav>
     <div class="rail-foot">
@@ -60,6 +62,7 @@
       <button id="palette-button" class="palette-button" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K"></button>
     </header>
     <div id="banner-captcha" class="banner-slot" aria-live="assertive"></div>
+    <div id="banner-link" class="banner-slot" aria-live="polite"></div>
     <div id="banner-offline" class="banner-slot" aria-live="assertive"></div>
     <div id="banner-restart" class="banner-slot" aria-live="polite"></div>
     <main id="main" tabindex="-1">
@@ -74,6 +77,7 @@
       <section class="panel" id="panel-chats" role="tabpanel" aria-labelledby="tab-chats" tabindex="0" hidden></section>
       <section class="panel" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp" tabindex="0" hidden></section>
       <section class="panel" id="panel-models" role="tabpanel" aria-labelledby="tab-models" tabindex="0" hidden></section>
+      <section class="panel" id="panel-ports" role="tabpanel" aria-labelledby="tab-ports" tabindex="0" hidden></section>
       <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden></section>
       <noscript><p>The Neura dashboard needs JavaScript.</p></noscript>
     </main>

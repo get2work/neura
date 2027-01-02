@@ -151,6 +151,7 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
   const state = stateBox();
   const pathNote = el("p", { class: "muted small settings-path" });
   const groupsNode = el("div");
+  const portsNote = el("p", { class: "muted small settings-ports", hidden: true }); // in "Phone & WireGuard", where who cannot get in looks
   const noMatchTitle = el("div", { class: "state-title" });
   const noMatchText = el("div", { class: "state-text" });
   const noMatch = el("div", { class: "state", hidden: true }, noMatchTitle, noMatchText,
@@ -253,7 +254,7 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
         "Locked: who can reach the server and which programs and files it uses change only from a terminal, then a restart."),
       el("div", { class: "command-row" }, command,
         el("button", { class: "btn btn-small", type: "button", text: "Copy", "aria-label": `Copy the command for ${s.key}`,
-          onclick: () => copyText(command.textContent, copyNote) }), copyNote),
+          onclick: () => copyText(command.textContent, copyNote, command) }), copyNote),
     ];
   }
 
@@ -528,7 +529,7 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
       }, onkeydown: (event) => onTabKey(event, tab) }, name, tab.count, tab.said, tab.dot);
     tab.jump = el("div", { class: "settings-jump", role: "group", "aria-label": `Cards in ${name}` },
       cards.map((card) => el("button", { class: "btn-link", type: "button", text: card.name, onclick: () => goTo(card.name) })));
-    tab.panel = el("section", { id: `settings-panel-${id}`, role: "tabpanel", "aria-labelledby": tab.button.id }, tab.jump, cards.map((card) => card.node));
+    tab.panel = el("section", { id: `settings-panel-${id}`, role: "tabpanel", "aria-labelledby": tab.button.id }, tab.jump, id === "phone" && portsNote, cards.map((card) => card.node));
     for (const card of cards) card.tab = tab;
     return tab;
   }
@@ -785,6 +786,11 @@ export function createSettings(panel, { code = null, restart = null } = {}) {
     },
     /** GET /status, from the page's heartbeat. */
     learn: (status) => tell("learn", status),
+    /** How to get the page "Ports and firewall" while it is switched off; null: nothing to say. */
+    tellPorts(text) {
+      portsNote.hidden = !text;
+      fill(portsNote, el("strong", { text: "Cannot reach Neura from another device? " }), text);
+    },
     reveal, go, address, unsaved: unsavedLabels,
   };
 }

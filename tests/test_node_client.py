@@ -8,6 +8,7 @@ import contextlib
 import dataclasses
 import ipaddress
 import json
+import math
 import time
 import traceback
 from types import SimpleNamespace
@@ -269,6 +270,17 @@ async def test_offline_is_told_soon_and_not_asked_by_every_turn(device, monkeypa
     client._node(DEVICE).began -= client.SILENT_SECONDS + 1
     device.slow = 0
     assert (await client.status(DEVICE))["state"] == "online"
+
+
+async def test_what_is_known_is_told_at_once(device):
+    found = await asyncio.wait_for(client.status(DEVICE, max_age=math.inf), 20)
+    assert (found["state"], found["seen"], found["status"]) == ("checking", None, None) and device.statuses == 0
+    assert client.trouble(DEVICE, "browser", "default")[0] == "offline"  # and no turn goes there
+    await client.status(DEVICE)
+    device.slow = 60
+    client._node(DEVICE).forget()
+    found = await asyncio.wait_for(client.status(DEVICE, max_age=math.inf), 20)
+    assert found["state"] == "online" and found["status"]["accounts"] and device.statuses == 1
 
 
 async def test_a_forgotten_device_is_asked_nothing(device):

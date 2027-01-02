@@ -11,6 +11,7 @@ import re
 import secrets
 import struct
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ..identity import computer_name
@@ -67,6 +68,25 @@ def _decode(code: str) -> tuple[str, int, str, str]:
     raise _error("Paste the complete pairing code from the other device.")
 
 
+def _inbound(name: str, grants: dict) -> tuple[dict, str]:
+    """A row for a computer that may come in, and its token, which only that computer keeps."""
+    token = secrets.token_hex(32)
+    while not _token(token):
+        token = secrets.token_hex(32)
+    return {"id": "d-" + secrets.token_hex(16), "name": name, "digest": _digest(token), **grants}, token
+
+
+def _bound(data: dict) -> bool:
+    """Whether a computer that is paired knows this listener's address. Those without one all come through ``server.link_api``."""
+    return bool(data["inbound"] and data["port"])
+
+
+def _without(data: dict, side: str, device_id: str) -> None:
+    data[side] = [row for row in data[side] if row["id"] != device_id]
+    if side == "inbound" and not data[side]:
+        data.update(port=0, address="")
+
+
 async def _store(function, *args):
     try:
         if function is not pair_store.mutate:
@@ -92,6 +112,7 @@ class _Offer:
     digest: str = field(repr=False)
     expires_at: float
     deadline: float
+    consent: Callable[[str], None] | None = field(default=None, repr=False)  # gives the new pairing what the code stands for
 
     def remaining(self) -> float:
         return min(self.expires_at - time.time(), self.deadline - time.monotonic())
@@ -151,7 +172,7 @@ class Pairing:
     async def _idle(self, data: dict) -> bool:
         if self._offer and self._offer.remaining() <= 0:
             self._offer = None
-        if self._offer or data["inbound"]:
+        if self._offer or _bound(data):
             return False
         await self._stop()
         self._problem = ""
@@ -170,7 +191,7 @@ class Pairing:
                     if await self._idle(data):
                         return
                     address, port = self._address, self._port
-                    if data["inbound"]:
+                    if _bound(data):
                         address, port = data["address"], data["port"]
                     # A socket can still report is_serving() after losing its NIC.
                     if not port or address not in await asyncio.to_thread(_addresses):
@@ -210,7 +231,7 @@ class Pairing:
             problem = self._problem or ("" if addresses else _NETWORK)
             if address and address not in addresses:
                 problem = ("Reconnect to the selected private network. Neura will retry automatically."
-                           if data["inbound"] else "Reconnect to the selected private network and create a new code.")
+                           if _bound(data) else "Reconnect to the selected private network and create a new code.")
             offer = self._offer
             return {"name": name if _name(name) else "My device", "addresses": addresses,
                     "address": address, "listening": listening, "problem": problem,
@@ -218,7 +239,8 @@ class Pairing:
                     **{side: [{key: row[key] for key in ("id", "name", *_FLAGS)} for row in data[side]]
                        for side in ("inbound", "outbound")}}
 
-    async def invite(self, name: str, address: str, grants: dict) -> dict:
+    async def invite(self, name: str, address: str, grants: dict, consent: Callable[[str], None] | None = None) -> dict:
+        """``consent``: called in a thread with the id of the pairing that the code makes; when it raises there is no pairing."""
         if not _name(name):
             raise _error("Enter a device name of 1 to 64 characters.")
         flags = _grants(grants)
@@ -228,16 +250,16 @@ class Pairing:
             data = await _store(pair_store.read)
             addresses = await asyncio.to_thread(_addresses)
             if address == "":
-                address = data["address"] if data["inbound"] else next(iter(addresses), "")
+                address = data["address"] if _bound(data) else next(iter(addresses), "")
             if address not in addresses:
                 raise _error(_NETWORK)
             if len(data["inbound"]) >= 32:
                 raise _error("Revoke an existing device before adding another.", 409)
-            if data["inbound"] and (not data["port"] or address != data["address"]):
+            if _bound(data) and address != data["address"]:
                 raise _error("Revoke existing access before changing the sharing address.", 409)
             self._offer = None
             try:
-                await self._bind(address, data["port"] if data["inbound"] else 0)
+                await self._bind(address, data["port"] if _bound(data) else 0)
             except (ProviderError, OSError, RuntimeError, ValueError):
                 self._problem = _LISTENER
                 raise _error(_LISTENER, 503) from None
@@ -245,7 +267,7 @@ class Pairing:
             secret = secrets.token_bytes(16)
             payload = _CODE.pack(ipaddress.IPv4Address(address).packed, self._port, bytes.fromhex(self._pin), secret)
             expires_at = time.time() + _TTL
-            self._offer = _Offer(name, flags, _digest(secret.hex()), expires_at, time.monotonic() + _TTL)
+            self._offer = _Offer(name, flags, _digest(secret.hex()), expires_at, time.monotonic() + _TTL, consent)
             self._wake()
             return {"code": "N1-" + base64.urlsafe_b64encode(payload).decode("ascii"), "expires_at": expires_at}
 
@@ -266,14 +288,11 @@ class Pairing:
             if (not offer or offer.remaining() <= 0 or not self._listener.running
                     or not hmac.compare_digest(offer.digest, _digest(body["secret"]))):
                 raise devices.forbidden()
-            token = secrets.token_hex(32)
-            while not _token(token):
-                token = secrets.token_hex(32)
-            row = {"id": "d-" + secrets.token_hex(16), "name": body["name"], "digest": _digest(token), **offer.grants}
+            row, token = _inbound(body["name"], offer.grants)
             address, port = self._address, self._port
 
             def add(data):
-                if data["inbound"] and (data["address"], data["port"]) != (address, port):
+                if _bound(data) and (data["address"], data["port"]) != (address, port):
                     raise devices.forbidden()
                 data.update(address=address, port=port)
                 data["inbound"].append(row)
@@ -281,7 +300,48 @@ class Pairing:
             self._offer = None
             self._changed.set()
             await _store(pair_store.mutate, add)
+            if offer.consent is not None:
+                try:
+                    await _store(offer.consent, row["id"])
+                except BaseException as exc:  # a login changed since the code was made
+                    await _store(pair_store.mutate, lambda data: _without(data, "inbound", row["id"]))
+                    if isinstance(exc, Exception):
+                        raise devices.forbidden() from None
+                    raise
             return {"name": offer.name, "token": token}
+
+    async def admit(self, name: str) -> tuple[str, str]:
+        """The id and the token of a new pairing that was agreed on without a code (``server.link_api``). It may do nothing yet."""
+        row, token = _inbound(name, dict.fromkeys(_FLAGS, False))
+
+        def add(data):
+            if len(data["inbound"]) >= 32:
+                raise _error("Revoke an existing device before adding another.", 409)
+            data["inbound"].append(row)
+
+        await _store(pair_store.mutate, add)
+        return row["id"], token
+
+    async def adopt(self, name: str, endpoint: str, pin: str, token: str) -> str:
+        """The id of the pairing that leads to a computer which agreed without a code. One that led to the same certificate keeps
+        its id, and so what is saved about its accounts. Another computer that had this address is gone from there."""
+        made, before = "d-" + secrets.token_hex(16), []
+
+        def put(data):
+            before[:] = data["outbound"]
+            old = next((row for row in data["outbound"] if row["sha256"].lower() == pin), None)
+            data["outbound"] = [row for row in data["outbound"] if row is not old and row["endpoint"] != endpoint]
+            row = {**(old or {"id": made, **dict.fromkeys(_FLAGS, True)}), "endpoint": endpoint, "sha256": pin, "name": name, "token": token}
+            data["outbound"].append(row)
+            return row["id"]
+
+        found = await _store(pair_store.mutate, put)
+        try:
+            await _store(devices._roster)  # with the devices of local-devices.json
+        except ProviderError:
+            await _store(pair_store.mutate, lambda data: data.update(outbound=before))
+            raise ProviderError("local_devices", "Invalid or conflicting device, or roster full.", 409) from None
+        return found
 
     def authorize(self, token: str) -> set[str]:
         if not self._closed and _token(token):

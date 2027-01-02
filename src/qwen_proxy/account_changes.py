@@ -1,7 +1,8 @@
 """Changes of accounts.json that the command line and the dashboard both make: accounts, groups, labels, on and off.
 
-Public API: Missing, Refused, NotOurs, change, account_named, edited, with_account, add_browser, add_code, taking_over, removed,
-forget_login, delete_profile, foreign_file, keep_reason, port_free, group_named, with_group, without_group, lists_of, notes, chats_said.
+Public API: Missing, Refused, NotOurs, change, account_named, edited, with_account, add_browser, add_code, home_group, with_home,
+taking_over, removed, without_idle_groups, forget_login, delete_profile, foreign_file, keep_reason, port_free, group_named,
+with_group, without_group, lists_of, notes, chats_said.
 
 :func:`change` holds the file's lock around reading, the edit and saving, so it blocks: on the server it runs in a thread. The
 rules themselves are ``accounts.save``'s. A running server reads the file again at the next request, so nothing here needs a
@@ -23,10 +24,11 @@ from typing import Any
 from . import accounts
 from .accounts import BROWSER, CODE, DEFAULT, Account, Accounts, BrowserAccount, CodeAccount, Group
 from .errors import ConfigError
+from .providers.errors import ProviderError
 
 __all__ = [
-    "Missing", "Refused", "NotOurs", "change", "account_named", "edited", "with_account", "add_browser", "add_code", "taking_over",
-    "removed", "forget_login", "delete_profile", "foreign_file", "keep_reason", "port_free", "group_named", "with_group",
+    "Missing", "Refused", "NotOurs", "change", "account_named", "edited", "with_account", "add_browser", "add_code", "home_group", "with_home",
+    "taking_over", "removed", "without_idle_groups", "forget_login", "delete_profile", "foreign_file", "keep_reason", "port_free", "group_named", "with_group",
     "without_group", "lists_of", "notes", "chats_said",
 ]
 
@@ -50,15 +52,14 @@ class NotOurs(ConfigError):
 
 def change(edit: Callable[[Accounts], Accounts]) -> tuple[Accounts, Accounts]:
     """Save what ``edit`` makes of the accounts; returns them as they were and as they are. A ConfigError, and nothing
-    changed, when the file is locked or cannot be used, or ``edit`` or the rules refuse."""
-    with accounts.changing():
-        before = accounts.load()
-        after = edit(before)
-        try:
-            accounts.save(after)
-        except ConfigError as exc:
-            raise Refused(str(exc)) from None
-    return before, after
+    changed, when the file is locked or cannot be used, or ``edit`` or the rules refuse. Accounts of other computers keep their
+    place in the groups (``nodes.places``); a ConfigError too when that cannot be written."""
+    from .nodes import places
+
+    try:
+        return places.change(lambda draft: draft.local(edit))
+    except ProviderError as exc:  # which the command line does not expect
+        raise ConfigError(exc.message) from None
 
 
 def account_named(known: Accounts, name: str) -> Account:
@@ -161,6 +162,19 @@ def add_code(label: str, *, credentials: str | None = None, link: str | None = N
     return _add(make, take_over)
 
 
+def home_group(known: Accounts) -> Group | None:
+    """The group a further account joins: the default account's, else the one for other projects."""
+    return next((g for g in known.groups if DEFAULT in (*g.browser, *g.code)), None) or known.rest
+
+
+def with_home(known: Accounts) -> tuple[Accounts, Group]:
+    """``known`` with a new group of the default account for every project that is in none, and that group."""
+    name = next(n for n in (_MAIN, *(f"{_MAIN} {i}" for i in range(2, 1000))) if known.group(n) is None)
+    # Both default logins: a group without one of them refuses the requests that need it.
+    new = Group(name, (DEFAULT,), (DEFAULT,), other_projects=True)
+    return with_group(known, new), new
+
+
 def taking_over(known: Accounts, account_id: str) -> Accounts:
     """``known`` with the account as the last one of the group whose turns it is to take over: that of the account with the same
     Qwen login, else the default account's, else the one for other projects. Without any of them a new group is made, the default
@@ -172,26 +186,28 @@ def taking_over(known: Accounts, account_id: str) -> Accounts:
     if any(account_id in getattr(g, kind) for g in known.groups):
         return known
     same = {account.browser} if account.kind == CODE else {c.id for c in known.code if c.browser == account_id}
-    group = (next((g for g in known.groups if same & set(getattr(g, other))), None)
-             or next((g for g in known.groups if DEFAULT in (*g.browser, *g.code)), None) or known.rest)
-    if group is not None:
-        return with_group(known, replace(group, **{kind: (*getattr(group, kind), account_id)}))
-    name = next(n for n in (_MAIN, *(f"{_MAIN} {i}" for i in range(2, 1000))) if known.group(n) is None)
-    # Both default logins: a group without one of them refuses the requests that need it.
-    new = Group(name, (DEFAULT,), (DEFAULT,), other_projects=True)
-    return with_group(known, replace(new, **{kind: (DEFAULT, account_id)}))
+    group = next((g for g in known.groups if same & set(getattr(g, other))), None) or home_group(known)
+    if group is None:
+        known, group = with_home(known)
+    return with_group(known, replace(group, **{kind: (*getattr(group, kind), account_id)}))
 
 
 def removed(known: Accounts, account: Account, *, delete: bool = False) -> Accounts:
     """``known`` without the account, in its group and as the link of a Qwen Code account too. ``delete``: its profile or login
     is to be deleted afterwards, which is refused (NotOurs) when the proxy did not make it. With the last added account the groups
-    go too, when every one of them would do what the default account does without a group."""
+    go too, when every one of them would do what the default account does without a group and has no account of another computer."""
     if delete and (problem := keep_reason(account)):
         raise NotOurs(f"nothing was removed: {problem}")
+    from .nodes import places
+
     left = with_account(known, account.id, None)
-    if not left and not any(map(_matters_alone, left.groups)):
-        return replace(left, groups=())
-    return replace(left, code=tuple(replace(c, browser=None) if c.browser == account.id else c for c in left.code))
+    left = replace(left, code=tuple(replace(c, browser=None) if c.browser == account.id else c for c in left.code))
+    return left if places.in_groups(left) else without_idle_groups(left)
+
+
+def without_idle_groups(known: Accounts) -> Accounts:
+    """``known`` without its groups, when only the default account is left and none of them changes anything."""
+    return known if known or any(map(_matters_alone, known.groups)) else replace(known, groups=())
 
 
 def _matters_alone(group: Group) -> bool:

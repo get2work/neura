@@ -106,7 +106,8 @@ flowchart LR
 | Check my Qwen account setup | `neura doctor` | [Recommended Qwen account settings](#recommended-qwen-account-settings) |
 | Use Freebuff as one more source | Read what to know first, then **Providers → Freebuff** on the dashboard | [Freebuff](PROVIDERS.md#freebuff) |
 | Use several Qwen accounts | **Add account** on the dashboard's Accounts page | [Several Qwen accounts](ACCOUNTS.md) |
-| Use the Qwen accounts of my other computer | Pair the two, allow it there, and make this one the main node on the Accounts page | [Accounts of another device](ACCOUNTS.md#accounts-of-another-device) |
+| Use the Qwen accounts of my other computer | On the Accounts page: **Add account**, then **Link**. Allow it there, and compare the number | [Accounts of another device](ACCOUNTS.md#accounts-of-another-device) |
+| Go on with a long conversation when an account is at its limit | Nothing, once a group has a second account: the next one gets the history, or a summary when it is too long | [What is kept](ACCOUNTS.md#what-is-kept) |
 | See my plan, weekly limit and credits | The dashboard's top bar, or `neura usage` | [Usage and limits](#usage-and-limits) |
 | See what was sent and which limits were met | **History** on the dashboard's Overview, or `neura usage history` | [What Neura sent](#what-neura-sent) |
 | Try a model myself, with files | The dashboard's Chat tab, `http://127.0.0.1:8090/ui#chat` | [The Chat tab](#the-chat-tab) |
@@ -114,6 +115,7 @@ flowchart LR
 | Change a setting | The dashboard's Settings tab, or `neura config set KEY VALUE` | [Configuration](#configuration) |
 | Get an alert on my phone when Qwen needs me | The phone alerts in the dashboard's Settings: make a topic, subscribe the phone, send a test | [Mobile alerts](#mobile-alerts-with-ntfy) |
 | Use the dashboard from my phone | The WireGuard address in the dashboard's Settings, then **Restart now** | [WireGuard](#wireguard) |
+| See whether the firewall lets my other devices in | Switch on **Ports and firewall manager** in the Neura app, or `neura config set NEURA_PORT_MANAGER on`; then **Ports and firewall** on the dashboard | [Ports and firewall manager](#ports-and-firewall-manager) |
 | Update Neura | **Overview → Update → Check for updates** on the dashboard, or run the line that `neura update` prints | [Updates](#updates) |
 | Delete old chats it created | **Delete chats unused for 7 days** on the dashboard's Qwen chats tab, or `neura chats prune` | [Chat titles and cleanup](#chat-titles-and-cleanup) |
 | Let Claude Code or another local agent ask Qwen | Choose Streamable HTTP and paste the **MCP (HTTP)** URL printed by `neura` | [Use Qwen from other agents](#use-qwen-from-other-agents) |
@@ -428,11 +430,12 @@ A rail on the left groups the tabs:
 | **Logs** | The last 2000 log lines, live, with keys and tokens masked; *Copy* or *Download* what is shown |
 | **Providers** | [Qwen concurrency and recent usage](DASHBOARD.md#providers) |
 | **Local models** | [Set up local chat](#local-models), tune limits, compare benchmark trials and manage authorized devices |
-| **Accounts** | Your [Qwen accounts](ACCOUNTS.md): add, sign in and remove them, their limits, the groups in which they stand in for each other, and the [accounts of paired computers](ACCOUNTS.md#accounts-of-another-device) |
+| **Accounts** | Your [Qwen accounts](ACCOUNTS.md): add, sign in and remove them, their limits, the groups in which they stand in for each other, and the [accounts of linked computers](ACCOUNTS.md#accounts-of-another-device) |
 | **Projects** | The [Qwen Projects](#qwen-projects) Neura may use, their folders, the default, and the switches that let a request choose one |
 | **Qwen chats** | The chats Neura created: delete all old ones with one button, or choose some to rename, delete or forget |
 | **MCP** | The address [other agents](#use-qwen-from-other-agents) connect to, and your [MCP servers](#let-qwen-use-tools) with their tools |
 | **Models** | The models and their context windows, and the backup-model rules |
+| **Ports and firewall** | Only while it is [switched on](#ports-and-firewall-manager), and only on this computer: Neura's ports, what the firewall lets in, and what other programs keep open |
 | **Settings** | Every [setting](#configuration), grouped on five sub-tabs with one search over all of them, with drop-downs, switches and number fields |
 
 The usage strip at the top shows on every tab. The open tab is in the address (`/ui#requests`), so a reload or a bookmark comes back to it. Below 900 px wide the rail becomes a bar across the top.
@@ -515,7 +518,7 @@ To use a model on the Z13 from your Mac, open **Local models → Devices** in Ne
 
 Pair once per direction for model access. This same pairing lets you [copy an MCP server](LOCAL.md#copy-an-mcp-server) to the Z13 or [run tools on the Mac](LOCAL.md#share-mcp-tools). See [permissions, automatic startup, reconnecting and revocation](LOCAL.md#private-devices).
 
-The same pairing can also let the Mac use the Z13's Qwen accounts, for its own requests or in a separate text chat. Both are off until somebody allows them on the Z13 ([which is which](LOCAL.md#qwen-on-separate-computers)).
+To use the Z13's Qwen accounts from the Mac, [link the two](ACCOUNTS.md#link-a-mac-and-a-flow-z13) on the **Accounts** page. Nothing is shared until somebody allows it on the Z13.
 
 ## Freebuff
 
@@ -638,14 +641,14 @@ Every use is logged at WARNING.
 
 Qwen has no usage meter for ordinary chat, so Neura keeps its own record in `~/.neura/sends.db` (next to `config.env`). **History** on the dashboard's Overview shows it per account and model, for up to the last 180 days, and `neura usage history` prints it: how much was sent, and how much went out between one limit and the next. It asks Qwen nothing, and it knows only what went through this proxy: chats in Qwen's own page or app count toward the same limits and are not in it. It says `not enough data yet` where a percentage of the chat limit would be, because Qwen does not publish that limit.
 
-**Token totals.** The dashboard's **Requests** tab adds up the tokens sent and received in the last 24 hours, the last 30 days and all time, as Qwen reported them:
+**Token totals.** The dashboard's **Requests** tab adds up the tokens sent and received in the last 24 hours, the last 30 days and all time, separately for each provider you have used:
 
-- Counted are Qwen web chat and Qwen Code, for all accounts together. The tokens of retries, of moves to another account, of backup models and of summaries are included.
-- Local models are not counted.
+- The Qwen total includes web chat and Qwen Code, for all accounts together. The tokens of retries, of moves to another account, of backup models and of summaries are included.
+- Freebuff and local models have totals of their own, counted from this version on and only once you use them. A local model on a paired device is counted on the computer that asked.
 - When a paired device uses a Qwen account of another computer, that use is counted on the computer whose account it is.
-- *Cached* is a part of *Sent*, not extra. It is shown only when Qwen reports it.
-- When Qwen did not report the tokens of some requests, the totals are too low, and the page says for how many.
-- *All time* begins with the oldest send still in the record when you updated to this version. Rows deleted before that are not in it. Rows dropped later still count.
+- *Cached* is a part of *Sent*, not extra. The page shows a number only when the provider reports it.
+- When a provider leaves out token counts, the totals may be too low. The page says how many requests are missing counts.
+- *All time* starts with the first recorded request for each provider. Qwen totals include earlier history where Neura still has a record. Rows dropped after Neura started keeping totals still count.
 
 For each web chat model it also estimates how much of the limit is used: `about 41-73 % (low confidence)`. Qwen has no meter for this, so it is learned from your own limits: what was sent between the end of one and the start of the next. It stays "not enough data yet" until three such periods are recorded that are within a factor of two of each other. The confidence is never above low.
 
@@ -663,6 +666,7 @@ For each web chat model it also estimates how much of the limit is used: `about 
 - **Sends**: one row for every request that asks Qwen for an answer, so a retry, a backup model, a rollover's summary and a Qwen Code attempt are rows of their own. Each has the time, account id, route, the model sent and asked for, what it was for, new chat or follow-up, whether Qwen took it, how it ended, the token counts Qwen reported (empty when it reported none, never 0), the characters sent, the project name and the request id.
 - **Limits**: one row per limit, from the first refusal until something gets through again, however often it is met in between and across restarts: a model's limit, the account's chat limit, the upload limit, the Qwen Code quota and rate limit, captchas that stopped a request, and hard blocks. With the reset time when Qwen gave one.
 - **Uploads**: the size of each file Qwen was asked to take, and whether it took it.
+- **Freebuff and local models**: for each request only the time, which of the two it was and the token counts that were reported. They are for the token totals alone: limits and estimates do not use them. After 31 days they become one row of sums per hour.
 - **Never**: message text, chat titles, file names, URLs, emails, tokens, API keys or a hash of one, and error messages. A model name that does not look like one is recorded as `(other)`. Requests with an API key of the caller's own are kept together under `api-key`, apart from your accounts, and without their limits: the record does not know which of these logins met one.
 
 Rows are kept for 180 days, and the oldest quarter is dropped sooner when the file is over 100 MB (a limit that still holds stays). The token totals of the dropped rows are kept, one row of sums per hour. A file that is damaged or in an older format is renamed to `sends.db.corrupt-<time>` and a new one is started. If it only lacks its last byte, which an earlier version could cut off on Windows, the byte is put back and nothing is lost; the file as it was stays under that name. If the file cannot be written, requests go on, one warning is logged, and what is sent meanwhile is missing from the record.
@@ -1034,7 +1038,7 @@ OpenAI clients resend the whole conversation every turn. When a request continue
 
 - Applies to `/v1/chat/completions` in the normal and search modes, without a `files` field and without an explicit `conversation_id`. Messages with images or [attached files](#file-attachments) are reused like any other; a follow-up uploads only its own. A turn that goes to a new chat with the whole history (a first request, a rejected or stalled follow-up, a full rollover) is one Qwen message, so it carries at most 5 attached documents and 5 images ([how the rest are kept](#file-attachments)); long tool results are uploaded as files outside that count, all of them, as before.
 - A new chat starts when anything earlier differs: an edited or regenerated message, another model or suffix, other tools, system prompt, project or login, a chat still busy with another request, or a chat that would grow past `QWEN_REUSE_MAX_CHARS` (default 1500000 characters) or the model's own cap.
-- **At the size limit** the conversation rolls over: the old chat is first asked for a handoff summary (the request takes that much longer, shown as `rollover` in its timing), and the new chat starts with the system messages, that summary and the latest messages, so the following turns continue the new chat. The summary may be at most 10% of the cap and 40000 characters. Attachments: the latest messages, kept word for word, keep their files and images, which are uploaded to the new chat again (within the per-message caps); the files and images of the summarized messages are not, and the summary ends with their names (`Files and images attached in the summarized part, not attached in this chat: report.pdf, an image (image/png).`), so the model knows they existed. `QWEN_PROXY_ROLLOVER=full` sends the whole history to the new chat instead, and keeps the outgrown chat in the cache as before; so does a summary that fails (an empty, too short or too long reply, a tool call, an error in the old chat, or an old chat busy with another request), with one WARNING in the log. A captcha, a block, a login failure or a rate limit during the summary turn does not fall back: the request fails with that error, like any other turn. No new summary is asked within 3 turns of the last one: a conversation that outgrows its chat again that soon gets the whole history, with a WARNING that the summary did not shrink the chat enough. `/health`'s `chat_reuse.rollovers` counts both kinds as `{summary, full}`.
+- **At the size limit** the conversation rolls over: the old chat is first asked for a handoff summary (the request takes that much longer, shown as `rollover` in its timing), and the new chat starts with the system messages, that summary and the latest messages, so the following turns continue the new chat. The summary may be at most 10% of the cap and 40000 characters. It is asked for goal and rules, decisions, the state of each file, the next step, and what was tried. That question is the one for a [change of account](ACCOUNTS.md#what-is-kept) too; it is no longer than before and still one message. Attachments: the latest messages, kept word for word, keep their files and images, which are uploaded to the new chat again (within the per-message caps); the files and images of the summarized messages are not, and the summary ends with their names (`Files and images attached in the summarized part, not attached in this chat: report.pdf, an image (image/png).`), so the model knows they existed. `QWEN_PROXY_ROLLOVER=full` sends the whole history to the new chat instead, and keeps the outgrown chat in the cache as before; so does a summary that fails (an empty, too short or too long reply, a tool call, an error in the old chat, or an old chat busy with another request), with one WARNING in the log. A captcha, a block, a login failure or a rate limit during the summary turn does not fall back: the request fails with that error, like any other turn. No new summary is asked within 3 turns of the last one: a conversation that outgrows its chat again that soon gets the whole history, with a WARNING that the summary did not shrink the chat enough. `/health`'s `chat_reuse.rollovers` counts both kinds as `{summary, full}`.
 - For a model whose context window is known, that cap is the window less its answer length (32000 when unknown) and 82000 tokens for the prompt, at two characters per token and never below 100000: about 229000 characters for `qwen3.5-omni-plus`. A model whose window is unknown is capped at 400000. The live model list is read when the server starts with a logged-in browser, so the caps use Qwen's own numbers from the first request. The log says when a chat is left for its size.
 - If Qwen rejects a follow-up before answering (any Qwen error except a login error, a captcha, a rate limit or an unknown model), the request is sent once more as a new chat with the full history. The rejected chat is forgotten at once, so even if that new chat fails too, the next request starts fresh instead of returning to it.
 - A reply from a [backup model](#backup-models-and-refusals) does not break reuse: the next request (same requested model) continues the same chat, starting from the requested model again.
@@ -1239,7 +1243,7 @@ The response's `model` stays the one you asked for; the `X-Qwen-Model` header an
 - **Which model answered.** The response's `model` is the one you asked for, so OpenAI clients stay happy. The `X-Qwen-Model` header and the extra body field `qwen_model` (in the last chunk of a stream) name the model that answered. For a stream, the header names the model answering when the stream started; `qwen_model` is the final word. Each switch is logged at WARNING.
 - Images, video and speech never go to another model or chat, and a video is sent once. An image or speech turn may be sent again after a 429, because a 429 means Qwen did not accept it.
 - **Stalls.** A turn Qwen [stalls on](#when-qwen-stalls) before any output goes to the next backup model in a new chat (reason `upstream`); with no backup left it is sent once more to the same model in a new chat (reason `stall`).
-- **At most 8 sends per request**, counting 429 retries, backups, refusal retries, moves to a new chat, a resend after a stall and the retry after a 401. Then the last error is returned, or the last reply even if it is a refusal, and a warning is logged.
+- **At most 8 sends per request**, counting 429 retries, backups, refusal retries, moves to a new chat, a resend after a stall and the retry after a 401. Only a conversation that leaves Qwen Code can take 2 more, for [a summary](ACCOUNTS.md#what-is-kept) in the web chat of the same account: 10 at the very most. Then the last error is returned, or the last reply even if it is a refusal, and a warning is logged.
 - Every request starts from the requested model again.
 
 `/health` shows `fallback: {by_reason, retries, last}` and `refusals: {seen, tool, text, retried, recovered, undo_in_chat, branch_rejected, undo_back_in}`: `branch_rejected` counts the bad-request rejections of branches in a row, and `undo_back_in` is the seconds until branching is tried again (`null` while it is on).
@@ -1438,7 +1442,7 @@ neura mcp disable remote                               # also: enable, remove NA
 
 Use the **All tools** row for the whole server or a category row for a shared prefix (e.g. `files_read` and `files_list`). **Allow all** sets access; turning it off also clears automatic approval. **Always allow all** affects only already allowed tools. Review the names before confirming. Neither includes future tools or [shares with a paired device](LOCAL.md#share-mcp-tools).
 
-When this computer is the main node, a `qwen_agent` run can use Qwen on a paired device. Its tools then run on that device, and only if Neura here knows the run and the same tools are allowed there ([MCP tools on two computers](ACCOUNTS.md#mcp-tools-on-two-computers)).
+A `qwen_agent` run can also use the [Qwen accounts of a linked computer](ACCOUNTS.md#accounts-of-another-device). Its tools then run on that device, and only if Neura here knows the run and the same tools are allowed there ([MCP tools on two computers](ACCOUNTS.md#mcp-tools-on-two-computers)).
 
 <details>
 <summary><b>Details:</b> <code>add</code> options, importing from Claude, approvals, and many tools</summary>
@@ -1512,17 +1516,32 @@ Local clients keep using `127.0.0.1`. The second listener binds only `10.77.0.5`
 
 Neura binds the private IP and checks the source CIDR; it **does not establish or verify a WireGuard tunnel**. It doesn't bind publicly or change firewall rules automatically.
 
-**Windows Firewall (Windows app only).** The app checks its own running server with the dashboard enabled and WireGuard configured. It waits for the adapter and listener. Opening **Connections → WireGuard** or choosing **Check again** doesn't enable sharing or open a port.
+**The firewall (Windows and Mac app).** The app checks its own running server with the dashboard enabled and WireGuard configured: whether the system's firewall lets your WireGuard network in to the port. The row says what it found and why. It waits for the adapter and listener. **Check again** doesn't enable sharing or open a port. Reading needs no administrator. On Windows:
 
 - **Firewall rule missing:** Open Neura if notified. If the warning isn't open, choose **Review…**. Check the proposed inbound Allow rule: the trusted source subnet, this PC's tunnel IP and current TCP port, WireGuard interface, active profile and program path. The rule persists across restarts and can also allow another app using the same Python executable and endpoint.
 - Choose **No** to leave the firewall unchanged. Choose **Yes, update port access** only if you trust every peer in that subnet. Neura rechecks the proposal and requests administrator access to add that one rule, not to change ports. Windows may show a separate User Account Control prompt for **Windows PowerShell**. Declining it makes no change.
-- **Firewall restriction** or **Firewall status unknown:** Review **Details…** if available. Neura won't override an explicit block or managed policy. Ask your administrator to check inbound rules if needed.
+- **Blocked by the firewall:** the reason names the rule. Neura won't override a block or a policy of your organisation. Windows makes a block rule when its own question about a program is declined: turn that rule off, then check again.
+- **Firewall could not be checked:** the reason says what Neura could not tell, and names the rule if one is to blame.
+- **Firewall lets some devices in:** a rule names single devices. Change that rule if others should get in.
+
+On a Mac the application firewall knows programs, not ports: **Review… → Allow** lets in everything that runs in the same Python, on every port. macOS may also ask you itself, or let a signed program in without asking. Its second filter, `pf`, is readable only for an administrator, so Neura does not check it. The Mac part was built from Apple's documentation and published output and has not been tried on a Mac yet. Linux is not checked.
 
 Neither **Firewall check passed** nor a listening address proves another device can connect. On a trusted peer, try the full dashboard URL above, not `127.0.0.1` or the pairing address.
 
 Connect directly using the private IP and port. The second listener rejects forwarded requests and foreign origins, even if the API normally allows them. Dashboard changes still need the session token and an exact same-origin `Origin` header, here `http://10.77.0.5:8090`.
 
 To switch it off, empty the setting on the dashboard, or run `neura config unset QWEN_PROXY_WIREGUARD`, and restart without `--wireguard`. To undo a Windows firewall change, separately remove the rule named in the proposal under **Windows Defender Firewall with Advanced Security → Inbound Rules**.
+
+### Ports and firewall manager
+
+A page of the dashboard that shows which ports Neura uses, whether the firewall lets other devices in, and what other programs keep open on this computer. **Off by default.** Switch it on with **Ports and firewall manager** in the Neura app's window or menu, or with `neura config set NEURA_PORT_MANAGER on`. It counts at once. It works only in the dashboard on this computer itself, never over WireGuard or from a phone. Another device neither sees nor changes the switch on the dashboard. But a device that you trust with the [whole dashboard](#wireguard) can add an MCP server, and that is a program that runs on this computer as you: it could switch the manager on, too. Changing the firewall still needs an administrator's answer at this computer.
+
+- **Neura's ports:** what each is for, who can reach it, which program holds it if it is taken, and the rule that decides. A local model server that also listens for other devices is shown as such. **Allow** makes one rule for exactly this program, port, address and your WireGuard network.
+- **Other open doors:** programs that listen for other devices, and rules that let something in. **Block from other computers** makes one rule for one program and port (on a Mac: for the whole program). On Windows a rule can be turned off and on, or cut down to your WireGuard network or your local network. Neura deletes no rule of another program, ends no program and changes no program's own port.
+- **Every change** first says what it does and what may stop working. Then Windows or macOS asks for an administrator. If you say no, nothing changes. Afterwards Neura reads the firewall again and says what it found. **Undo** puts an entry back exactly as it was, also after a restart. Before that it says what the entry does now and what it will do. If somebody else changed the entry since, Neura says so and leaves it.
+- Rules of your organisation, of another account on this computer and those that Windows needs for the network itself are shown without a button.
+
+Only TCP ports are listed. What Neura changed is kept in `firewall-changes.json` in its data folder. Every program that runs as you can write that file, so Neura believes nothing in it: read what the question says before you agree, for an Undo too. If the file cannot be read, Neura offers no Undo and changes nothing until you move the file that it names to another folder.
 
 ### Request checks
 
@@ -1618,7 +1637,7 @@ Grouped as on the dashboard's Settings tab. Click a group to open it.
 | Variable | Default | Meaning |
 |---|---|---|
 | `QWEN_CODE_MODE` | `off` | The [Qwen Code route](#qwen-code-route): `off`, `explicit` (only `code/<model>` ids), `prefer` (Qwen Code first while the weekly Agent limit is above `QWEN_CODE_RESERVE`) or `fallback` (only while the web route has a captcha or a block) |
-| `QWEN_CODE_RESERVE` | `20` | % of the weekly Agent limit the Qwen Code route leaves for you; at or below it turns stay on the web route |
+| `QWEN_CODE_RESERVE` | `20` | % of the weekly Agent limit the Qwen Code route leaves for you; at or below it turns stay on the web route. One exception: a conversation too long for where it goes next may take [one summary](ACCOUNTS.md#what-is-kept) from it (`QWEN_PROXY_HANDOFF=off` stops that) |
 | `QWEN_CODE_MODELS` | `qwen4-max,qwen3.8-max,qwen3.8-flash` | Models the Qwen Code route takes: `id`, or `web-id=code-id` to send one model as another |
 | `QWEN_CODE_CACHE` | `on` | [Prompt caching](#qwen-code-route) on the Qwen Code route: `on` sends Qwen Code's `cache_control` markers, `off` sends the messages as they came |
 | `QWEN_CODE_DEDUPE` | `off` | [Duplicate tool results](#qwen-code-route) on the Qwen Code route: `on` sends a tool result of 2000+ characters that repeats an earlier one exactly as a short pointer to that one, when the earlier one can be named unambiguously (else whole); `off` sends it whole and only counts it |
@@ -1688,7 +1707,7 @@ These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warni
 | `QWEN_PROXY_ROTATE_RETURN` | `0` | Bring a conversation that moved back to the group's first account once no limit of that account is known any more, with your next message (never between a tool call and its result); its whole history is then sent again. Only with `QWEN_PROXY_ROTATE_ORDER=list` |
 | `QWEN_PROXY_ROTATE_RESERVE` | `1` | `QWEN_CODE_RESERVE` counts as a limit, so the next account is used before anyone's reserve |
 | `QWEN_PROXY_ROTATE_BACKUP_DEVICES` | `1` | Also try the backup model on other devices, and on this computer's other accounts, when it is out here too. Needs a backup model and a web account of another device in the list |
-| `QWEN_PROXY_HANDOFF` | `auto` | A conversation too long for the account that a limit sends it to, or for a smaller [backup model](#backup-models-and-refusals), goes on there with a summary of its earlier part. `auto` = `summarize` for a turn that has another account of its group to go to while `QWEN_PROXY_ROTATE` is on, else `off`. `summarize` also works with one account, for a smaller backup model. `off` = it stays and gets the limit error, or goes to the backup model as it is. Needs `QWEN_REUSE_CHATS` |
+| `QWEN_PROXY_HANDOFF` | `auto` | A conversation too long for the account that a limit sends it to, or for a smaller [backup model](#backup-models-and-refusals), goes on there with a summary of its earlier part. [Who writes it](ACCOUNTS.md#what-is-kept): the old account if it can, with one message also from `QWEN_CODE_RESERVE`. `auto` = `summarize` for a turn that has another account of its group to go to while `QWEN_PROXY_ROTATE` is on, else `off`. `summarize` also works with one account, for a smaller backup model. `off` = it stays and gets the limit error, or goes to the backup model as it is. Needs `QWEN_REUSE_CHATS` |
 
 </details>
 
@@ -1773,6 +1792,7 @@ These settings are for [groups of accounts](ACCOUNTS.md#groups). Read the [warni
 | `QWEN_PORT` | `8090` | Port. Only while it is not set anywhere, a busy 8090 moves to the next free port up to 8190; `0` lets the system pick a free port |
 | `QWEN_HOST` | `127.0.0.1` | Primary bind address (see [Security](#security)) |
 | `QWEN_PROXY_WIREGUARD` | empty (off) | Private IP/CIDR string for a second [WireGuard](#wireguard) listener on the same port, e.g. `10.77.0.5/24`. Restart required |
+| `QWEN_PROXY_PORT_MANAGER` | `0` | `1`: the [ports and firewall manager](#ports-and-firewall-manager) on this computer's own dashboard. Switched in the app's window or with `config set`, never on the dashboard; counts at once |
 | `QWEN_PUBLIC_URL` | none | Base URL shown in the banner when the server sits behind another proxy; its host is also allowed |
 | `QWEN_PROXY_ALLOWED_HOSTS` | none | Extra `Host` header values the server answers, comma-separated (`name` or `name:port`; `*` = any) |
 | `QWEN_PROXY_ALLOWED_ORIGINS` | none | Web page origins allowed besides loopback, comma-separated (`*` = any) |

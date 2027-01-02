@@ -1,15 +1,18 @@
 // Accounts tab: the Qwen accounts with their state and limits, adding, signing in and removing them, the groups that let
-// them stand in for each other, and the recent moves. An older server cannot add or sign in (its accounts have no
-// `signin`): the page then gives the exact command.
+// them stand in for each other, and the recent moves. An account of another computer is a row like the others, with `device`.
+// An older server cannot add or sign in (its accounts have no `signin`): the page then gives the exact command.
 
-import { KINDS, TERMS, accountState, limitText, limitsOf, listOf, rowsOf, unusedCode } from "./account_state.js";
+import { KINDS, TERMS, accountState, isLink, limitText, limitsOf, listOf, rowsOf, unusedCode } from "./account_state.js";
 import { get, post, put, patch, del, seg } from "./api.js";
+import { MODES } from "./code.js";
 import { el, setText, stateBox, badge, none, toggle, copyButton, poller, fmtTime, fmtFull, fill, plural } from "./dom.js";
 import { openDialog, field } from "./dialog.js";
+import { shareOf } from "./estimate.js";
 import { icon } from "./icons.js";
+import { createLink, numberNode, sameQuestion } from "./link.js";
 import { createPairedQwen } from "./paired_qwen.js";
 import { clockText, liveText, pauseLive, resumeLive } from "./limits.js";
-import { createNodes, merged } from "./nodes.js";
+import { createNodes } from "./nodes.js";
 import { DEFAULT, ROTATE, eventText, learn, nameOf, noteText } from "./rotation.js";
 import { askedText, failureText, fromCodeLogin, isWaiting, signinSteps, stateText, where } from "./signin.js";
 import { CAPTCHA_WAIT, CODE_MODE, createSwap } from "./swap.js";
@@ -29,9 +32,35 @@ const CAPTCHA = {
   now: "On a captcha a turn moves at once.",
 };
 
-// The order of requests in no group, once an account of another device is in it.
-const NO_GROUP = { name: "", browser: [DEFAULT], code: [DEFAULT], projects: [] };
+// Why an account of another computer cannot be used, when the server has no sentence of its own.
+const AWAY = {
+  __proto__: null,
+  waiting: (name) => `Waiting for ${name}: choose Allow there.`,
+  missing: (name) => `It is not there yet on ${name}.`,
+  offline: (name) => `${name} does not answer. Wake it and start Neura there.`,
+  not_granted: (name) => `${name} no longer lets this computer use this account.`,
+  unsupported: (name) => `Update Neura on ${name}.`,
+  unpaired: (name) => `${name} does not know this computer any more.`,
+  denied: (name) => `${name} did not allow it. Ask the person there, then choose Ask again.`,
+  expired: (name) => `No answer from ${name}.`,
+};
 
+/**
+ * Which requests a linked Qwen Code account gets, for each QWEN_CODE_MODE but off. `known`: whether its weekly Agent limit is; an account
+ * without it is passed over for everything but code/ models.
+ */
+const CODE_USE = {
+  __proto__: null,
+  explicit: () => "Used only for code/ models. Other requests go to the web chat.",
+  prefer: (known) => (known ? "Requests go to Qwen Code before the web chat, in the order of its list. This account stops taking them when its weekly Agent limit is down to the reserve; code/ models still use it."
+    : "Qwen Code goes first, but the weekly Agent limit of this account is not known now, so only code/ models use it."),
+  fallback: (known) => (known ? "Used for code/ models, and for other requests only while the web chat is blocked or waits for a captcha."
+    : "Used only for code/ models now. It can stand in for a blocked web chat once its weekly Agent limit is known."),
+};
+
+/** The order of requests in no group; the server only lists it once an account of another computer is in it. */
+const looseOf = (data) => (data.loose ? { name: "", browser: listOf(data.loose.browser), code: listOf(data.loose.code), projects: [] } : null);
+const can = (account, action) => listOf(account.actions).includes(action);
 const groupBody = (group) => ({ browser: listOf(group.browser), code: listOf(group.code), projects: listOf(group.projects), other_projects: Boolean(group.other_projects) });
 const quoted = (name) => (/\s/.test(name) ? `"${name}"` : name);
 
@@ -91,13 +120,15 @@ function addSteps() {
   return { node: el("div", { class: "account-add" }, f.node, steps), focus: name };
 }
 
-export function createAccounts(panel, { openSettings = null } = {}) {
+/** `link`: what link.js made for the whole page. `codeChanged()`: QWEN_CODE_MODE was changed here. */
+export function createAccounts(panel, { openSettings = null, link = createLink(), codeChanged = () => {} } = {}) {
   const updated = el("span", { class: "muted small num" });
-  const paired = createPairedQwen();
+  const paired = createPairedQwen({ changed: () => nodes.redraw() });
   const refresh = el("button", { class: "btn", type: "button", text: "Refresh", onclick() {
     load({ asked: true });
     paired.refresh();
     nodes.refresh();
+    link.load();
   } });
   const add = el("button", { class: "btn", type: "button", text: "Add account", hidden: true, "data-key": "add", "aria-haspopup": "dialog", onclick: openAdd });
   const message = el("div", { class: "inline-note toolbar-gap", role: "status" });
@@ -114,9 +145,10 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       el("span", { class: "spacer" }), updated, el("div", { class: "toolbar" }, add, refresh)),
     message, notice, state.node, content, paired.node);
 
-  const nodes = createNodes({ drawn: devicesChanged, mode: () => swap.value(CODE_MODE) });
+  const nodes = createNodes({ link, drawn: () => paired.learn(nodes.permitted()), mode: () => codeMode ?? swap.value(CODE_MODE), chats: paired.shared });
   const swap = createSwap({ saved: load, loaded: redraw, backup: nodes.backup, openSettings });
-  content.append(nodes.top, lead, swap.node, mine, nodes.remote, nodes.permits, rest);
+  content.append(nodes.top, lead, swap.node, mine, rest, nodes.permits);
+  link.watch((wrote) => wrote && polling.now());
 
   let data = null;
   let drawn = "";
@@ -126,8 +158,11 @@ export function createAccounts(panel, { openSettings = null } = {}) {
   let shownRead = 0; // the latest read that is drawn
   let problem = null; // { key, text }: a refused change, shown where it was made
   let codeLogin = null; // GET /code `login`: the default Qwen Code login under way
+  let codeMode = null; // QWEN_CODE_MODE as GET /code has it; null: not known
   let progress = null; // the open dialog that follows a new account: { draw, focusOn }
-  let waits = false; // whether the last answer, drawn or not, has a sign-in under way
+  let waits = false; // whether the last answer, drawn or not, has a sign-in or a link under way
+  let visible = false;
+  const arrived = new Set(); // accounts of other computers that came while this page was open
   const wantsCode = new Set(); // new browser accounts that get Qwen Code once they are signed in
   const projects = new Map(); // request id -> its project, for the moves
 
@@ -140,19 +175,84 @@ export function createAccounts(panel, { openSettings = null } = {}) {
   const byButton = () => everyone().some((account) => "signin" in account);
   const untrusted = () => Boolean(data.error) && !data.configured;
   // The server keeps how a sign-in ended for 10 minutes only.
+  const underWay = (account) => isWaiting(account) || ["waiting", "confirm"].includes(account.device?.state);
   const signedIn = (account) => account.signin?.state === "confirmed" || (account.signed_in === true && !isWaiting(account));
   const twinOf = (account) => all("code").find((code) => code.linked_browser === account.id);
-  const alone = () => !nodes.active() && !groups().length && !KINDS.some((kind) => all(kind).some((account) => !account.default));
+  const linking = () => everyone().some(isLink);
+  const alone = () => !groups().length && !everyone().some((account) => !account.default && !isLink(account));
   const accountOf = (kind, id) => all(kind).find((account) => account.id === id);
   // Whether a group has a second account that is on, as rotation.moving_groups says it.
-  const canMove = () => [...groups(), NO_GROUP].some((group) => KINDS.some((kind) => {
-    const far = nodes.members(group.name || null, kind).length;
-    return (group.name || far) && far + listOf(group[kind]).filter((id) => accountOf(kind, id)?.enabled).length > 1;
-  }));
+  const canMove = () => [...groups(), looseOf(data)].some((group) => group && KINDS.some((kind) => listOf(group[kind]).filter((id) => accountOf(kind, id)?.enabled).length > 1));
   const errorFor = (key) => (problem?.key === key ? el("div", { class: "inline-error", role: "alert", text: problem.text }) : null);
 
   const act = (text, key, onclick, { primary = false, label = null } = {}) => el("button", { class: `btn btn-small${primary ? " btn-primary" : ""}`, type: "button", text,
     "aria-label": label, "data-key": key, disabled: saving > 0, onclick });
+
+  /** The same for an account of another computer, where the window opens and a person has to be. */
+  function signinAfar(kind, account) {
+    const key = `${kind}:${account.id}`;
+    const there = account.device.name;
+    if (isWaiting(account)) {
+      return [el("p", { text: `A sign-in window is open on ${there}. Sign in there.` }),
+        can(account, "signin_cancel") && el("div", { class: "toolbar" }, act("Cancel", `${key}:cancel`, () => stopSignIn(kind, account), { label: `Cancel the sign-in to ${nameOf(account.id)}` }))];
+    }
+    const [words] = accountState(account);
+    if (words === "Chrome not running") return el("p", { text: `Its Chrome opens by itself on ${there} when a request needs it.` });
+    if (words !== "needs sign-in" && words !== "sign-in not confirmed") return null;
+    const why = account.signin?.state === "failed" ? `On ${there}: ${failureText(kind, { ...account, signin: { ...account.signin, message: null, asked_by: there } })[0]} ` : "";
+    if (!can(account, "signin")) return el("p", { text: `${why}${kind === "code" ? `Log in to Qwen Code on ${there}: Overview → Log in to Qwen Code.` : `Sign in to Qwen on ${there}.`}` });
+    return [el("p", { text: `${why}The sign-in window opens on ${there}, so somebody has to be there.` }),
+      el("div", { class: "toolbar" }, act(`Sign in on ${there}`, `${key}:start`, () => signIn(kind, account), { primary: true, label: `Sign in to ${nameOf(account.id)} on ${there}` }))];
+  }
+
+  const takesCode = (kind, account) => kind === "code" && account.enabled !== false && !isLink(account) && (!account.device || account.device.state === "online")
+    && !isWaiting(account) && !["not logged in", "needs sign-in", "sign-in not confirmed"].includes(accountState(account)[0]);
+  /** A Qwen Code account with nothing in its way but that Qwen Code is off on this computer, as it is at first. */
+  const isIdle = (kind, account) => codeMode === "off" && takesCode(kind, account);
+
+  function idlePart(kind, account) {
+    const key = `${kind}:${account.id}:mode`;
+    const [name, means] = MODES.prefer;
+    return el("div", { class: "account-join" }, el("p", { text: "Qwen Code is off on this computer, so this account is not used yet." }),
+      (account.device ? can(account, "toggle") : byButton() && !untrusted()) && [
+        el("p", { text: `This button sets “${name}”: ${means[0].toLowerCase()}${means.slice(1)} You can choose something else in Overview.` }),
+        el("div", { class: "toolbar" }, act("Switch it on", key, () => switchCodeOn(key), { primary: Boolean(account.device), label: `Switch Qwen Code on, to use ${nameOf(account.id)}` }))],
+      errorFor(key));
+  }
+
+  /** When a linked Qwen Code account is used, or nothing where something else on its card says why it is not. */
+  function codeUse(account) {
+    const listed = account.group || listOf(data.loose?.code).includes(account.id);
+    if (!takesCode("code", account) || codeMode === "off" || !listed) return "";
+    return `${CODE_USE[codeMode]?.(typeof account.weekly_left_pct === "number") ?? "When it is used is set in Overview, under Qwen Code."} `;
+  }
+
+  /** What an account of another computer needs, and where: one sentence and at most one thing to press first. */
+  function afarPart(kind, account) {
+    const { name, state, number, seen, note } = account.device;
+    const key = `${kind}:${account.id}`;
+    const sentence = note ?? AWAY[state]?.(name);
+    if (state === "confirm") return [sameQuestion(account.device, (same) => confirmLink(kind, account, same), { key, off: saving > 0 }),
+      can(account, "cancel") && el("p", {}, el("button", { class: "btn-link", type: "button", text: "Cancel the link", "aria-label": `Cancel the link with ${name}`, "data-key": `${key}:cancel`, disabled: saving > 0, onclick: () => dropLink(kind, account) })), errorFor(key)];
+    if (state !== "online") {
+      const buttons = [can(account, "ask_again") && act("Ask again", `${key}:again`, () => askAgain(kind, account), { primary: true, label: `Ask ${name} again` }),
+        can(account, "cancel") && act("Cancel the link", `${key}:cancel`, () => dropLink(kind, account), { label: `Cancel the link with ${name}` }),
+        isLink(account) && can(account, "remove") && act("Remove", `${key}:remove`, () => dropLink(kind, account), { label: `Remove ${account.label ?? name}` })].filter(Boolean);
+      return [el("p", { class: "account-away", text: sentence ?? `${name} cannot be used now.` }),
+        state === "waiting" && number && el("div", { class: "link-same" }, numberNode(number), el("p", { text: `Neura asks at the top of its page on ${name}. Check that it shows this number.` })),
+        state === "offline" && seen && el("p", { text: `Last seen ${clockText(seen)}.` }),
+        buttons.length > 0 && el("div", { class: "toolbar" }, buttons)];
+    }
+    const shares = rowsOf(account.estimate).map((item) => [item.model, shareOf(item)]).filter(([, share]) => share);
+    return [arrived.has(account.id) && el("p", { class: "signin-ok" }, icon("check", { size: 16 }), "Added."),
+      note && el("p", { class: "account-away", text: note }),
+      limitsOf(account).some((limit) => limit.kind === "captcha") && el("p", { class: "account-away", text: `A captcha waits on ${name}. Solve it there, or on your phone from ${name}'s own address.` }),
+      account.enabled !== false && signinAfar(kind, account),
+      isIdle(kind, account) ? idlePart(kind, account) : arrived.has(account.id) ? standPart(kind, account) : joinPart(kind, account),
+      shares.length > 0 && el("p", { class: "inline-note", text: `Chat limit used, estimated there from what Neura sent: ${shares.map(([model, share]) => `${model} ${share.words}`).join(", ")}.` }),
+      el("p", { class: "inline-note", text: kind === "code" ? `${codeUse(account)}Its login stays on ${name}.`
+        : `Its login and its chats stay on ${name}. Projects with files are not sent to it.` })];
+  }
 
   /** The sign-in of an account: its steps, why it failed, or the button that starts it. The same on its card and in the dialog. */
   function signinPart(kind, account) {
@@ -189,26 +289,28 @@ export function createAccounts(panel, { openSettings = null } = {}) {
   }
 
   /** Whom the accounts of a group stand in for, seen from a further one. */
-  function others(group, id = null) {
-    const rest = listOf(group?.browser).filter((other) => other !== id);
-    return !group ? DEFAULT : rest.length === 1 ? nameOf(rest[0]) : `another account of group ${group.name}`;
+  function others(group, id = null, kind = "browser") {
+    const rest = listOf(group?.[kind]).filter((other) => other !== id);
+    return !group ? DEFAULT : rest.length === 1 ? nameOf(rest[0]) : group.name ? `another account of group ${group.name}` : "another account";
   }
 
-  /** For a browser account that no group uses yet: the one step that is left. */
-  function joinPart(account) {
-    if (account.default || account.group || account.enabled === false || accountState(account)[0] === "needs sign-in") return null;
-    const key = `browser:${account.id}`;
+  /** For an account that no group uses yet: the one step that is left. */
+  function joinPart(kind, account) {
+    if (account.default || account.group || listOf(data.loose?.[kind]).includes(account.id) || account.enabled === false || accountState(account)[0] === "needs sign-in") return null;
+    if (account.device && !can(account, "toggle")) return null; // somebody who may only look
+    const key = `${kind}:${account.id}`;
     return el("div", { class: "account-join" },
       el("p", { text: `Let it take over when ${others(homeGroup(groups()))} meets a limit? Until then only requests that name it use it. ${TERMS}` }),
       el("div", { class: "toolbar" }, act("Let it take over", `${key}:join`, () => direct(key, `${key}:join`, () => takeOver(account),
-        () => `${nameOf(account.id)} is in group ${accountOf("browser", account.id)?.group}.`), { label: `Let ${nameOf(account.id)} take over at a limit` })));
+        () => `${nameOf(account.id)} is in group ${accountOf(kind, account.id)?.group}.`), { label: `Let ${nameOf(account.id)} take over at a limit` })));
   }
 
   function todo(kind, account) {
+    if (account.device) return afarPart(kind, account);
     const [words] = accountState(account);
     if (untrusted()) return words === "needs sign-in" ? [el("p", { text: "Sign in from the computer where Neura runs." })] : null;
     if (byButton()) {
-      const parts = [signinPart(kind, account), kind === "browser" && !isWaiting(account) ? joinPart(account) : null].filter(Boolean);
+      const parts = [signinPart(kind, account), kind === "browser" && !isWaiting(account) ? joinPart(kind, account) : null, isIdle(kind, account) ? idlePart(kind, account) : null].filter(Boolean);
       return parts.length ? parts : null;
     }
     if (words === "needs sign-in") {
@@ -227,12 +329,14 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     const key = `${kind}:${account.id}`;
     const name = account.label ?? account.id;
     const isDefault = Boolean(account.default);
-    const enabled = isDefault ? null : toggle(`Use ${name}`, account.enabled !== false, () => switchAccount(kind, account, enabled.checked), { "data-key": `${key}:on`, disabled: saving > 0 });
+    const { device } = account;
+    const may = (action) => (device ? can(account, action) && !isLink(account) : !isDefault);
+    const enabled = !may("toggle") ? null : toggle(`Use ${name}`, account.enabled !== false, () => switchAccount(kind, account, enabled.checked), { "data-key": `${key}:on`, disabled: saving > 0 });
     const facts = [
-      account.group ? `Group ${account.group}` : groups().length ? "In no group" : null,
+      account.group ? `Group ${account.group}` : groups().length && !(device && isLink(account)) ? "In no group" : null,
       isDefault && !alone() ? "Your first login, always on" : null,
-      kind === "code" && !isDefault ? loginText(account) : null,
-      typeof account.weekly_left_pct === "number" ? `Weekly Agent limit: ${Math.round(account.weekly_left_pct)}% left, as Qwen reports it` : null,
+      kind === "code" && !isDefault && !device ? loginText(account) : null,
+      typeof account.weekly_left_pct === "number" ? `Weekly Agent limit: ${Math.round(account.weekly_left_pct)}% left, as Qwen reports it` : kind === "code" && device?.state === "online" ? "Weekly Agent limit: not known" : null,
     ];
     const limits = limitsOf(account);
     const steps = todo(kind, account);
@@ -240,22 +344,23 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     const error = errorFor(key);
     return el("article", { class: `server${account.enabled === false ? " is-disabled" : ""}`, tabindex: "-1", "aria-label": `Account ${name}`, "data-card": key },
       el("div", { class: "server-head" },
-        el("div", { class: "server-title" }, el("h4", { class: "server-name", text: name }), badge(...accountState(account))),
-        isDefault ? null : el("div", { class: "server-side" },
-          el("label", { class: "check" }, enabled, el("span", { class: "small", text: account.enabled === false ? "Off" : "On" })),
-          accountState(account)[0] === "not checked yet" ? el("button", { class: "btn btn-small", type: "button", text: "Sign in", "aria-label": `Sign in to ${name}`, "data-key": `${key}:start`, disabled: saving > 0,
+        el("div", { class: "server-title" }, el("h4", { class: "server-name", text: name }), badge(...accountState(account)),
+          device && el("span", { class: "badge badge-outline device-badge" }, icon("monitor", { size: 12 }), el("span", { class: "visually-hidden", text: "on the computer " }), el("bdi", { text: device.name }))),
+        isDefault || device && !["toggle", "rename", "remove"].some(may) ? null : el("div", { class: "server-side" },
+          enabled && el("label", { class: "check" }, enabled, el("span", { class: "small", text: account.enabled === false ? "Off" : "On" })),
+          !device && accountState(account)[0] === "not checked yet" ? el("button", { class: "btn btn-small", type: "button", text: "Sign in", "aria-label": `Sign in to ${name}`, "data-key": `${key}:start`, disabled: saving > 0,
             onclick: () => (byButton() ? signIn(kind, account) : openLogin(account)) }) : null,
-          el("button", { class: "btn btn-small", type: "button", text: "Rename", "aria-label": `Rename ${name}`, "data-key": `${key}:rename`, onclick: () => openRename(kind, account) }),
-          el("button", { class: "btn btn-small", type: "button", text: "Remove", "aria-label": `Remove ${name}`, "data-key": `${key}:remove`, onclick: () => (byButton() ? openRemove : openRemoveCommands)(kind, account) })),
+          may("rename") && el("button", { class: "btn btn-small", type: "button", text: "Rename", "aria-label": `Rename ${name}`, "data-key": `${key}:rename`, onclick: () => openRename(kind, account) }),
+          may("remove") && el("button", { class: "btn btn-small", type: "button", text: "Remove", "aria-label": `Remove ${name}`, "data-key": `${key}:remove`, onclick: () => (device ? openRemoveAfar : byButton() ? openRemove : openRemoveCommands)(kind, account) })),
         el("div", { class: "server-meta" }, facts.map((fact) => fact && el("span", { text: fact })),
-          isDefault ? null : el("span", { class: "mono", text: account.id }))),
+          isDefault || device ? null : el("span", { class: "mono", text: account.id }))),
       limits.length || doubt || steps || error ? el("div", { class: "server-body account-body" },
         doubt && el("p", { text: doubt[0].toUpperCase() + doubt.slice(1) }),
-        limitList(account), steps, error) : null);
+        limitList(account), steps, device?.state === "confirm" ? null : error) : null);
   }
 
   function limitList(account) {
-    const limits = limitsOf(account);
+    const limits = limitsOf(account).filter((limit) => !(account.device && limit.kind === "captcha")); // said with where it waits
     return limits.length ? el("ul", { class: "account-limits" }, limits.map((limit) => el("li", {}, liveText((now) => limitText(limit, now))))) : null;
   }
 
@@ -267,36 +372,34 @@ export function createAccounts(panel, { openSettings = null } = {}) {
 
   /** Qwen Code for the browser accounts that have none yet. */
   function codeOffers() {
-    const free = all("browser").filter((account) => !account.default && account.enabled !== false && !isWaiting(account) && accountState(account)[0] !== "needs sign-in" && !twinOf(account));
+    const free = all("browser").filter((account) => !account.default && !account.device && account.enabled !== false && !isWaiting(account) && accountState(account)[0] !== "needs sign-in" && !twinOf(account));
     return free.length ? el("div", { class: "toolbar account-after" }, free.map((account) => act(`Use Qwen Code with ${nameOf(account.id)}`, `browser:${account.id}:code`, () => addCode(account, `browser:${account.id}:code`)))) : null;
   }
 
-  const orderOf = (group, kind) => merged(listOf(group[kind]), nodes.members(group.name || null, kind));
-
   function orderList(group, kind) {
-    const list = orderOf(group, kind);
+    const list = listOf(group[kind]);
     if (!list.length) return el("div", {}, el("h5", { class: "subhead", text: ORDER_TITLE[kind] }), none("no account"));
-    return el("div", {}, el("h5", { class: "subhead", text: ORDER_TITLE[kind] }), el("ol", { class: "order-list" }, list.map(({ id, member }, index) => {
-      const account = member ? null : accountOf(kind, id);
+    return el("div", {}, el("h5", { class: "subhead", text: ORDER_TITLE[kind] }), el("ol", { class: "order-list" }, list.map((id, index) => {
+      const account = accountOf(kind, id);
       const name = nameOf(id);
       const button = (step, word, iconName, off) => el("button", { class: "icon-btn icon-btn-sm", type: "button", disabled: off || saving > 0, "data-key": `${group.name}:${kind}:${id}:${word}`,
         "aria-label": `Move ${name} ${word}`, title: `Move ${word}`, onclick: () => reorder(group, kind, index, step) }, icon(iconName, { size: 16 }));
       return el("li", {}, el("span", { class: "order-n num", "aria-hidden": "true", text: index + 1 }), el("span", { class: "order-name", text: name }),
-        member ? badge(...nodes.stateOf(member)) : account ? badge(...accountState(account)) : badge("removed", "outline"),
+        account ? badge(...accountState(account)) : badge("removed", "outline"),
         list.length > 1 ? el("span", { class: "order-move" }, button(-1, "up", "up", index === 0), button(1, "down", "down", index === list.length - 1)) : null);
     })));
   }
 
-  /** The order of requests in no group; only with an account of another device in it there is one. */
   function looseCard() {
-    const kinds = KINDS.filter((kind) => nodes.members(null, kind).length);
+    const loose = looseOf(data);
+    const kinds = KINDS.filter((kind) => loose?.[kind].some((id) => accountOf(kind, id)?.device));
     if (!kinds.length) return null;
     const taker = groups().find((group) => group.other_projects);
     return el("article", { class: "server", tabindex: "-1", "aria-label": "Requests in no group", "data-card": "group:" },
       el("div", { class: "server-head" }, el("div", { class: "server-title" }, el("h4", { class: "server-name", text: "Requests in no group" }))),
       el("div", { class: "server-body" }, errorFor("group:"),
         taker ? el("p", { class: "inline-note", text: `Group ${taker.name} takes every request that is in no other group, so nothing comes here now.` }) : null,
-        el("div", { class: "group-orders" }, kinds.map((kind) => orderList(NO_GROUP, kind)))));
+        el("div", { class: "group-orders" }, kinds.map((kind) => orderList(loose, kind)))));
   }
 
   function groupCard(group) {
@@ -345,11 +448,12 @@ export function createAccounts(panel, { openSettings = null } = {}) {
 
   function solo() {
     if (byButton()) {
-      inline ??= addForm({ dialog: panel, setBusy() {}, close() {} });
+      inline ??= addParts({ dialog: panel, setBusy() {}, close() {} });
+      if (visible) inline.find.start();
       return el("section", { class: "card section", "aria-labelledby": "second-account" },
         el("h3", { id: "second-account", text: "Add a second account" }),
         el("p", { class: "lead", text: "One account is all you need. With a second one you can keep projects apart, or let it take over when the other meets a limit." }),
-        el("div", { class: "account-add" }, inline.node, el("div", { class: "toolbar" }, inline.save)));
+        el("div", { class: "account-add" }, inline.node));
     }
     return el("section", { class: "card section", "aria-labelledby": "second-account" },
       el("h3", { id: "second-account", text: "One account is all you need" }),
@@ -381,18 +485,19 @@ export function createAccounts(panel, { openSettings = null } = {}) {
         el("div", { class: "state-text", text: data.error }),
         el("div", { class: "state-text", text: "Fix the file, or delete it and restart Neura to go on without added accounts. Nothing can be changed here until then." }))];
     }
-    return alone() ? [] : [rotationLine()];
+    return [data.devices_error && el("div", { class: "callout", role: "note", text: data.devices_error }), alone() ? null : rotationLine()];
   }
 
   function sections() {
     if (data.error) return [];
     const moves = rowsOf(data.moves);
-    add.hidden = alone();
+    add.hidden = alone() && !linking();
     const terminal = byButton() ? el("p", { class: "muted small section" }, "If you prefer a terminal, ", el("code", { text: "neura accounts --help" }), " lists the same as commands.") : null;
     const recent = moves.length || !alone() ? el("section", { class: "section", "aria-labelledby": "account-moves" },
       el("h3", { id: "account-moves", text: "Recent moves" }),
       moves.length ? el("ul", { class: "move-list card" }, moves.map(moveItem)) : el("p", { class: "muted small", text: "None since Neura started." })) : null;
-    if (alone()) return [solo(), recent, terminal];
+    // While a link waits, its card is the one thing to look at.
+    if (alone()) return [linking() ? null : solo(), recent, terminal];
     const loose = looseCard();
     return [el("section", { class: "section", "aria-labelledby": "account-groups" },
         el("div", { class: "section-head" }, el("h3", { id: "account-groups", text: "Groups" }), el("span", { class: "spacer" }),
@@ -405,7 +510,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
   }
 
   function columns() {
-    const code = alone() ? all("code").filter((account) => !unusedCode(account)) : all("code");
+    const code = alone() ? all("code").filter((account) => !unusedCode(account) || isWaiting(account)) : all("code");
     return el("div", { class: `account-columns${code.length ? "" : " is-single"}` },
       accountColumn("browser", "Browser accounts", all("browser")),
       code.length ? accountColumn("code", "Qwen Code accounts", code) : null);
@@ -415,8 +520,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
 
   function render() {
     learn(data);
-    const far = [...groups(), NO_GROUP].map((group) => KINDS.map((kind) => nodes.members(group.name || null, kind).map((member) => [member, nameOf(member.id), nodes.stateOf(member)])));
-    const shape = JSON.stringify([data, problem, saving > 0, rowsOf(data.moves).map((entry) => projects.get(entry.request_id) ?? null), far, nodes.active(), swap.value(CAPTCHA_WAIT)]);
+    const shape = JSON.stringify([data, problem, saving > 0, rowsOf(data.moves).map((entry) => projects.get(entry.request_id) ?? null), [...arrived], swap.value(CAPTCHA_WAIT), codeMode]);
     if (shape === drawn) return;
     drawn = shape;
     // The rows are rebuilt: the control that had the focus gets it back.
@@ -446,7 +550,12 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     data = next;
     const own = all("code").find((account) => account.default);
     if (own && "signin" in own) own.signin ??= fromCodeLogin(codeLogin);
-    waits = everyone().some(isWaiting);
+    waits = everyone().some(underWay);
+    for (const account of everyone()) if (account.device && !isLink(account) && before.size && !KINDS.some((kind) => before.has(`${kind}:${account.id}`))) arrived.add(account.id);
+    if (!asked && everyone().some((account) => account.device)) {
+      asked = true;
+      swap.load(); // the order in words depends on two settings
+    }
     nodes.learn(next);
     render();
     progress?.draw();
@@ -458,7 +567,8 @@ export function createAccounts(panel, { openSettings = null } = {}) {
         const at = account.signin?.state;
         // One that was asked for here was said by its button.
         const news = ["confirmed", "failed"].includes(at) || isWaiting(account) && account.signin.asked_by && !isWaiting({ signin: { state: before.get(`${kind}:${account.id}`) } });
-        if (news && before.has(`${kind}:${account.id}`) && before.get(`${kind}:${account.id}`) !== at) setText(message, stateText(kind, account));
+        if (news && before.has(`${kind}:${account.id}`) && before.get(`${kind}:${account.id}`) !== at) setText(message, account.device ? afarText(account) : stateText(kind, account));
+        if (arrived.has(account.id) && !before.has(`${kind}:${account.id}`)) setText(message, `${account.device.name} is added.`);
       }
     }
     continueWithCode();
@@ -466,15 +576,11 @@ export function createAccounts(panel, { openSettings = null } = {}) {
 
   let asked = false; // whether the settings were read for the order in words
 
-  /** The devices answered, or where their accounts are used is another now. */
-  function devicesChanged() {
-    paired.learn(nodes.permitted());
-    if (nodes.active() && !asked) {
-      asked = true;
-      swap.node.open = true;
-      swap.load();
-    }
-    redraw();
+  /** How a sign-in on another computer stands, for a screen reader. */
+  function afarText(account) {
+    const there = account.device.name;
+    if (isWaiting(account)) return `A sign-in window is open on ${there}.`;
+    return account.signin?.state === "confirmed" ? `${nameOf(account.id)} is signed in.` : `The sign-in on ${there} did not work.`;
   }
 
   function redraw() {
@@ -508,15 +614,17 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     if (!data) state.loading("Loading the accounts");
     try {
       const next = await get("/accounts");
-      // The default Qwen Code login has its own route; asked only while the page offers to log in.
+      // Whether Qwen Code is on, and the default login, which matters only while the page offers to log in.
       const own = rowsOf(next.code).find((account) => account.default && "signin" in account && account.logged_in === false);
-      const login = own ? (await get("/code").catch(() => null))?.login ?? null : null;
+      const route = rowsOf(next.code).some((account) => "signin" in account || account.device) ? await get("/code").catch(() => null) : null;
+      const login = own ? route?.login ?? null : null;
       // A change that is on its way, or a dialog over these rows, brings its own answer.
       if (old() || saving) return;
-      waits = KINDS.some((kind) => rowsOf(next[kind]).some(isWaiting)) || isWaiting({ signin: fromCodeLogin(login) });
+      waits = KINDS.some((kind) => rowsOf(next[kind]).some(underWay)) || isWaiting({ signin: fromCodeLogin(login) });
       if (document.querySelector("dialog[open]") && !progress) return;
       shownRead = read;
       codeLogin = login;
+      if (typeof route?.mode === "string") codeMode = route.mode;
       if (asked) problem = null;
       show(next);
       findProjects(rowsOf(next.moves));
@@ -582,7 +690,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
   /** The group as the server has it now. A PUT replaces the whole group, so one changed elsewhere is not overwritten. */
   async function unchanged(group) {
     const fresh = await get("/accounts");
-    const now = rowsOf(fresh.groups).find((item) => item.name === group.name);
+    const now = group.name ? rowsOf(fresh.groups).find((item) => item.name === group.name) : looseOf(fresh);
     if (!now || JSON.stringify(groupBody(now)) !== JSON.stringify(groupBody(group))) {
       throw new Error("the group was changed somewhere else in the meantime. Use Refresh and try again.");
     }
@@ -591,24 +699,18 @@ export function createAccounts(panel, { openSettings = null } = {}) {
 
   function switchAccount(kind, account, enabled) {
     direct(`${kind}:${account.id}`, `${kind}:${account.id}:on`, () => patch(`/accounts/${seg(account.id)}`, { enabled }),
-      enabled ? `${nameOf(account.id)} is on.` : `${nameOf(account.id)} is off: it refuses requests${account.group ? ", and its group uses the next account" : ""}.`);
+      enabled ? `${nameOf(account.id)} is on.` : `${nameOf(account.id)} is off${account.device ? " on this computer" : ""}: it refuses requests${account.group ? ", and its group uses the next account" : ""}.`);
   }
 
   function reorder(group, kind, index, step) {
-    const list = orderOf(group, kind);
-    const { id, member } = list[index];
-    const other = list[index + step];
+    const list = listOf(group[kind]);
+    const [id, other] = [list[index], list[index + step]];
     const where = group.name || "requests in no group";
     direct(`group:${group.name}`, `${group.name}:${kind}:${id}:${step < 0 ? "up" : "down"}`, async () => {
-      if (member || other.member) {
-        list.splice(index + step, 0, ...list.splice(index, 1));
-        await nodes.arrange(list);
-        return get("/accounts");
-      }
       const body = await unchanged(group);
-      const [from, to] = [body[kind].indexOf(id), body[kind].indexOf(other.id)];
+      const [from, to] = [body[kind].indexOf(id), body[kind].indexOf(other)];
       body[kind].splice(to, 0, ...body[kind].splice(from, 1));
-      return put(`/accounts/groups/${seg(group.name)}`, body);
+      return group.name ? put(`/accounts/groups/${seg(group.name)}`, body) : put("/accounts/loose", { browser: body.browser, code: body.code });
     }, `${nameOf(id)} is now number ${index + step + 1} of ${list.length} in ${where}.`);
   }
 
@@ -620,19 +722,51 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     }, on ? "A turn now moves at a limit." : "Nothing moves at a limit any more.");
   }
 
+  /** As Save in the Qwen Code card of the Overview. */
+  function switchCodeOn(key) {
+    direct(key, key, async () => {
+      const saved = await post("/settings", { key: CODE_MODE, value: "prefer" });
+      if (saved.applied === false) throw new Error(String(saved.note ?? "Neura did not apply it.").replace(/^note: /, ""));
+      codeMode = "prefer";
+      codeChanged();
+      return get("/accounts").catch(() => data);
+    }, "Qwen Code is on. It goes first from the next turn on.", "Not switched on");
+  }
+
   // ---- signing in ----
 
   /** Opens the account's Chrome, or its approval page, and has the server wait; pressed again it brings that window back. */
   function signIn(kind, account) {
     const key = `${kind}:${account.id}`;
     const work = kind === "code" && account.default ? () => codeFlow("/code/login") : () => post(`/accounts/${seg(account.id)}/login`);
-    direct(key, `${key}:cancel`, work, () => stateText(kind, accountOf(kind, account.id) ?? account), "Not started");
+    direct(key, `${key}:cancel`, work, () => (account.device ? afarText : stateText.bind(null, kind))(accountOf(kind, account.id) ?? account), "Not started");
   }
 
   function stopSignIn(kind, account) {
     const key = `${kind}:${account.id}`;
     const work = kind === "code" && account.default ? () => codeFlow("/code/login/cancel") : () => post(`/accounts/${seg(account.id)}/login/cancel`);
-    direct(key, `${key}:start`, work, () => stateText(kind, accountOf(kind, account.id) ?? account), "Not cancelled");
+    direct(key, `${key}:start`, work, () => (account.device ? `The sign-in on ${account.device.name} is cancelled.` : stateText(kind, accountOf(kind, account.id) ?? account)), "Not cancelled");
+  }
+
+  // ---- a link with another computer ----
+
+  function confirmLink(kind, account, same) {
+    const key = `${kind}:${account.id}`;
+    direct(key, key, async () => {
+      const body = await link.sameAnswer(account.id, same);
+      link.load(); // the question on the other tabs is answered too
+      return body;
+    }, () => (same ? `${account.device.name} is among your accounts now.` : "Not linked. Nothing was sent or shared."));
+  }
+
+  function askAgain(kind, account) {
+    const key = `${kind}:${account.id}`;
+    direct(key, `${key}:cancel`, () => post(`/link/${seg(account.id)}/again`, {}, { timeout: REMOVE_MS }), `Asked ${account.device.name} again.`, "Not asked");
+  }
+
+  function dropLink(kind, account) {
+    const key = `${kind}:${account.id}`;
+    direct(key, "add", () => del(`/link/${seg(account.id)}`), `Removed ${account.label ?? account.device.name}.`, "Not removed");
   }
 
   async function codeFlow(path) {
@@ -643,7 +777,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
   /** Puts a browser account, and its Qwen Code account, last in homeGroup; the server makes one if there is none. */
   async function takeOver(account) {
     const body = await patch(`/accounts/${seg(account.id)}`, { take_over: true });
-    const code = twinOf(account);
+    const code = account.device ? null : twinOf(account);
     return code && !code.group ? patch(`/accounts/${seg(code.id)}`, { take_over: true }) : body;
   }
 
@@ -784,41 +918,68 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     return { node, name, cancel, save, edited: () => filled() !== offered };
   }
 
+  /** Both ways to a further account: one of another computer first, then a new login here. */
+  function addParts(dlg) {
+    const form = addForm(dlg);
+    const find = link.createFinder({ send, leave: () => dlg.close(), setBusy: (busy) => dlg.setBusy(busy), async done({ result, newest }, name) {
+      dlg.close();
+      inline?.end();
+      inline = null;
+      await changed({ result, newest }, name ? `Asked ${name}.` : "Asked the other computer.");
+      const added = everyone().find((account) => account.id === result.added);
+      if (added && isLink(added)) return openLinking(added);
+      if (added) arrived.add(added.id);
+      render();
+      setText(message, added ? `${nameOf(added.id)} is added.` : "");
+      [...content.querySelectorAll("[data-card]")].find((item) => added && item.dataset.card.endsWith(`:${added.id}`))?.focus();
+    } });
+    const title = el("div", { class: "account-way" });
+    // One obvious thing to press: with the other part there, that is its Link.
+    const sync = () => {
+      fill(title, link.data() && el("h4", { text: "New Qwen login on this computer" }));
+      form.save.classList.toggle("btn-primary", !link.data());
+    };
+    const end = link.watch(sync);
+    sync();
+    return { ...form, find, end, node: el("div", { class: "account-ways" }, find.node, el("section", {}, title, form.node, el("div", { class: "toolbar" }, form.save))) };
+  }
+
   function openAdd() {
     if (byButton()) {
       openDialog("Add an account", (dlg) => {
-        const form = addForm(dlg);
-        return { body: form.node, actions: [form.cancel, form.save], focus: form.name };
+        const form = addParts(dlg);
+        dlg.dialog.addEventListener("close", () => {
+          form.find.stop();
+          form.end();
+        });
+        form.find.start();
+        return { body: form.node, actions: [form.cancel], focus: link.data() ? form.find.node : form.name };
       });
     } else openAddCommands();
   }
 
-  /** What is under way with a new account, until it works. The polls go on behind it, and closing it ends nothing. */
-  function openProgress(id) {
-    if (!accountOf("browser", id)) return;
-    openDialog(`Sign in to ${nameOf(id)}`, (dlg) => {
+  /**
+   * A dialog that follows what is under way, until it works. The polls go on behind it, and closing it ends nothing. `look()`: null when
+   * there is nothing left to follow, else { shape, parts, said, done }. `card`: the card that gets the focus afterwards.
+   */
+  function openFollow(title, look, card) {
+    openDialog(title, (dlg) => {
       const node = el("div", { class: "account-body" });
       const said = el("p", { class: "visually-hidden", role: "status" });
       const close = el("button", { class: "btn", type: "button", text: "Close", onclick: () => dlg.close() });
       let shape = "";
 
       function draw() {
-        const account = accountOf("browser", id);
-        if (!account) return dlg.close();
-        const code = twinOf(account);
-        const next = JSON.stringify([account, code, problem, saving > 0, wantsCode.has(id), data.rotation]);
+        const now = look();
+        if (!now) return dlg.close();
+        const next = JSON.stringify([now.shape, problem, saving > 0, data.rotation, codeMode]);
         if (next === shape) return;
         shape = next;
         const key = node.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-        const ready = signedIn(account);
-        const done = ready && !wantsCode.has(id) && !(code && isWaiting(code));
-        fill(node, signinPart("browser", account), limitList(account),
-          wantsCode.has(id) && !ready ? el("p", { text: "Qwen Code follows after this while this page is open: one approval in the same window." }) : null,
-          code ? [signinPart("code", code), errorFor(`code:${code.id}`)] : null,
-          ready ? standPart(account) : null, errorFor(`browser:${id}`));
-        setText(said, stateText(...(code?.signin ? ["code", code] : ["browser", account])));
-        setText(close, done ? "Done" : "Close");
-        close.classList.toggle("btn-primary", done);
+        fill(node, now.parts());
+        setText(said, now.said);
+        setText(close, now.done ? "Done" : "Close");
+        close.classList.toggle("btn-primary", now.done);
         if (key) focusOn(key);
       }
 
@@ -831,22 +992,63 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       };
       dlg.dialog.addEventListener("close", () => {
         progress = null;
-        [...content.querySelectorAll("[data-card]")].find((item) => item.dataset.card === `browser:${id}`)?.focus();
+        [...content.querySelectorAll("[data-card]")].find((item) => item.dataset.card === card())?.focus();
       });
       draw();
       return { body: [node, said], actions: [close], focus: close };
     });
   }
 
+  function openProgress(id) {
+    if (!accountOf("browser", id)) return;
+    openFollow(`Sign in to ${nameOf(id)}`, () => {
+      const account = accountOf("browser", id);
+      if (!account) return null;
+      const code = twinOf(account);
+      const ready = signedIn(account);
+      return {
+        shape: [account, code, wantsCode.has(id)], done: ready && !wantsCode.has(id) && !(code && isWaiting(code)),
+        said: stateText(...(code?.signin ? ["code", code] : ["browser", account])),
+        parts: () => [signinPart("browser", account), limitList(account),
+          wantsCode.has(id) && !ready ? el("p", { text: "Qwen Code follows after this while this page is open: one approval in the same window." }) : null,
+          code ? [signinPart("code", code), isIdle("code", code) && idlePart("code", code), errorFor(`code:${code.id}`)] : null,
+          ready ? standPart("browser", account) : null, errorFor(`browser:${id}`)],
+      };
+    }, () => `browser:${id}`);
+  }
+
+  /** A new link, from the number to the account: the same steps as on its card. */
+  function openLinking({ id, device: { name } }) {
+    const had = new Set(everyone().map((account) => account.id));
+    const made = () => KINDS.flatMap((kind) => all(kind).filter((account) => account.device?.name === name && !had.has(account.id)).map((account) => [kind, account]));
+    openFollow(`Link ${name}`, () => {
+      const row = accountOf("browser", id);
+      const there = made();
+      if (!row && !there.length) return null;
+      if (!row) {
+        const idle = there.filter(([kind, account]) => isIdle(kind, account));
+        return { shape: there, done: !idle.length, said: `${name} is added.`, parts: () => [el("p", { class: "signin-ok" }, icon("check", { size: 16 }), `Added: ${there.filter(([, account]) => !isLink(account)).map(([, account]) => nameOf(account.id)).join(" and ") || name}.`),
+          there.filter(([, account]) => !isLink(account)).slice(0, 1).map(([kind, account]) => !isIdle(kind, account) && standPart(kind, account)),
+          idle.map(([kind, account]) => idlePart(kind, account)),
+          there.filter(([, account]) => isLink(account)).map(([, account]) => el("p", { text: account.device.note ?? AWAY.missing(name) }))] };
+      }
+      const asks = row.device.state === "confirm";
+      return { shape: row, done: false, said: asks ? `${name} allowed it. Does it show the same number, ${row.device.number}?` : row.device.note ?? AWAY[row.device.state]?.(name) ?? "",
+        parts: () => [afarPart("browser", row), asks ? null : errorFor(`browser:${id}`), row.device.state === "waiting" && el("p", { class: "inline-note", text: "You can close this. The next question then waits on the card, and at the top of this page." })] };
+    }, () => (accountOf("browser", id) ? `browser:${id}` : made().map(([kind, account]) => `${kind}:${account.id}`)[0]));
+  }
+
   /** Whether a new account that is signed in will take over, or what is missing for that. */
-  function standPart(account) {
-    const group = groups().find((item) => item.name === account.group);
-    if (!group) return joinPart(account);
+  function standPart(kind, account) {
+    const group = groups().find((item) => item.name === account.group) ?? [looseOf(data)].find((loose) => loose?.[kind].includes(account.id));
+    if (!group) return joinPart(kind, account);
     if (!data.rotation?.on) {
       return el("div", { class: "account-join" }, el("p", { text: "Moving at a limit is switched off, so it does not take over yet." }),
         el("div", { class: "toolbar" }, act("Switch it on", "rotate-on", () => setMoving(true)), errorFor("rotate")));
     }
-    return listOf(group.browser).indexOf(account.id) > 0 ? el("p", { text: `It takes over when ${others(group, account.id)} meets a limit. There is nothing else to do.` }) : null;
+    // Its Qwen Code account, which came with it, can still need a press.
+    const more = all("code").some((other) => isIdle("code", other) && (account.device ? other.device?.id === account.device.id : other.linked_browser === account.id));
+    return listOf(group[kind]).indexOf(account.id) > 0 ? el("p", { text: `It takes over when ${others(group, account.id, kind)} meets a limit.${more ? "" : " There is nothing else to do."}` }) : null;
   }
 
   /** An older server: the commands. */
@@ -941,6 +1143,21 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     });
   }
 
+  function openRemoveAfar(kind, account) {
+    const name = nameOf(account.id);
+    const there = account.device.name;
+    openDialog(`Remove ${name}`, (dlg) => {
+      const error = alertLine();
+      const { cancel, save } = saver(dlg, "Remove", {
+        danger: true, busy: "Removing",
+        work: () => () => del(`/accounts/${seg(account.id)}`, {}, { timeout: REMOVE_MS }),
+        refused: (failure) => error.say(failure.message),
+        text: () => `Removed ${name}.`,
+      });
+      return { body: el("div", {}, el("p", { text: `This computer stops using it. ${there} keeps its login. To take the permission back, do it on ${there}.` }), error.node), actions: [cancel, save], focus: cancel };
+    });
+  }
+
   function openRemoveCommands(kind, account) {
     const name = account.label ?? account.id;
     openDialog(`Remove ${name}`, (dlg) => {
@@ -962,7 +1179,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
     const old = account.label ?? "";
     openDialog(`Rename ${old || account.id}`, (dlg) => {
       const input = el("input", { class: "input", autocomplete: "off", spellcheck: "false", value: old });
-      const f = field("Name", input, `${LABEL_RULE} Clients that name the account by its old name must be changed too; its id stays.`);
+      const f = field("Name", input, `${LABEL_RULE} ${account.device ? `Only on this computer: ${account.device.name} keeps its own name for it.` : "Clients that name the account by its old name must be changed too; its id stays."}`);
       const refuse = (text) => {
         f.set(text);
         return input;
@@ -996,7 +1213,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       return {
         body: el("div", {},
           el("p", { text: "Its accounts and all chats stay." }),
-          KINDS.some((kind) => nodes.members(group.name, kind).length) ? el("p", { text: "The accounts of other devices in it are then not used until you choose another place for them." }) : null,
+          KINDS.some((kind) => listOf(group[kind]).some((id) => accountOf(kind, id)?.device)) ? el("p", { text: "Its accounts of other computers go on standing in for your default account." }) : null,
           !listOf(group.projects).length && !group.other_projects ? null : el("p", { text: `Its projects then use ${rest ? `group ${rest.name}` : "the default account"}, which from their next turn gets their whole history.` }),
           error.node),
         actions: [cancel, save],
@@ -1022,7 +1239,7 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       const boxes = [];
       const choices = KINDS.filter((kind) => all(kind).length).map((kind) => el("div", { class: "field", role: "group", "aria-label": kind === "code" ? "Qwen Code accounts" : "Browser accounts" },
         el("span", { class: "field-label", text: kind === "code" ? "Qwen Code accounts" : "Browser accounts" }),
-        all(kind).map((account) => {
+        all(kind).filter((account) => !isLink(account)).map((account) => {
           const held = heldBy(kind, account, group);
           const box = el("input", { type: "checkbox", checked: listOf(group?.[kind]).includes(account.id), disabled: Boolean(held) });
           boxes.push([kind, account.id, box]);
@@ -1099,15 +1316,28 @@ export function createAccounts(panel, { openSettings = null } = {}) {
       polling.start();
       paired.show();
       nodes.show();
+      link.load();
+      visible = true;
+      if (data && alone()) inline?.find.start();
+    },
+    /** Shows the sign-in of a default account, for the banner of a computer that asks for it. */
+    async signIn(kind) {
+      if (!data) await load();
+      const account = data && accountOf(kind, DEFAULT);
+      if (!account) return;
+      if (isWaiting(account)) focusOn(`${kind}:${DEFAULT}:cancel`);
+      else signIn(kind, account);
     },
     hide() {
       polling.stop();
+      visible = false;
+      inline?.find.stop();
       paired.hide();
       nodes.hide();
       pauseLive(panel);
     },
     /** What only this page knows, for the question before a reload. */
     unsaved: () => (!data ? [] // this tab was never opened
-      : [alone() && inline?.edited() ? "the new account" : null, ...[...wantsCode].map((id) => `Qwen Code for ${nameOf(id)}`), ...nodes.unsaved()].filter(Boolean)),
+      : [alone() && inline?.edited() ? "the new account" : null, ...[...wantsCode].map((id) => `Qwen Code for ${nameOf(id)}`)].filter(Boolean)),
   };
 }

@@ -52,11 +52,11 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   while it is open, every 2 s while a sign-in is waited for. A save first reads the group again and is refused when it was changed somewhere else, because it replaces the
   whole group. The default accounts have no switch. With a damaged `accounts.json` the page shows what is wrong and changes nothing.
   - *Adjust moving* has the settings for a move at a limit as switches, buttons and two sliders ([what each one sets](ACCOUNTS.md#adjust-moving)). A slider saves once, when it is let go of (`swap.js`).
-- **[Accounts of another device](ACCOUNTS.md#accounts-of-another-device).** Only on the dashboard of this computer itself, and once a device is paired (`nodes.js`). *Main node* chooses which computer sends
-  its requests to the accounts of others, and says the order for Qwen4-max in words, with the backup models that count now, also those of a rule of your own. The second switch for the backup model names them too. *Accounts on other devices* shows, on the main, each allowed account with its state, limits, estimate and
-  *Use it for*. *What other computers may use here* gives and takes the three permissions (*Allow something*, *Change*, *Revoke*). The page reads `GET /ui/api/nodes` every 15 s, and every 5 s while a turn,
-  a captcha or a sign-in waits at a device. Accounts of devices stand in the order lists under *Groups* too.
-- **Text chat through another computer.** A separate feature, in the last card of **Accounts**. On the host, *Share from this computer* lets you share one signed-in browser account with a particular paired hub. Sharing is off by default, even for hubs with *Manage*. Keep the account's browser running on the host. Use *Switch account* or *Revoke* here to change it. On the hub, *Refresh sharing* and choose *Chat* under *Chat through another computer*. See the [Z13 and Mac walkthrough](LOCAL.md#qwen-on-separate-computers).
+- **[Accounts of another device](ACCOUNTS.md#accounts-of-another-device).** Only on the dashboard of this computer itself (`link.js`, `nodes.js`). They are ordinary cards with the name of their computer. *Add account* finds
+  and links a computer. The question of a computer that asks, and the one whether the numbers are the same, stand at the top of every tab. *Computers that use my accounts* gives and takes the permissions
+  (*Let it use my accounts*, *Change*, *Revoke*), makes a code and blocks. *Adjust moving* says the order for Qwen4-max in words, with the backup models that count now, also those of a rule of your own. The page reads
+  `GET /ui/api/nodes` every 15 s, and `GET /ui/api/link` while `/health` says that a question waits.
+- **Text chat through another computer.** An older, separate feature, in the last card of **Accounts**. It is shown only when there is such a share, in either direction. On the host, *Share from this computer* lets you share one signed-in browser account with a particular paired hub. Sharing is off by default, even for hubs with *Manage*. Keep the account's browser running on the host. Use *Switch account* or *Revoke* here to change it. On the hub, *Refresh sharing* and choose *Chat* under *Chat through another computer*. See the [Z13 and Mac walkthrough](LOCAL.md#qwen-on-separate-computers).
 - **Estimated chat usage.** The Usage dialog has a block *Chat usage, estimated*: for each model the messages and tokens
   Neura sent since the last limit and, once enough full periods are recorded, how much of the limit that is. This is
   always a range ("Estimate: 41% to 73% of the limit used"), drawn solid up to its lower end and hatched up to its upper one, with
@@ -130,7 +130,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   and *Not saved yet* links to each such setting that is not on the screen.
   The limits that move a turn (`QWEN_PROXY_ROTATE_ON`) also have a checkbox each; they write the list into the text field, and *Save* stores it.
   The browser is a choice of four names or *Automatic*. A program path set outside the page can be shown but not set here.
-  *Only for experts* folds the 11 read-only settings into one line. Searching or opening a setting by its address unfolds the rows that match.
+  *Only for experts* folds the 12 read-only settings into one line. Searching or opening a setting by its address unfolds the rows that match.
   When the server asks for confirmation, the page shows its question, with *Cancel* focused. Only a yes repeats that change with `confirm: true`.
 - **Phone alerts.** *Turn on alerts* makes a random topic on ntfy.sh and shows how to subscribe. On Android the link opens the ntfy app;
   on iPhone tap **+** in ntfy and paste the topic. There is also a web link. Allow notifications, then press *Send a test alert*.
@@ -143,7 +143,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
 - **WireGuard.** Enter this computer's private address and network prefix, for example `10.77.0.5/24`, then *Save* and *Restart now*.
   Every device in that network can do everything on the dashboard, including adding MCP servers that run programs on this computer.
   This does not set up the tunnel. The card shows whether Neura is listening. When listening with a prefix that permits peers, use *Copy* to try the full dashboard URL on another trusted device. `/32` excludes other devices.
-  On Windows, *Connections → WireGuard → Set up WireGuard* (or *Manage WireGuard*) in the app opens `#settings/phone`. The [Windows Firewall check and consent prompt](GUIDE.md#wireguard) belong to the native app, not the dashboard. Neither check proves remote access.
+  On Windows, *Connections → WireGuard → Set up WireGuard* (or *Manage WireGuard*) in the app opens `#settings/phone`. The [firewall check](GUIDE.md#wireguard) in the app's window works without the dashboard; the [ports and firewall manager](#ports-and-firewall) is a part of it. Neither check proves remote access.
 - **Local assistance.** On the Overview, *Set up a local model* opens the card in **Settings → Models & answers**. For a server already
   running on this computer, enter the address and model ID and choose *Save and test*. On a Mac with Apple silicon the page can instead
   install and start a model, with optional automatic package updates. During setup the card shows the current step and how much has downloaded,
@@ -170,7 +170,7 @@ page as text (`textContent` or text nodes); nothing sets `innerHTML`.
   *Typical chat turn*, reads `/health.timing`), the Qwen Code card (login, and *When to use it*, which saves `QWEN_CODE_MODE` and applies from the next turn on), the update card, reset cards and credits, and the
   server's version, base URL and start time. The status is polled every 5 s on this tab and while a chat reply
   streams, else every 10 s, and never while the page is hidden.
-- **Requests.** Above the table, *Tokens* adds up what was sent and received in the last 24 hours, the last 30 days and all time
+- **Requests.** Above the table, *Tokens* adds up what each provider reported as sent and received in the last 24 hours, the last 30 days and all time
   ([what is counted](GUIDE.md#what-neura-sent)); *Exact numbers* shows them unrounded. Below it, the ring buffer as a sortable table with *All / Errors / Running / Web chat / Qwen Code* filters (and
   *Model limit* while some kept request was refused for one) and a text filter ("model limit" finds those too). A
   request refused with `model_quota_exhausted` shows "model limit" in its status cell and Qwen's message, not a bare 429.
@@ -233,7 +233,7 @@ the page reads again instead of repeating it. See [the live test guide](LIVE_TES
 
 The card reads its route every 60 s while the tab is open, and every 2 s while the window starts and for 10 minutes after *Open window*, until the state is *Ready*. A server without the route has no card. The routes are [below](#freebuff-api).
 
-Requests to Freebuff have a filter of their own in **Requests**, once there are any, and **Models** lists the model while Freebuff is on. The **Chat** tab does not offer it, and **Tokens** counts only requests to Qwen.
+Requests to Freebuff have a filter of their own in **Requests**, once there are any, and **Models** lists the model while Freebuff is on. The **Chat** tab does not offer it. **Tokens** shows separate totals for **Qwen**, **Freebuff** and **Local models**, listing only the providers you have used.
 
 ### Local models
 
@@ -397,7 +397,7 @@ The token is `secrets.token_urlsafe(32)`, made when the app is built and kept on
 
 ### Captcha view
 
-A captcha live on another device, for its owner to [solve there](GUIDE.md#solve-it-from-your-phone) (`server/captcha_view_api.py`, `captcha_view.py`). Off until `QWEN_PROXY_CAPTCHA_VIEW` is on. Only for this computer itself and trusted WireGuard peers, without a pairing. Paired devices, main nodes and `/mcp` cannot reach these routes.
+A captcha live on another device, for its owner to [solve there](GUIDE.md#solve-it-from-your-phone) (`server/captcha_view_api.py`, `captcha_view.py`). Off until `QWEN_PROXY_CAPTCHA_VIEW` is on. Only for this computer itself and trusted WireGuard peers, without a pairing. Paired and linked devices and `/mcp` cannot reach these routes.
 
 | Route | From | What it does |
 |---|---|---|
@@ -444,6 +444,21 @@ Page to server:
 | `{"t": "reload"}`, `{"t": "done"}` | Load the Qwen page again; close. |
 
 There is no message for keys, the wheel, the right button, an address or the clipboard. The person's positions and the pictures are in no log and no file.
+
+### Ports and firewall
+
+For the [manager](GUIDE.md#ports-and-firewall-manager) (`server/firewall_api.py`, `ports/`). Direct loopback dashboard only: a WireGuard peer, a proxy or a paired device gets 403 `not_here`. While the switch is off, every route but the first is a 403 `port_manager_off` and reads nothing. Writes need the [dashboard write checks](#tokens-and-origins). Nothing is read unless the page asks. In `GET /ui/api/settings` another device gets `value`, `source` and `pending` of `QWEN_PROXY_PORT_MANAGER` as null.
+
+| Route | What |
+|---|---|
+| `GET /ui/api/ports/switch` | `{"here", "on", "app", "message"}`. For another device all false and `message` null. `message` says where to switch it on. |
+| `GET /ui/api/ports` | `{"platform", "checked_at", "firewall", "notes", "ports", "changes", "rules", "can_open_settings"}`. `ports`: Neura's own, each with `state` (`local`, `ok`, `partial`, `open`, `missing`, `blocked`, `taken`, `waiting`, `closed`, `unknown`, `not_checked`), `level`, `title`, `message`, `holder`, `reach`, `rule`, `next` and `actions`. `changes`: what Neura changed and can undo. `rules`: the other rules with Neura's name. |
+| `GET /ui/api/ports/others` | `{"checked_at", "programs", "rules", "notes", "can_open_settings"}`: who else listens for other devices, and inbound rules that allow something. Each entry has `actions`, or `why_not`. |
+| `POST /ui/api/ports/offer` | `{"action", "id"}` → what exactly would change: `{"offer", "action", "title", "details", "warning", "strong", "undo", "system", "button"}`. Changes nothing. 409 `not_offered`. |
+| `POST /ui/api/ports/apply` | `{"offer", "confirm": true}` → `{"result", "message", "ports"}` after the system's administrator prompt. `result`: `done`, `cancelled`, `changed`, `failed`. 409 `offer_gone` (an offer counts once, for 5 minutes), 409 `busy`. |
+| `POST /ui/api/ports/system-settings` | `{}` → `{"opened": true}`; opens the system's own firewall settings on this computer. 409 `not_opened`. |
+
+`action`: `allow`, `remove`, `block`, `unblock`, `turn_off`, `turn_on`, `only_wireguard`, `only_lan`, `undo`. What cannot be read is a 409 `not_readable`. Names, paths and rule texts come from other programs: the page puts them in as text.
 
 ### Freebuff API
 
@@ -503,9 +518,33 @@ A preview can include `skipped`, the number of otherwise approved tools excluded
 
 **Tool activity** shows up to 100 recent calls in memory on this computer: time, device ID and name, server, tool, direction, status and duration, not arguments or results. Restarting Neura clears this list.
 
+### Linking computers API
+
+For [linking](ACCOUNTS.md#link-a-mac-and-a-flow-z13) (`server/link_api.py`). Direct loopback dashboard only, else 403 `forbidden`. Writes need the [dashboard write checks](#tokens-and-origins), JSON of at most 64 KiB and exactly the fields below. `{l}` is the id of a link that waits (`l-…`), `{r}` of a request (`r-…`), `{x}` of a blocked computer (`x-…`).
+
+| Route | Body | Answers |
+|---|---|---|
+| `GET /ui/api/link` | none | the state, below |
+| `POST /ui/api/link/search` | `{}` | `{"devices": [{"key","name","address","status","note"}], "problem"}`. `status`: `new`, `paired`, `allowed`, `linked` or `old`. 409 `link_no_network` |
+| `POST /ui/api/link` | one of `key`, `address`, `code`, and `share_back` | the accounts, with `added` |
+| `POST /ui/api/link/{l}/confirm` | `{"same": true\|false}` | the accounts. Nothing is sent to the other computer before `true` |
+| `POST /ui/api/link/{l}/again` | `{}` | the accounts. Takes a `node-…` id too |
+| `DELETE /ui/api/link/{l}` | none | the accounts |
+| `POST /ui/api/link/accounts` | `{}` | `{"accounts","blocked_reason"}`: what this computer could allow. Asks Qwen whose the default logins are |
+| `POST /ui/api/link/requests/{r}/open` | `{}` | the request, after Qwen was asked the same. 404 `link_gone` |
+| `POST /ui/api/link/requests/{r}` | `{"answer": "allow"\|"deny"\|"block", "accounts": [{"kind","id","stamp"}], "manage","back","confirm": true}` | the state. `accounts` is empty unless it is `allow` |
+| `POST /ui/api/link/allow` | `{"device","accounts","manage","confirm": true}` | the state. For a computer that is paired already |
+| `POST /ui/api/link/code` | `{"accounts","manage","confirm": true}` | `{"code","expires_at"}` |
+| `PUT /ui/api/link/settings` | `{"discoverable": true\|false}` or `{"network"}` | the state |
+| `DELETE /ui/api/link/blocked/{x}` | none | the state |
+
+The state is `{"name","listening","discoverable","network","network_choices","problem","incoming","confirm","computers","blocked"}`. `incoming`: requests the person here has to answer, each with its `number` (null for a paired computer) and the accounts with a `reason` when they cannot be ticked. `confirm`: links whose number this computer has to compare. `computers`: who uses accounts here.
+
+`/health` has `link_requests` and `link_confirms`, the number of each, for this computer and trusted peers and only while there is one. No token, certificate, login or email is in an answer. Errors: 502 `link_unreachable` (nothing answered; the message also says when the firewall here keeps its own port closed), 400 `link_address`, 404 `link_gone`, 409 `link_busy`, `link_old` and `local_stale`, 429 `link_rate`.
+
 ### Accounts of other devices API
 
-For the [main node and its permissions](ACCOUNTS.md#accounts-of-another-device). Direct loopback dashboard only: a WireGuard peer, a proxy or a paired device gets 403 `forbidden`. Writes need the [dashboard write checks](#tokens-and-origins), JSON of at most 64 KiB and exactly the fields below. **Every write answers with the body of the GET.**
+For the [permissions of other computers](ACCOUNTS.md#the-three-permissions) and the backup model. The page reads `inbound`, `local`, `servers`, `damaged`, `notice` and `fallback`; `main`, `members` and `outbound` are for older pages: linking writes them. Direct loopback dashboard only: a WireGuard peer, a proxy or a paired device gets 403 `forbidden`. Writes need the [dashboard write checks](#tokens-and-origins), JSON of at most 64 KiB and exactly the fields below. **Every write answers with the body of the GET.**
 
 | Route | Body |
 |---|---|
@@ -522,14 +561,14 @@ The GET returns `{"name","main","damaged","notice","members","local","servers","
 - `notice`: null or `{"code","message"}` with `damaged`, `roster`, `wrong_way`, `unpaired` or `no_device`. `members[].problem`: null or why the row is not used.
 - `local` and `servers`: what this computer could allow. `reason`: null or why a new tick is refused. `stamp` stands for the login that the person sees; send it back in `logins`. `local[].manageable` is false for the default Qwen Code login (`code`, `default`): it can be in `use`, not in `manage` (409 `node_grant`).
 - `inbound`: the computers that can ask this one. `use`, `manage` and `tools` each have a revision `rev` (for `expected`), what is allowed (`accounts` or `servers`) and `void`: what was, until its login or target changed or it was removed. `reverse`: null or why this computer cannot use that one.
-- `outbound`: the devices this computer can ask. `state`: `online`, `not_granted`, `offline`, `unsupported`, `unpaired`, `error`, or `not_asked` while this computer is not the main node. `status` has the allowed accounts with their state, limits, models, estimate and sign-in state. `seen`: when the device last answered, in epoch seconds. While it is offline, `status` is the last one known. `unpaired`: the device refuses this computer, because the pairing was removed there or its dashboard is switched off (`QWEN_PROXY_UI=0`); the page says both.
+- `outbound`: the devices this computer can ask. `state`: `online`, `not_granted`, `offline`, `unsupported`, `unpaired`, `error`, or `not_asked` while no account of another computer is used here. `status` has the allowed accounts with their state, limits, models, estimate and sign-in state. `seen`: when the device last answered, in epoch seconds. While it is offline, `status` is the last one known. `unpaired`: the device refuses this computer, because the pairing was removed there or its dashboard is switched off (`QWEN_PROXY_UI=0`); the page says both.
 - `fallback`: `{"on","can_change","rule","message","models","devices","devices_can_change"}`. `models`: the backup models that stand in for `qwen4-max` at a limit now, in their order, whatever rule gives them. Empty when there is none, when the rules cannot be read or when `QWEN_PROXY_FALLBACK_ON` has no `rate_limit`. `can_change` is false when a rule of your own, the command line, the environment or a `.env` file decides `on`. `devices`: whether the backup model is [tried on the other accounts too](ACCOUNTS.md#which-account-and-model-answers). `devices_can_change` is false when that comes from the command line, the environment or a `.env` file.
 
 No email, login fingerprint, address, token, path, sign-in link or code is in any answer. Errors: 409 `local_stale` (the pairing, login or revision changed: read again), `node_grant` (that cannot be allowed), `not_main`, `node` (the device refused it) or `fallback`; 403 `not_granted`; 503 `offline`, `nodes` or `nodes_store`; 504 `unknown` (the connection was lost, so nobody knows whether it was done: look before you repeat it).
 
 ### Paired Qwen API
 
-For the [text chat through another computer](ACCOUNTS.md#text-chat-through-another-computer), not for the main node. Direct loopback dashboard only, on each computer. Only devices [paired in the app](LOCAL.md#pair-in-the-app) qualify, not manually provisioned peers. POSTs require the [dashboard write checks](#tokens-and-origins), JSON and `confirm: true`.
+For the [text chat through another computer](ACCOUNTS.md#text-chat-through-another-computer), not for linked accounts. Direct loopback dashboard only, on each computer. Only devices [paired in the app](LOCAL.md#pair-in-the-app) qualify, not manually provisioned peers. POSTs require the [dashboard write checks](#tokens-and-origins), JSON and `confirm: true`.
 
 | Route | What it does |
 |---|---|
@@ -871,7 +910,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   `signin`, null or `{"state": "opening"|"waiting"|"confirmed"|"failed", "reason": null|"timeout"|"cancelled"|"closed"|"wrong_login"|"same_login"|"no_answer"|
   "no_chrome"|"refused", "message", "since", "until", "url", "code"}`: the [sign-in](#routes-that-start-something-and-write-routes) that is waited for, or how the
   last one ended, for 10 minutes. `message` is one sentence for the person, or null; `until` is null while a Qwen Code login is opening and once it is over; `url`
-  and `code` are what a Qwen Code login is approved with while it waits. `asked_by` is there only when a paired main node asked for that sign-in: its name. The page then says who asked, and that *Cancel* stops it. `signin` is always null on the default Qwen Code row, and on every row for a viewer that may not use the
+  and `code` are what a Qwen Code login is approved with while it waits. `asked_by` is there only when a linked computer asked for that sign-in: its name. The page then says who asked, and that *Cancel* stops it. `signin` is always null on the default Qwen Code row, and on every row for a viewer that may not use the
   accounts. Limit kinds: chat, model, upload,
   captcha, block, code_quota, code_rate, reserve. It starts no Chrome and asks Qwen nothing: `running` is true while a tab is attached or a Chrome that the server started runs, false for a
   minute after a Chrome could not be started, else null; `signed_in` is what the last check said, and
@@ -879,6 +918,11 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   refuses the sign-in, and null when Qwen did not say. For the default account, whose chats go on, it is only told; `weekly_left_pct` is null when older than 30
   minutes. After a restart `limits` is empty until a turn meets one again. `moves`: `{"time","request_id","route","model","from","to","reason","note"}`,
   the newest 20 of the kept requests that are over. No email, path or token is in it.
+  - **Accounts of [linked computers](ACCOUNTS.md#accounts-of-another-device)** are rows too, with `device`: `{"id","name","state","seen","number","note"}`, null or absent for an
+    account of this computer, and `actions`: what this caller can do with it (`toggle`, `rename`, `remove`, `signin`, `signin_cancel`, `ask_again`, `confirm`, `cancel`).
+    `state`: `online`, `offline`, `not_granted`, `unsupported`, `unpaired`, and for a link that is no account yet (id `l-…`) `waiting`, `confirm`, `denied`, `expired`
+    or `missing`. Their ids stand in the lists of `groups`. `loose`: the order for requests in no group, only while such an account is there; `devices_error`: why none can be used.
+    The routes of an added account take their `node-…` id as well, but only on this computer's own dashboard. `PUT /ui/api/accounts/loose` with `{"browser","code"}` sets that order.
 - `GET /ui/api/usage/estimate` **(addition)** → `{"recording","since","rows": [{"account","route","model","period_start","sends","prompt_tokens","tokens_complete",
   "periods","limit","used_pct","at_least","confidence","reason"}]}`, web chat models only. `limit` is `{"sends": [low, high]|null, "prompt_tokens": ...}`; it and
   `used_pct` are null, and `confidence` is "none", until the limit was reached often enough to learn it, and again when more was sent than it allowed. `limit` can be there with
@@ -893,15 +937,19 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   `tokens_unknown`, `tokens_complete`, `chars`, `first` and `last`; a limit has `route`, `kind`, `model`, `times`,
   `last_met`, `recovers_at` and `ended`, and for the chat, model and weekly limits `periods` and `since_then`. A web model also has `estimate`, the fields of a row of
   `/ui/api/usage/estimate` without account, route and model.
-- `GET /ui/api/usage/tokens` **(addition)** → `{"enabled","reason","since","windows": {"24h": W, "30d": W, "all": W}}`, W =
-  `{"requests","sent","received","cached","sent_unknown","received_unknown","cached_unknown"}`: the tokens Qwen reported for all accounts, both routes
+- `GET /ui/api/usage/tokens` **(addition)** → `{"enabled","reason","since","windows": {"24h": W, "30d": W, "all": W},"providers": [{"id","since","windows"}]}`, W =
+  `{"requests","sent","received","cached","sent_unknown","received_unknown","cached_unknown"}`. The top-level `windows` counts the tokens Qwen reported for all accounts, both routes
   and callers with an API key together, from `sends.db`. `sent` are prompt tokens, `cached` the part of them served from cache (null when no request of the
   window reported it), `received` completion tokens. `requests` are those of clients: the retries, moves, backup models and summaries of one are not counted
   again, but their tokens are added. A request made only of refused sends without tokens is not counted. `*_unknown`: how many requests have a send whose number
   is missing, so the sum is too low by those; the audio stream of `/v1/audio/speech` never has one and does not count as missing. `since` is the oldest counted send. Rows that `sends.db` has dropped still count, in the short windows to a
-  whole hour; those dropped before this version do not. `enabled` false (`since` and `windows` null): `reason` is "off" (`QWEN_PROXY_SEND_LOG=0`) or "unreadable",
-  else null. Turns of local models are not in it, and a turn on a paired device's account is counted on that device. 403 for callers that are neither this
+  whole hour; those dropped before this version do not. `enabled` false (`since`, `windows` and `providers` null): `reason` is "off" (`QWEN_PROXY_SEND_LOG=0`) or "unreadable",
+  else null. `since` and `windows` are Qwen's alone, and a turn on a paired device's account is counted on that device. 403 for callers that are neither this
   computer nor a trusted WireGuard peer.
+  `providers`: the same numbers for each of `qwen`, `freebuff` and `local`, in that order, that was used at least once; [] when none was. Freebuff and local models are
+  counted from this version on: one request of a client when it ends, with all its messages, by the tokens that were reported. One that was not sent or was refused does not count; one that
+  failed later does, its numbers unknown. A local model of a paired device counts as `local` on the computer that asked, and not on the device. A device does not tell
+  what came from its cache, nor any number for a stream with `stream_options.include_usage` false. Speed tests and checks of a local model are no requests.
 - `GET /ui/api/desktop` **(addition)** → `{"id","available","message","login":{"enabled","revision","message"},"update":{"message","offer"},"crash"}`.
   On this computer or a trusted WireGuard peer, read the app status without checking GitHub. `id` is the start in `/control`. Unknown login state:
   `enabled` and `revision` null. `crash` is null or `{"at","message"}`. `offer` is null or `{"sha","installed","offer","expires"}`:
@@ -958,7 +1006,7 @@ Read status again after starting: `starting` is not `ready`. Other states are `o
   Settings that widen access or choose a program, profile, folder or config are refused with 403 `setting_locked` ("… change this with
   `neura config set`"), set or unset: `QWEN_HOST`, `QWEN_PUBLIC_URL`, `QWEN_PROXY_ALLOWED_HOSTS`, `QWEN_PROXY_ALLOWED_ORIGINS`,
   `QWEN_PROXY_UI`, `QWEN_CHROME`, `QWEN_BROWSER_PROFILE`, `QWEN_PROXY_MCP_CONFIG`, `QWEN_PROXY_URL`, `QWEN_PROXY_DUMP_SSE`,
-  `QWEN_PROXY_ALLOW_API_RESET`, `QWEN_PROXY_UPDATE_REPO` (`dashboard.LOCKED`).
+  `QWEN_PROXY_ALLOW_API_RESET`, `QWEN_PROXY_UPDATE_REPO`, `QWEN_PROXY_PORT_MANAGER` (`dashboard.LOCKED`).
   **(Addition)** Only this computer or a trusted WireGuard peer changes `QWEN_PROXY_WIREGUARD`, `QWEN_PROXY_BROWSER_PATH`, `QWEN_PROXY_NTFY_URL`,
   `QWEN_PROXY_NTFY_TARGET` and the `QWEN_PROXY_MLX_*` other than the timeout (`setup_api.TRUSTED`); others get 403 `not_allowed`. `QWEN_PROXY_CAPTCHA_VIEW` and the four `QWEN_PROXY_FREEBUFF*` are changed only at this computer itself, not by a peer. Where a slip
   costs something the answer is a 409 `needs_confirmation`, and nothing is saved: `message` is the question, and the same request with

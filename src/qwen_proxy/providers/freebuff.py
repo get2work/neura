@@ -6,6 +6,7 @@ Only a request that names ``freebuff/chat`` gets here. It is no backup for anoth
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -19,6 +20,7 @@ from ..chat_cache import ChatCache
 from ..contracts import ChatRequest, DoneEvent, Message, StreamEvent, UsageEvent
 from ..errors import InvalidRequest, ModelUnavailable
 from ..freebuff.backend import FreebuffBackend, context_length
+from ..freebuff.page import Finished, FreebuffPage
 from ..freebuff.session import FreebuffSession
 from ..projects import ProjectRef, project_from_request
 from ..server import eventlog
@@ -80,13 +82,34 @@ class _Ran:
         return {"freebuff_model": self.model} if self.model else {}
 
 
+class _Counted(FreebuffBackend):
+    """Each message counts for the token totals, a part of a conversation and a second try too, with what was reported for it."""
+
+    async def _reply(self, page: FreebuffPage, *args: Any) -> AsyncIterator[Any]:
+        done: Finished | None = None
+        went = False
+        try:
+            async with contextlib.aclosing(super()._reply(page, *args)) as reply:
+                async for item in reply:
+                    if isinstance(item, Finished):
+                        done, went = item, True
+                    yield item
+        except BaseException as exc:
+            went = went or page.posted or getattr(exc, "uncertain", False)
+            raise
+        finally:
+            if went:
+                used = done.usage if done is not None else None
+                eventlog.note_use(used and {**used, "input_tokens_details": {"cached_tokens": used.get("cached_tokens")}})
+
+
 class FreebuffAdapter:
     id = "freebuff"
     active = 0
 
     def __init__(self) -> None:
         self.session = FreebuffSession()
-        self.backend = FreebuffBackend(self.session)
+        self.backend = _Counted(self.session)
         self.cache = ChatCache(limit=_CHAT_CHARS)
         self._keys = Idempotency()
 
@@ -141,18 +164,19 @@ class FreebuffAdapter:
             "usage": _usage(reply.usage), **ran.fields()})
 
     async def _events(self, request: ChatRequest, ran: _Ran) -> AsyncIterator[StreamEvent]:
-        events = self.cache.chat(request, self.backend)
-        try:
-            async for event in events:
-                if isinstance(event, UsageEvent):
-                    eventlog.note(tokens={"prompt": event.input_tokens, "completion": event.output_tokens})
-                elif isinstance(event, DoneEvent):
-                    eventlog.note(chat_id=None)  # no chat of Qwen's, which the dashboard could open
-                    ran.model = event.model
-                    event = replace(event, conversation_id="", parent_id=None, model=None)
-                yield event
-        finally:
-            await events.aclose()
+        with eventlog.using():
+            events = self.cache.chat(request, self.backend)
+            try:
+                async for event in events:
+                    if isinstance(event, UsageEvent):
+                        eventlog.note(tokens={"prompt": event.input_tokens, "completion": event.output_tokens})
+                    elif isinstance(event, DoneEvent):
+                        eventlog.note(chat_id=None)  # no chat of Qwen's, which the dashboard could open
+                        ran.model = event.model
+                        event = replace(event, conversation_id="", parent_id=None, model=None)
+                    yield event
+            finally:
+                await events.aclose()
 
     def profile(self, choices: Choices) -> dict[str, Any]:
         return {"name": "Freebuff", "enabled": True, "auth": "unknown", "plan": None, "message": None, "models": [MODEL],

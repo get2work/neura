@@ -6,8 +6,8 @@ Neura can use more than one Qwen account. Then you can:
 
 - send one project's work to one account and another project's work to another;
 - choose the account for a single request;
-- go on when one account is at a limit: another account of the same group takes the turn. That is [on by default](#moving-at-a-limit) and does nothing until a group has a second account;
-- use the Qwen accounts [of another device](#accounts-of-another-device), when the person there allows it;
+- go on when one account is at a limit: another account of the same group takes the turn, [with a summary](#what-is-kept) when the conversation is too long for it. That is [on by default](#moving-at-a-limit) and does nothing until a group has a second account;
+- [link another computer](#accounts-of-another-device) and use its Qwen accounts as further ones, when the person there allows it;
 - do all of it on the dashboard's **Accounts** page: add accounts, sign in, make groups, see limits, remove. Nothing needs a terminal or a restart. The commands stay as the second way, but not for the accounts of other devices.
 
 Without added accounts nothing changes.
@@ -157,36 +157,53 @@ Each account needs a Qwen login of its own. The first login the proxy sees in an
 
 ## Accounts of another device
 
-Say you have a Mac and a Flow Z13, each with its own Qwen login. Make the Mac the **main node**, and its requests can also use the Qwen chat and Qwen Code accounts on the Z13 that the person there allows. The Z13 is then a **node**. It answers with its own login, in its own Chrome. No password, cookie or token leaves it.
+Say you have a Mac and a Flow Z13, each with its own Qwen login. **Link** the Mac to the Z13, and the Z13's Qwen chat and Qwen Code accounts that the person there allows stand among the accounts on the Mac. They are spares like any other: with limits, a switch and a place in a [group](#groups). The Z13 answers with its own login, in its own Chrome. No password, cookie or token leaves it.
 
-The choice of a main node is kept on the computer where you make it and changes nothing on the other one. A node never passes a turn on to a third computer. As long as nobody is the main node, everything works as before.
+Linking works in one direction. The Z13 can use the Mac's accounts only when the Mac allows that too. A computer never passes a turn on to a third one. Without a link everything works as before.
+
+Below, the **main** is the computer that sends a request, here the Mac. The **node** is the one whose account answers, here the Z13. Nobody chooses these parts: a link makes them, and with a link each way each computer is both.
 
 > **Read the [warning](#several-qwen-accounts) first.** Using the accounts of another device to get past limits may break Qwen's terms, and Qwen could restrict or close any of the accounts, the other person's included. Ask that person before you use theirs.
 
 > **Tested with two simulated devices only**: not with two real computers, and not with real Qwen limits or captchas.
 
-> **Use only devices and people you trust.** The answers of another device become part of your conversation. Qwen on the main reads them later and may act on them with the main's tools. When your own client brings the tools, the device's answer decides which of them are called, and with what.
+> **Link only devices and people you trust.** The answers of another device become part of your conversation. Qwen on the main reads them later and may act on them with the main's tools. When your own client brings the tools, the device's answer decides which of them are called, and with what.
 >
 > Neura runs the main's own MCP tools only for answers of the main's own accounts, never for a call that a device's answer asks for. That does not protect you from what an earlier answer of the device says in the conversation.
 
-### Set up a Mac and a Flow Z13
+### Link a Mac and a Flow Z13
 
-Here the Mac is the main node. Open each dashboard on its own computer (`http://127.0.0.1:8090/ui`), not over WireGuard.
+Here the Mac is to use the Z13's accounts. Open each dashboard on its own computer (`http://127.0.0.1:8090/ui`), not over WireGuard.
 
-1. **Both:** Update Neura and restart it. An older version cannot do this. Sign in to Qwen on the Z13.
-2. **Pair, from the Mac.** On the Z13 open **Local models → Devices**, choose **Pair with another Neura instance**, then **Create code** and **Copy code**. The options for local models can all stay off. On the Mac, in the same place, choose **Add device**, paste the code and choose **Connect device** ([more](LOCAL.md#pair-in-the-app)).
+1. **Both:** Update Neura and restart it. An older version cannot do this. Connect WireGuard, and sign in to Qwen on the Z13.
+2. **Mac:** Open **Accounts → Add account**. Under **From another computer** Neura looks for your other computers. Choose **Link** beside the Z13. Tick *Let Flow Z13 use my accounts too, if it asks* when the Z13 may use the Mac's accounts as well.
+3. **Z13:** At the top of its page Neura says that the Mac wants to use your Qwen accounts. Compare the six-digit number with the one on the Mac. Untick what the Mac may not use, then choose **Allow**. *Also use Mac mini's accounts from here* links the other way too.
+4. **Mac:** It asks whether the Z13 shows the same number. Choose **Yes, use it**. Until then nothing is sent to the Z13.
 
-   The direction matters: requests go only from the computer on which the other one's code was entered. A pairing that you made earlier with the Z13's code on the Mac will do. One made the other way round lets the Z13 use the Mac, not the Mac the Z13: then pair a second time, with the Z13's code on the Mac.
-3. **Z13:** Open **Accounts → What other computers may use here** and choose **Allow something** beside the Mac. Tick what it may use and choose **Allow this**. Until then the Mac can use nothing, also with an old pairing.
-4. **Mac:** Open **Accounts → Main node**, choose **This computer** and confirm with **Make it the main node**.
-5. **Mac:** Under **Accounts on other devices**, choose for each account what to **Use it for**: **Requests in no group**, or one of your [groups](#groups). Then **Save**. It joins that list as the last one; the arrows under **Groups** change the order.
-6. **Mac:** Leave [**Moving at a limit**](#moving-at-a-limit) on: without it nothing goes to the Z13. If you want a backup model, switch on *When Qwen4-max is used up everywhere, use Qwen3.8-max on this computer* under **Adjust moving**. *Then try Qwen3.8-max on the other accounts and devices too* below it is on already.
+The account is now on the **Accounts** page of the Mac, as the last one of the default account's group. It takes over when the others meet a limit, as long as [**Moving at a limit**](#moving-at-a-limit) is on. Change the order with the arrows under **Groups**. If the numbers differ, choose **No** on the Mac and **Don't allow** on the Z13: another computer may have answered in its place.
 
-The **Main node** card then says the order in words, for example "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.8-max: Mac mini, then Flow Z13.", and which accounts are skipped now and why. With a backup rule of your own it names your models instead of Qwen3.8-max.
+- **Two computers that are already paired** ask for no number.
+- **Both computers look only in your WireGuard network.** Neura knows it when `QWEN_PROXY_WIREGUARD` is set ([WireGuard](GUIDE.md#wireguard)). Else the page names the network it sees and asks whether it is yours.
+- **Not listed?** Choose **Type an address** and give the WireGuard address of the Z13, or use a code.
+- **With a code**, also without WireGuard, in the same private network: on the Z13 choose **Accounts → Let another computer use my accounts → Show a code**. On the Mac choose **Add account → Enter a code**, paste it and choose **Link** below it. It works once and for a few minutes. Whoever has it can use these accounts.
+- **The firewall** of the Z13 must let port 47873 in from your WireGuard network. When nothing answers, Neura looks at this port on the Mac too and says so when it is closed there. With the [ports and firewall manager](GUIDE.md#ports-and-firewall-manager) on, **Check ports and firewall** leads to it.
+- **Switch off being found** with *Let my other computers find this one*, under **Computers that use my accounts**. Computers that are linked already go on working.
+
+If you want a backup model, switch on *When Qwen4-max is used up everywhere, use Qwen3.8-max on this computer* under **Adjust moving**. *Then try Qwen3.8-max on the other accounts and devices too* below it is on already. Above it the page says the order in words, for example "Qwen4-max: Mac mini, then Flow Z13. Then Qwen3.8-max: Mac mini, then Flow Z13.", and which accounts are skipped now and why. With a backup rule of your own it names your models instead of Qwen3.8-max.
+
+### The card of such an account
+
+It has the name of its computer and these controls. They count on this computer only:
+
+- **The switch** stops or starts its use here.
+- **Rename** gives it another name here.
+- **Remove** stops its use here. The Z13 keeps its login. When it was the last account of the Z13, the Z13 is told and takes the permission back. Later you can link it again.
+- **Sign in on Flow Z13** opens a sign-in window there, so somebody has to be there. It needs the permission **Manage accounts**.
+- **Ask again** asks the other person once more, after a refusal or when the permission is gone.
 
 ### The three permissions
 
-The person at the node gives them, for each main and each account. Each one is off until then.
+The person at the node gives them, for each main and each account. Each one is off until then. **Allow** at a link gives the first two for the ticked accounts. **Change** under **Computers that use my accounts** shows all three.
 
 | Permission | What the main can do with it |
 |---|---|
@@ -196,12 +213,12 @@ The person at the node gives them, for each main and each account. Each one is o
 
 A permission is for one Qwen login. When another login is signed in to that account, it ends, and the page says that the login has changed. For an MCP server it ends when its command, arguments, folder or address changes. Allow it again if you still want it. If the earlier login or server comes back, the permission counts again, unless you took it away. Permissions for local models (**Chat inference**, **Automatic**, **Manage**), for shared MCP tools and for the [text chat](#text-chat-through-another-computer) do not count here.
 
-**An account cannot be ticked?** The dialog says why. Usually Neura has not confirmed its login: sign in to it on the node first. A default account that runs on an API key cannot be shared.
+**An account cannot be ticked?** The page says why. Usually Neura has not confirmed its login: sign in to it on the node first. A default account that runs on an API key cannot be shared.
 
-**The default Qwen Code login** can be shared for use, not for management. Nothing in it says whose login it is, so Neura asks Qwen when you open the permissions with **Allow something** or **Change**. That can take up to 20 seconds. The permission is for the login that Qwen names, and Neura checks it again before each request that it sends for the main.
+**The default Qwen Code login** can be shared for use, not for management. Nothing in it says whose login it is, so Neura asks Qwen when another computer asks for it, and when you open the permissions with **Change**. That can take up to 20 seconds. The permission is for the login that Qwen names, and Neura checks it again before each request that it sends for the main.
 
 - **When Qwen does not say whose login it is**, it cannot be shared for now. The dialog says what to do; usually it is enough to open it again after a minute.
-- **When nobody is logged in to Qwen Code** on the node, choose **Log in to Qwen Code** on the node's **Overview** first. Only the person there can do that.
+- **When nobody is logged in to Qwen Code** on the node, choose **Log in to Qwen Code** on the node first, beside the account or on its **Overview**. Only the person there can do that. When it is logged in, the node asks once whether the main may use it too.
 - **Its weekly limit** counts only when the default Chrome on the node runs and is signed in with the same Qwen login. Else it is unknown: `code/<model>` requests still go there, but `QWEN_CODE_MODE=prefer` passes it over.
 
 **A Qwen Code account added on the node** is passed over by `QWEN_CODE_MODE=prefer` too while its weekly limit is unknown. That is so until its linked Chrome was used there since Neura's last start. `code/<model>` requests go there at once.
@@ -230,8 +247,9 @@ A permission is for one Qwen login. When another login is signed in to that acco
 
 ### Take it back
 
-- **On the node:** **Accounts → What other computers may use here**. **Revoke** ends all three permissions of that main; **Change** lets you untick single ones. It works at once, also in the middle of an answer, a captcha or a tool. What Qwen already has stays at Qwen, and what a tool already did is not undone.
-- **On the main:** choose **Not used** and **Save** for one account, or **Nobody** (or another device) under **Main node** for all of them.
+- **On the node:** **Accounts → Computers that use my accounts**. **Revoke** ends all three permissions of that main; **Change** lets you untick single ones. It works at once, also in the middle of an answer, a captcha or a tool. What Qwen already has stays at Qwen, and what a tool already did is not undone.
+- **On the main:** the switch on the account's card, or **Remove**.
+- **Don't allow** keeps that computer from asking again for 24 hours, **Don't ask again** for good. **Unblock** under **Computers that use my accounts** ends that.
 - To end everything, revoke the pairing on the node under **Local models → Devices → Can access this computer**. That ends the text chat and shared tools too.
 
 ### Captchas on the node
@@ -244,7 +262,7 @@ What the request does meanwhile is the main's setting [**At a captcha**](#captch
 
 ### Which account and model answers
 
-The accounts of other devices take part in the order of the [group](#groups) or of the requests in no group. Each way to get an answer is tried on every device before the next way. Requests to the API, `ask_qwen` and `qwen_agent` all go the same way. This is the whole order for Qwen4-max:
+The accounts of other devices take part in the order of their [group](#groups), or of the requests in no group. Each way to get an answer is tried on every device before the next way. Requests to the API, `ask_qwen` and `qwen_agent` all go the same way. This is the whole order for Qwen4-max:
 
 1. Qwen Code on the main, with Qwen4-max.
 2. Qwen Code on the other devices, with Qwen4-max.
@@ -310,9 +328,9 @@ A run can go on at the other computer when a limit is met between two steps, and
 
 ## Text chat through another computer
 
-This is an older, separate feature: a chat page of its own, in the last card of the Accounts page. It is not the [main node](#accounts-of-another-device), and neither gives the other any permission. To chat from a Mac through a Flow Z13 that's already signed in, [pair the computers and share from the Z13](LOCAL.md#qwen-on-separate-computers). Don't add the Z13's login on the Mac. Use **Accounts** directly on each computer. Pairing alone leaves this sharing off, including for existing pairs.
+This is an older, separate feature: a chat page of its own, in the last card of the Accounts page. The page shows it only when one of your computers shares such a chat already. [Linked accounts](#accounts-of-another-device) took its place; neither gives the other any permission. To chat from a Mac through a Flow Z13 that's already signed in, [pair the computers and share from the Z13](LOCAL.md#qwen-on-separate-computers). Don't add the Z13's login on the Mac. Use **Accounts** directly on each computer. Pairing alone leaves this sharing off, including for existing pairs.
 
-- **On the host**, under **Share from this computer**, choose one enabled, signed-in browser account per trusted hub. The default browser account works too. Keep the chosen account's browser running for the hub to use it. If the account is missing, open its Chrome on the host, check the sign-in and choose **Refresh sharing**. **Switch account** replaces the previous choice. **Revoke** ends this text chat for that hub without unpairing it, and leaves the permissions above it as they are.
+- **On the host**, under **Share from this computer**, choose one enabled, signed-in browser account per trusted hub. The default browser account works too. Keep the chosen account's browser running for the hub to use it. If the account is missing, open its Chrome on the host, check the sign-in and choose **Refresh sharing**. **Switch account** replaces the previous choice. **Revoke** ends this text chat for that hub without unpairing it, and leaves what you allowed under **Computers that use my accounts** as it is.
 - **On the hub**, use **Chat** beside the host under **Chat through another computer**, or **Chat → Qwen on device**. This opens a separate text conversation. It doesn't add an account to the hub's groups or change where ordinary requests go. This chat has no tools, Qwen Code, API key, group rotation or fallback to another account.
 
 **Trust both computers.** Neura doesn't copy existing chat history, but the host and Qwen receive the full text of this dialog on every send. Anyone using the hub can spend the host account's quota. The hub can't browse the host's profile or old chats, and the login stays on the host. But Qwen's memory and personalization can reveal information in replies, and the conversation may stay in the host account's history.
@@ -391,7 +409,7 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
 | Daily upload limit | Moves only when the turn would fail: a new PDF, Office file or image. Text goes into the prompt, as without a group | `upload_limit` in `QWEN_PROXY_ROTATE_ON` | moves |
 | Qwen Code weekly limit used up (402) | Moves to the next Qwen Code account | `code_quota` in `QWEN_PROXY_ROTATE_ON` | moves |
 | Qwen Code rate limit (429) | Error, or the web route, as without a group. Moves only if you add it | `code_rate` in `QWEN_PROXY_ROTATE_ON` | stays |
-| Qwen Code's reserve reached, or weekly % not known | Turns that you did not ask for with a `code/` id move. A `code/` id may use the reserve | `QWEN_PROXY_ROTATE_RESERVE`, `QWEN_CODE_RESERVE` | `1`, `20` |
+| Qwen Code's reserve reached, or weekly % not known | Turns that you did not ask for with a `code/` id move. A `code/` id may use the reserve, and so may [one summary](#what-is-kept) for a conversation that leaves | `QWEN_PROXY_ROTATE_RESERVE`, `QWEN_CODE_RESERVE` | `1`, `20` |
 | Conversation too long for where it would go | Goes on there with a summary. [More](#what-is-kept) | `QWEN_PROXY_HANDOFF` | `auto`: on for a turn that can move |
 | Every account of the group is out | One error with the time the first account is back (`Retry-After`): a 429 when at least one of them is at a limit, also when the others are blocked; a 503 when none is. A captcha that nobody solved on the conversation's own web account is told as a captcha (503) while Qwen Code is not at a limit too | | |
 | Captcha that needs you | The request waits for you, as without a group. It moves only if you choose that. [More](#captchas-and-blocks) | `QWEN_PROXY_ROTATE_CAPTCHA` | `never` |
@@ -408,11 +426,11 @@ curl http://127.0.0.1:8090/v1/chat/completions -H "X-Qwen-Account: work" \
 - **Least used first** (`QWEN_PROXY_ROTATE_ORDER=least_used`): a new conversation starts on the account that took the fewest messages for the same model in the last 24 hours, or since its last limit when that is over; on Qwen Code, for any model in 7 days. Refused ones do not count. Equal accounts stay in your order. The account must be ready: its Chrome runs, it is signed in, the project has the same files, the text fits. Else the next one is tried, and the group's first account is the last resort. None is started for the order alone. A conversation that exists ignores the order.
 - **Going back** (`QWEN_PROXY_ROTATE_RETURN=1`): a conversation that moved returns to the group's first account with your next message, once no limit of that account is known any more and its Chrome runs. A limit without a reset time counts until another turn was answered there. Order and return work only while turns may move at all.
 - **Changing a group counts at once:** an account you take out of the group or switch off while a request is under way is sent nothing more of it: no message, no question about its project, no request for a summary. When it is the account the request is on, the request ends with 403 `account_disabled`, which says what changed; asking again goes to the next account. When the request had left it already, it goes on with what was read of the project before; if nothing was, it stays with its limit error.
-- **At most 8 messages are sent to the web chat per request**, over all accounts and with the summaries. When the next account got the message and fails with something that is no limit, you get that error: asking again can work.
+- **At most 8 messages are sent to the web chat per request**, over all accounts and with the summaries. One case can add 2, so 10 at the very most: a conversation leaves Qwen Code, and the web chat of that same account [writes the summary](#what-is-kept). When the next account got the message and fails with something that is no limit, you get that error: asking again can work.
 
 ### Adjust moving
 
-The card **Adjust moving** on the Accounts page has the settings for it. Each change is saved at once. The card is there once you have a second account, or this computer is the main node of a paired device.
+The card **Adjust moving** on the Accounts page has the settings for it. Each change is saved at once. The card is there once you have a second account, here or on a linked computer.
 
 | Control | What it sets |
 |---|---|
@@ -424,7 +442,7 @@ The card **Adjust moving** on the Accounts page has the settings for it. Each ch
 | *Your order*, *Least used first* | `QWEN_PROXY_ROTATE_ORDER` |
 | Switch *Go back to the first account once it works again* | `QWEN_PROXY_ROTATE_RETURN` |
 | Switch *When Qwen4-max is used up everywhere, use Qwen3.8-max on this computer* | The rule `qwen4-max=qwen3.8-max` in `QWEN_PROXY_FALLBACK_MODELS` |
-| Switch *Then try Qwen3.8-max on the other accounts and devices too* | `QWEN_PROXY_ROTATE_BACKUP_DEVICES`. With a backup rule of your own it names your models. Can be changed only while Qwen4-max has a backup model that answers at a limit, and this computer is the main node and uses a web account of another device |
+| Switch *Then try Qwen3.8-max on the other accounts and devices too* | `QWEN_PROXY_ROTATE_BACKUP_DEVICES`. With a backup rule of your own it names your models. Can be changed only while Qwen4-max has a backup model that answers at a limit, and a web account of another device is used here |
 
 **Why there is no slider for the chat limit:** Qwen reports how much of the weekly Agent limit is left, but nothing about chat use. Neura only has an estimate from the messages it sent itself. That is a wide range at best and often not known at all, so a slider would move turns too early or never. The page shows the estimate, but nothing follows from it.
 
@@ -438,10 +456,10 @@ The card **Adjust moving** on the Accounts page has the settings for it. Each ch
 - **`QWEN_CODE_MODE=fallback`** uses Qwen Code only while the conversation's own web account has a captcha or a block. With several web accounts that means: the other ones cannot take the turn either, because the settings do not let it move at a captcha or block, or because each has something in the way too. The web chats of [other devices](#accounts-of-another-device) count as well: when the settings let the request move, a device's free web chat takes it before Qwen Code does. When that device refuses the request before it went to Qwen, the request does not end: Qwen Code is asked next, on all accounts of the list, and then the backup model in the web chat. It is the same when the conversation is on a device with a captcha or a block and this computer is out of Qwen4-max: Qwen Code comes before the backup model. What Qwen may already have is not sent again. With the default settings nothing moves at a captcha or block, so Qwen Code takes it. A request that [stalled twice](GUIDE.md#when-qwen-stalls) goes to Qwen Code either way.
 - **The project's instruction** is read once, from the group's first web account, and every Qwen Code account gets the same one, also one without a linked browser account. While that web account has a captcha or a block, or was switched off, the instruction it was read with last is used. Without one the turn goes without it, and the log and the dashboard's row say so. Project files are not carried, as always.
 - A failure that is no limit (a 5xx, a refused request) does not move: `code/` gets the error, other turns go to the web.
-- Qwen Code turns are not paced and are not among the 8 messages. A request asks each account once at most.
+- Qwen Code turns are not paced and are not among the 8 messages, nor is a summary it writes. A request asks each account once at most.
 - A request that has waited 4 minutes (streamed: 7) asks no further account. Neither the time Qwen Code takes to answer nor what it had the request for is taken from the web accounts' time.
 - An account that is taken out of the group or disabled while a turn waits gets nothing any more.
-- A conversation that was on Qwen Code so far goes to the web with its whole history, or [with a summary](#what-is-kept) when that is too long for the first web account. When there can be none, nothing is sent there: the answer is the limit of the account that is back first, or, when no time is known, a 400 that says it is too long.
+- A conversation that was on Qwen Code so far goes to the web with its whole history, or [with a summary](#what-is-kept) when that is too long for the first web account. Its own Qwen Code account writes it from the reserve, or the web chat of that account does. When there can be none, nothing is sent there: the answer is the limit of the account that is back first, or, when no time is known, a 400 that says it is too long.
 
 **A group with one usable Qwen Code account** has nowhere to move a Qwen Code turn: it runs as without a group, login problems included. These still follow the group:
 
@@ -493,14 +511,19 @@ Not kept: the old Qwen chat itself (it stays in the old account), that account's
 
 - The whole history goes whenever a chat there can hold it.
 - When only the model is limited, another model of the old account writes the summary in the old chat, which still holds everything: with qwen4-max used up, qwen3.8-max summarizes and qwen4-max of the next account goes on. Only the model you asked for, your backup models and qwen3.8-max are asked.
-- When the whole old account is limited, or the conversation comes from Qwen Code, the next account writes it itself, from pieces that each fit it. Each piece is a chat of its own there, titled "Handoff summary 1 of 2"; **these chats stay in that account's history**.
+- **From Qwen Code at its reserve:** the Qwen Code account the conversation was on writes it, as it can still take the whole history. **This is one message from the reserve**, and the log says so. It is sent once each time a conversation leaves Qwen Code, also when no usable summary comes of it or several requests of it run at once, and only while the weekly % is known, above 0 and at or below `QWEN_CODE_RESERVE`. An account that is used up, rate limited, signed out, switched off or out of the group is not asked, nor one of another device. A `code/` id at the reserve gets no more than this one message for a summary either.
+- **From Qwen Code that is used up**, or when that message gave no summary: the web chat of the same account writes it (the linked browser account, or the default one for the default Qwen Code login), with the model you asked for, then with qwen3.8-max. It must be on and in the same group. Its Chrome must be running and signed in, without a known limit, captcha or block. Nothing is started for this.
+- When nobody of those can, the next account writes it itself, from pieces that each fit it. So it is when the whole old web account is limited. Each piece is a chat of its own, titled "Handoff summary 1 of 2"; **these chats stay in the history of the account that wrote it**, also for the web chat above.
+- **To another Qwen Code account** the whole history goes: it takes as much as the first one, about twice what a web chat is sent. Only when Qwen Code says that the history is too long, as it can be after a long web chat, and you asked for a `code/` id or no web chat can take the turn as it is, it gets a summary too: from the old web chat, else written by itself. A web chat that holds the conversation simply goes on. A streamed client gets `: keep-alive` comments once that takes more than 5 seconds, for up to 3 minutes; its headers then do not name the account, and an error comes inside the stream. What ends sooner has its usual status. **Without `stream` the wait ends after 45 seconds**, and you get what you would get without a summary. Together with the 4 minutes such a request may wait, that stays below the 5 minutes of `ask_qwen` and `qwen_agent`, and alone below the 60 seconds after which many MCP clients give up. The Qwen Code account of another device gets one that was written here, or none. In a group with one Qwen Code account and nothing else there is no summary: you get the error of Qwen Code.
 - A conversation that has a summary already takes that one along, and nothing is asked. The next turns go on in the new chat without another one.
 - **A summary that [another device](#accounts-of-another-device) wrote** is used for that device only. An account here or a third device gets a new one, or is passed over as too long when there can be none. A summary written on this computer may also go to another device.
-- Summaries take at most half of the messages the request has left, and at most 3 minutes. While an account here could still take the request, a summary that another device writes does not use up that share. It has its own: the messages left beside that half and the two answers that may follow, and at most half of the time left, never more than 3 minutes.
+- **A summary that was begun for Qwen Code, from its reserve or in the web chat of its account goes on** (3 minutes at most) when your client leaves. The next try of the same request uses it, or waits for it, instead of asking again. One in the conversation's old web chat stops as soon as you go on in that chat and nobody waits for it.
+- Summaries take at most half of the messages the request has left, and at most 3 minutes. Qwen Code from its reserve and the web chat of the same account take nothing of that from the next account: they have a time of their own (90 seconds together, 45 without `stream`; after one that took too long no other is asked), and that web chat gets at most 2 messages, which are not among the 8. They are paced as all messages there, and a captcha, block or limit ends them at once. When it would need more than 2 pieces, it is sent nothing. While an account here could still take the request, a summary that another device writes does not use up that share. It has its own: the messages left beside that half and the two answers that may follow, and at most half of the time left, never more than 3 minutes.
 - A reply in which the model refuses to write one is not used. One that lists five or more files, numbers or settings, spread over at least three lines, still passes for a summary. A real summary that opens with something its writer "cannot" do and has its facts on fewer lines is taken for a refusal.
 - Without a usable summary the turn does not move: you get the limit error.
 - When a captcha appears while a summary is written, that account is asked nothing more for this request: the next account writes it, or you get the captcha error (503) if no other can.
-- Kept summaries are in memory. After a restart, or 2 hours without a turn, the conversation starts at the group's first account again, with a new summary if that one cannot take the whole.
+- A conversation that comes back from Qwen Code to the web account it was on before, or to the group's only web account, gets a summary when the model is known to take less. Without a usable one, or when nobody says how much the model takes (qwen3.8-flash, say), the whole history is sent there. With one account of each kind it always is.
+- Kept summaries are in memory, and so is which Qwen Code account a conversation was on. After a restart, or 2 hours without a turn, the conversation starts at the group's first account again, with a new summary if that one cannot take the whole.
 
 `QWEN_PROXY_HANDOFF=off` turns this off. Set to `summarize` it also works without a second account, for a [backup model](GUIDE.md#backup-models-and-refusals) with a smaller context window. It needs [chat reuse](GUIDE.md#chat-reuse).
 
@@ -540,12 +563,14 @@ With accounts of another device:
 
 | What you see | Fix |
 |---|---|
-| "nothing allowed yet" beside the device | On that device: **Accounts → What other computers may use here → Allow something** |
-| "needs an update" | Update Neura on both computers and restart it |
-| "offline" | Check that the device is awake, that Neura runs there and that both are on the same network |
-| "refuses this computer" | The dashboard is switched off there, or the pairing was removed there. Look on that device whether the Neura dashboard opens. If not, set `QWEN_PROXY_UI` to `1` there and restart Neura. If it opens and this computer is not listed under **Local models → Devices** there, create a code on that device and enter it here |
-| "not paired any more" | This computer has no pairing with that device any more. Create a code on that device and enter it here, or choose **Not used** for its accounts |
-| "This computer is the main one, but it cannot use ... yet" | The pairing goes the other way. Create a code on the other device and enter it here |
+| No other computer is found, or "Nothing answered at ..." | On that device: start Neura, update it, connect WireGuard, and let port 47873 in ([firewall](GUIDE.md#wireguard)). Or link [with a code](#link-a-mac-and-a-flow-z13) |
+| "Neura does not know your WireGuard network yet" | Set the address of this computer under **Settings → WireGuard address**, or use a code |
+| "Waiting for ...: choose Allow there" | Open the dashboard on that device itself and answer there. A request waits for an hour |
+| The two numbers differ | Choose **No** here and **Don't allow** there, then link again |
+| "... no longer lets this computer use this account" | Choose **Ask again**, and **Allow** on that device |
+| "Update Neura on ..." | Update Neura on both computers and restart it |
+| "... does not answer" | Check that the device is awake, that Neura runs there and that both are on the same network |
+| "... does not know this computer any more" | The dashboard is switched off there, or the pairing was removed there. Look on that device whether the Neura dashboard opens. If not, set `QWEN_PROXY_UI` to `1` there and restart Neura. If it opens, choose **Ask again** here, or **Remove** and link it anew |
 | "Its login has changed", so it is not allowed now | Another login is signed in there. **Change**, and tick the account again if that is right |
 | An error that says Qwen may have the message already | The connection was lost. Look in the account's chats before you send it again |
 
@@ -616,13 +641,14 @@ Everything is in the config folder (`~/.neura`, or the folder of `QWEN_PROXY_CON
 | `accounts/<id>/browser-profile` | The Chrome profile, **signed in to Qwen** |
 | `accounts/<id>/credentials.json` | A Qwen Code login |
 | `accounts/<id>/login.json` | A fingerprint of which login the account is |
-| `local-pairing/nodes.json` | Which computer is the main node, and the accounts of other devices used here. No login |
+| `local-pairing/nodes.json` | The accounts of other devices that are used here. No login |
+| `local-pairing/nodes-page.json` | Those that are switched off or removed, their names here, links that wait, blocked computers and your WireGuard network. No login or token |
 | `local-pairing/node-grants.json` | What other computers may use here, with a fingerprint of each login. No email or token |
 | `local-pairing/node-projects.json` | Which projects this computer made for other computers. Ids only, no names |
 | `chats.json` | The chats of all accounts, each with its account's id |
 | `sends.db` | [What was sent and which limits were met](GUIDE.md#what-neura-sent), each row with its account's id |
 
-If `nodes.json` or `node-grants.json` cannot be read, the page says so and what it stands for is off: nothing is sent to other devices, or no other computer has access here. If `node-projects.json` cannot be read, requests of other computers that belong to a project are refused, and only the log says so. Remove the file to begin again; for `node-projects.json` that means new projects.
+If `nodes.json`, `nodes-page.json` or `node-grants.json` cannot be read, the page says so and what it stands for is off: nothing is sent to other devices, or no other computer has access here. If `node-projects.json` cannot be read, requests of other computers that belong to a project are refused, and only the log says so. Remove the file to begin again; for `node-projects.json` that means new projects.
 
 Each path must be the account's own: one that is, holds or lies in another account's folder is refused, and so is anything else in `accounts/` (a removed account's folder too: move it out to use it again).
 

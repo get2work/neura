@@ -1,4 +1,4 @@
-"""One private TLS listener and a single pinned pairing exchange. No peer discovery."""
+"""Private TLS listeners and a single pinned pairing exchange. ``link`` looks for other computers, nothing here does."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import re
 import socket
 import ssl
 import sys
+from collections.abc import Callable
 
 import aiohttp
 from uvicorn import Config
@@ -22,8 +23,13 @@ from ..wireguard import _PRIVATE
 from . import transport
 
 _CONNECTIONS = 32
-_HEADER_SECONDS = 10
+_UNREAD = 16            # of them, those whose request has not come yet
+_UNREAD_EACH = 6        # and of one address, behind which there can be several computers
+_HANDSHAKE_SECONDS = 3
+_HEADER_SECONDS = 5
+_BODY_SECONDS = 5       # of the short ones
 _PAIR_LIMIT = 16384
+_SHORT = (b"/pair", b"/hello", b"/ask", b"/wait", b"/cancel", b"/back", b"/prove")  # answered at once, unlike a turn
 
 
 def _private(address: str) -> bool:
@@ -123,12 +129,17 @@ def _rank(row: tuple[str, str]) -> int:
     return 0 if name.startswith(("en", "eth", "wl", "wi-fi", "wifi")) else 1
 
 
-def addresses() -> list[str]:
+def interfaces() -> list[tuple[str, str]]:
+    """The name and the private address of each interface that is up."""
     try:
         rows = _windows() if sys.platform == "win32" else _unix()
     except (OSError, AttributeError, ValueError):
         return []
-    return list(dict.fromkeys(ip for _, ip in sorted(rows, key=_rank) if _private(ip)))
+    return [(name, ip) for name, ip in sorted(rows, key=_rank) if _private(ip)]
+
+
+def addresses() -> list[str]:
+    return list(dict.fromkeys(ip for _, ip in interfaces()))
 
 
 class _Protocol(H11Protocol):
@@ -146,12 +157,15 @@ class _Protocol(H11Protocol):
         super().connection_made(transport)
         if (self.listener._state is not self.server_state or self.scheme != "https"
                 or self.server != (self.config.host, self.config.port) or not self.client or not _private(self.client[0])
-                or len(self.connections) > _CONNECTIONS or len(self.tasks) >= _CONNECTIONS):
+                or not self.listener._accepts(self.client[0])
+                or len(self.tasks) >= _CONNECTIONS or not self.listener._room(self.client[0], len(self.connections))):
             transport.abort()
             return
+        self.listener._unread[self] = self.client[0]
         self._timer = self.loop.call_later(_HEADER_SECONDS, transport.abort)
 
     def connection_lost(self, exc) -> None:
+        self.listener._unread.pop(self, None)
         if self._timer:
             self._timer.cancel()
         if self._request and not self.cycle.response_complete and self.listener._state is self.server_state:
@@ -164,7 +178,10 @@ class _Protocol(H11Protocol):
             return
         self._timer.cancel()
         self._request = asyncio.current_task()
-        end = self.loop.time() + 60
+        short = scope["raw_path"] in _SHORT
+        end = self.loop.time() + (_BODY_SECONDS if short else 60)
+        if not short:  # its key is looked at before its body
+            self.listener._unread.pop(self, None)
         received = 0
         complete = False
 
@@ -178,20 +195,40 @@ class _Protocol(H11Protocol):
                 self.transport.abort()
                 raise ValueError
             complete = not message.get("more_body")
+            if complete:
+                self.listener._unread.pop(self, None)
             return message
 
         try:
-            timeout = 20 if scope["raw_path"] == b"/pair" else 86400
-            await asyncio.wait_for(self.config.app(scope, limited_receive, send), timeout)
+            await asyncio.wait_for(self.config.app(scope, limited_receive, send), 20 if short else 86400)
         finally:
             self._request = None
 
 
 class Listener:
-    def __init__(self) -> None:
+    """``accepts``: which private addresses may ask at all."""
+
+    def __init__(self, accepts: Callable[[str], bool] = lambda address: True) -> None:
+        self._accepts = accepts
         self._server: asyncio.Server | None = None
         self._state: ServerState | None = None
         self._lock = asyncio.Lock()
+        self._unread: dict[_Protocol, str] = {}  # the oldest first, with its address
+
+    def _room(self, address: str, connections: int) -> bool:
+        """Whether one more may come. One that says nothing makes place, the oldest first: a request follows its connection at once, so a
+        computer that has one always gets through."""
+        same = [row for row, source in self._unread.items() if source == address]
+        if len(same) < _UNREAD_EACH:
+            if len(self._unread) < _UNREAD and connections <= _CONNECTIONS:
+                return True
+            sources = list(self._unread.values())
+            same = [row for row, source in self._unread.items() if sources.count(source) == max(map(sources.count, sources))]
+        if not same:
+            return False
+        del self._unread[same[0]]
+        same[0].transport.abort()
+        return True
 
     @property
     def running(self) -> bool:
@@ -229,7 +266,7 @@ class Listener:
             state = ServerState()
             state.default_headers = [(b"connection", b"close")]
             server = await asyncio.get_running_loop().create_server(
-                lambda: _Protocol(config, state, self), sock=sock, ssl=context, ssl_handshake_timeout=5,
+                lambda: _Protocol(config, state, self), sock=sock, ssl=context, ssl_handshake_timeout=_HANDSHAKE_SECONDS,
                 backlog=_CONNECTIONS, start_serving=False)
         except BaseException:
             sock.close()

@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from .. import data_migration, settings
 from ..code.auth import _try_lock
+from ..errors import ConfigError
 from ..providers.errors import ProviderError
 from ..tools import _DIRECT_DECODER
 from ..wireguard import _PRIVATE
@@ -300,8 +301,21 @@ def _read(path: Path, limit: int) -> bytes | None:
     return data_migration._read(path, limit=limit, private=True)
 
 
+def _patiently(work: Callable[[], T]) -> T:
+    """On Windows a file cannot be opened while it is replaced, nor replaced while somebody reads it, and one that was replaced since it
+    was opened is refused. Not on the event loop."""
+    from .. import accounts
+
+    for pause in () if accounts._on_a_loop() else accounts.BUSY_WAITS:
+        try:
+            return work()
+        except (PermissionError, ConfigError):
+            time.sleep(pause)
+    return work()
+
+
 def _load(folder: Path | None) -> dict:
-    raw = None if folder is None else _read(folder / "pairs.json", _LIMIT)
+    raw = None if folder is None else _patiently(lambda: _read(folder / "pairs.json", _LIMIT))
     if raw is None:
         return {"port": 0, "address": "", "inbound": [], "outbound": []}
     data = _DIRECT_DECODER.decode(raw.decode("utf-8"))
@@ -325,7 +339,7 @@ def mutate(edit: Callable[[dict], T]) -> T:
         raw = (json.dumps(data) + "\n").encode()
         if len(raw) > _LIMIT:
             raise ValueError
-        _save(folder / "pairs.json", raw, replace=True)
+        _patiently(lambda: _save(folder / "pairs.json", raw, replace=True))
         return result
 
 

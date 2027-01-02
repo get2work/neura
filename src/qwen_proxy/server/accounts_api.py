@@ -1,11 +1,14 @@
 """The dashboard's routes about the accounts, their sign-ins and groups, and the estimated use of the web chat models.
 
-Public API: add_routes, start_sign_in.
+Public API: add_routes, start_sign_in, page_body, joined.
 
-Reading starts no Chrome and asks Qwen nothing: what the running accounts know, accounts.json, the login files and sends.db.
-A sign-in is waited for by ``signin``, never by a request; ``removing`` takes an account out. Changes go through ``account_changes``, as the command line's do, in a thread: they wait for a lock. A caller that may not use
-the added accounts (``app._trusted_caller``) sees the default one only and one sentence, the same whether there are others. No
-email, token, title or path is in an answer.
+Reading starts no Chrome and asks Qwen nothing: what the running accounts know, accounts.json, the login files and sends.db. The
+accounts of other computers are rows like the others (``device_rows``), with ``node-…`` ids, and only the dashboard on this computer
+changes them: what is done here to one of them counts here, but for its sign-in, which its own computer runs. A sign-in is waited
+for by ``signin``, never by a request; ``removing`` takes an account out. Changes go through ``account_changes`` and
+``nodes.places``, as the command line's do, in a thread: they wait for a lock. A caller that may not use the added accounts
+(``app._trusted_caller``) sees the default one only and one sentence, the same whether there are others. No email, token, title or
+path is in an answer.
 """
 
 from __future__ import annotations
@@ -16,28 +19,34 @@ import logging
 import re
 import weakref
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, FastAPI, Request
 
 from .. import account_changes, accounts, rotation
 from ..account_runtime import DEFAULT_CODE, DEFAULT_WEB, RUNTIMES
 from ..accounts import BROWSER, CODE, DEFAULT, Accounts, Group
 from ..contracts import ChatBackend
 from ..errors import AccountConflict, AccountForbidden, ConfigError, InvalidRequest, QwenError
+from ..local import pair_store
+from ..nodes import page, places, store
+from ..providers.errors import ProviderError
+from ..rotation import NO_GROUP
 from ..signin import SIGNINS, SignIn
 from ..terminal import product, program
-from . import eventlog, removing
+from . import device_rows, eventlog, removing
 
-__all__ = ["add_routes", "start_sign_in"]
+__all__ = ["add_routes", "start_sign_in", "page_body", "joined"]
 
 log = logging.getLogger("qwen_proxy.server")
 
 MAX_MOVES = 20
 _NOT_SHOWN = "added accounts and groups are only shown to, and changed from, this computer or a trusted WireGuard peer"
+_NOT_HERE = "accounts of other computers are only changed from the dashboard on this computer"
+_TAKEN = "Another account already has this name."
 _PATH = re.compile(r"""[A-Za-z]:[\\/]|\\\\|(?:^|[\s'"(])~?/\w""")
 _GROUP_FIELDS = (BROWSER, CODE, "projects", "other_projects")
 _asked_by: weakref.WeakKeyDictionary[SignIn, str] = weakref.WeakKeyDictionary()  # the paired device that asked for it
@@ -139,6 +148,15 @@ def _signin(account_id: str) -> dict[str, Any] | None:
         "url": found.url, "code": found.code, **({"asked_by": _asked_by[found]} if found in _asked_by else {})}
 
 
+def _actions(known: Accounts, kind: str, account: Any, signin: Mapping[str, Any] | None) -> list[str]:
+    found = ["signin"] if account is None else ["toggle", "rename", "remove", "signin"]
+    if signin is not None and signin["state"] in ("opening", "waiting"):
+        found.append("signin_cancel")
+    if kind == BROWSER and account is not None and account.enabled and all(code.browser != account.id for code in known.code):
+        found.append("code_add")
+    return found
+
+
 def _accounts_body(known: Accounts, error: str | None, logins: Mapping[str, tuple[bool, bool]], deletable: Collection[str],
                    default: ChatBackend | None, *, trusted: bool = True) -> dict[str, Any]:
     from ..chat_log import CHATS
@@ -153,7 +171,8 @@ def _accounts_body(known: Accounts, error: str | None, logins: Mapping[str, tupl
             "id": account.id, "label": account.label, "default": False, "enabled": account.enabled}
         if account is not None:
             more |= {"signin": _signin(account.id), "deletable": account.id in deletable}
-        return {**whose, "group": groups.get((kind, whose["id"])), **more}
+        return {**whose, "group": groups.get((kind, whose["id"])), "device": None,
+                "actions": _actions(known, kind, account, more["signin"]) if trusted else [], **more}
 
     browser = [row(BROWSER, None, **_browser(DEFAULT_WEB, getattr(default, "transport", None)),
                    signin=_signin(DEFAULT) if trusted else None)]
@@ -206,7 +225,130 @@ def _estimates() -> dict[str, Any]:
         ids = {DEFAULT, *(account.id for account in accounts.load())}
     except ConfigError:
         return found
-    return {**found, "rows": [row for row in found["rows"] if row["account"] in ids]}  # the others were removed
+    return {**found, "rows": [*(row for row in found["rows"] if row["account"] in ids), *device_rows.estimates()]}  # the others were removed
+
+
+async def _shown(current: ChatBackend | None, *, actions: bool) -> dict[str, Any]:
+    from ..chat_log import CHATS
+
+    state = await asyncio.to_thread(_read)
+    if state[0].browser:
+        with contextlib.suppress(OSError):  # counts only; a change of accounts may already be saved
+            await CHATS.ready()
+    view = await device_rows.view(state[0])
+    titles = view.draft.titles(view.names)
+    view.draft.names.update(titles)
+    named = replace(view, names={device: titles.get(device, name) for device, name in view.names.items()})
+    body = device_rows.fill(_accounts_body(*state, current), named, actions=actions)
+    for row in [row for kind in places.KINDS for row in body[kind] if _far(row["id"])]:
+        device = row["device"]
+        if view.devices[device["id"]]["state"] == "checking" and device["state"] == "offline":
+            device |= {"state": "checking", "note": f"Neura is asking {device['name']}. Its answer shows here soon."}
+        device["name"] = view.names.get(device["id"], device["name"])  # the number is for the card
+    return body
+
+
+async def page_body(app: FastAPI) -> dict[str, Any]:
+    """GET /ui/api/accounts as the dashboard on this computer gets it."""
+    return await _shown(app.state.current_backend(), actions=True)
+
+
+# ---------------------------------------------------------------------------
+# The accounts of other computers
+
+
+def _far(account_id: str) -> bool:
+    return account_id.startswith("node-")
+
+
+def _paired() -> dict[str, dict[str, Any]]:
+    try:
+        return {row["id"]: row for row in pair_store.read()["outbound"]}
+    except ProviderError:
+        return {}
+
+
+def _remember(draft: places.Draft) -> None:
+    """What the computers of the accounts are called here, and by which certificate one is known after a new pairing."""
+    if draft.seats:
+        pairs = _paired()
+        draft.names.update(draft.titles({device: row["name"] for device, row in pairs.items()}))
+        draft.pins.update({seat.device: pairs[seat.device]["sha256"].lower() for seat in draft.seats.values() if seat.device in pairs})
+
+
+async def joined(app: FastAPI, device: str, named: Sequence[tuple[str, str]], *, asked: bool = True) -> list[str]:
+    """The accounts (kind, id) of a paired device become the last spares here; returns their ids. ``asked``: the person chose that
+    computer just now. Without it an account that was removed here stays away. Those that were in ``nodes.json`` while nothing was
+    sent there stay off. After a new pairing with the same computer its accounts have their place again (``Draft.renew``)."""
+    from ..nodes import client
+
+    def join() -> list[str]:
+        pairs, found = {row["id"]: row for row in pair_store.read()["outbound"]}, []
+        if device not in pairs:
+            raise AccountConflict("that computer is not paired any more, so nothing was added")
+
+        def edit(draft: places.Draft) -> None:
+            found.clear()
+            draft.renew(device, pairs[device]["sha256"].lower(), pairs)
+            for kind, account in named:
+                made = draft.join(device, kind, account, asked=asked)
+                if made is None:
+                    continue
+                found.append(made)
+                if (row := client.row_of(device, kind, account)) is not None:
+                    draft.names[made] = row.label
+            _remember(draft)
+
+        places.change(edit)
+        return found
+
+    await client.status(device)  # what its accounts are called there
+    found = await asyncio.to_thread(join)
+    log.info("dashboard: %d accounts of another computer are used here now", len(found))
+    return found
+
+
+def _not_taken(label: Any, draft: places.Draft) -> None:
+    """The names of the accounts of other computers, for a new name of one of this computer."""
+    from ..nodes import client
+    from .dashboard import FieldErrors
+
+    if not isinstance(label, str):
+        return
+    titles = draft.titles({device: row["name"] for device, row in _paired().items()})
+    rows = {i: client.row_of(seat.device, seat.kind, seat.account) for i, seat in draft.seats.items()}
+    names = [device_rows._label(draft, seat, titles.get(seat.device, ""), draft.names.get(i, seat.account) if rows[i] is None else rows[i].label)
+             for i, seat in draft.seats.items()]
+    if label.casefold() in [name.casefold() for name in names]:
+        raise FieldErrors({"label": _TAKEN})
+
+
+_NO_ANSWER = {BROWSER: "the web chat", CODE: "Qwen Code"}
+
+
+def _saying(edit: Callable[[places.Draft], None], said: list[str]) -> Callable[[places.Draft], None]:
+    """``edit``, and into ``said`` which groups it took their last account from. A group that was edited itself has its own notes."""
+    def run(draft: places.Draft) -> None:
+        before, idle = draft.known, draft.idle()
+        had = {(seat.where, seat.kind) for seat in draft.seats.values()}
+        edit(draft)
+        _remember(draft)
+        said[:] = [f"group {name} has no account that is on for {_NO_ANSWER[kind]} now, so its projects get no answer there"
+                   for name, kind in sorted((draft.idle() - idle) & had) if draft.known.group(name) == before.group(name)]
+
+    return run
+
+
+def _alias(label: str, taken: Collection[str]) -> str:
+    from .dashboard import FieldErrors
+
+    folded = label.casefold()
+    if not accounts._LABEL.fullmatch(label) or folded == DEFAULT or accounts.is_account_id(folded) or _far(folded):
+        raise FieldErrors({"label": "A name has 1 to 40 letters, digits, spaces, dots, dashes or underscores, and starts with a letter or "
+                                    "digit."})
+    if folded in taken:
+        raise FieldErrors({"label": _TAKEN})
+    return label
 
 
 # ---------------------------------------------------------------------------
@@ -318,14 +460,17 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         if not _trusted_caller(request):
             raise AccountForbidden(_NOT_SHOWN)
 
-    async def body() -> dict[str, Any]:
-        from ..chat_log import CHATS
+    def here(request: Request) -> bool:
+        from .local_api import _direct_dashboard
 
-        state = await asyncio.to_thread(_read)
-        if state[0].browser:
-            with contextlib.suppress(OSError):  # counts only; a change of accounts may already be saved
-                await CHATS.ready()
-        return _accounts_body(*state, current_backend())
+        return _direct_dashboard(request)
+
+    def only_here(request: Request) -> None:
+        if not here(request):
+            raise AccountForbidden(_NOT_HERE)
+
+    async def body(request: Request) -> dict[str, Any]:
+        return await _shown(current_backend(), actions=here(request))
 
     @contextlib.contextmanager
     def refusals(asked: Iterable[str]) -> Iterator[None]:
@@ -338,18 +483,31 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         except OSError as exc:
             raise QwenError(f"accounts.json cannot be written ({type(exc).__name__}); nothing was changed") from None
 
-    async def told(before: Accounts, after: Accounts, more: Iterable[str] = ()) -> dict[str, Any]:
-        result = await body()
-        said = [*more, *account_changes.notes(before, after, [g for g in after.groups if g not in before.groups])]
+    async def told(request: Request, before: Accounts, after: Accounts, more: Iterable[str] = ()) -> dict[str, Any]:
+        result = await body(request)
+        lists = {group["name"]: {kind: tuple(group[kind]) for kind in places.KINDS} for group in result["groups"]}  # with those of other computers
+        said = [*more, *account_changes.notes(before, after, [replace(g, **lists.get(g.name, {})) for g in after.groups if g not in before.groups])]
         notice = " ".join(f"{text[:1].upper()}{text[1:]}." for text in said)
         return {**result, **({"notice": notice} if notice else {})}
 
-    async def changed(edit: Callable[[Accounts], Accounts], what: str, asked: Iterable[str],
+    async def changed(request: Request, edit: Callable[[places.Draft], None], what: str, asked: Iterable[str],
                       more: Callable[[], list[str]] = list) -> dict[str, Any]:
+        left: list[str] = []
         with refusals(asked):
-            before, after = await asyncio.to_thread(account_changes.change, edit)
+            before, after = await asyncio.to_thread(places.change, _saying(edit, left))
         log.info("dashboard: %s", what)
-        return await told(before, after, more())
+        return await told(request, before, after, [*more(), *left])
+
+    def kept_from(request: Request, draft: places.Draft, name: str, wanted: Mapping[str, Iterable[str]]) -> None:
+        """A phone may order a group, but which accounts of other computers are in it is decided here."""
+        for kind, ids in wanted.items():
+            if {i for i in draft.line(name, kind) if _far(i)} != {i for i in ids if _far(i)}:
+                only_here(request)
+
+    def new_home(before: Accounts, draft: places.Draft) -> None:
+        """The first group takes the requests that were in none, from the accounts of other computers too."""
+        if account_changes.home_group(before) is None:
+            draft.gather()
 
     async def named(account_id: str) -> tuple[Accounts, Any]:
         """The accounts, and the added one with this id."""
@@ -368,7 +526,7 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         from .app import _trusted_caller
 
         if _trusted_caller(request, reads=True):
-            return await body()
+            return await body(request)
         return {**_accounts_body(Accounts(), None, {}, (), current_backend(), trusted=False), "error": _NOT_SHOWN, "moves": []}
 
     @router.post("/ui/api/accounts", dependencies=writes)
@@ -380,9 +538,17 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         asked = await _json_body(request)
         fields = _new_account(asked)
         add = account_changes.add_browser if asked["kind"] == BROWSER else account_changes.add_code
+
+        def made() -> tuple[Accounts, Accounts, Any]:
+            _not_taken(fields["label"], places.look(accounts.load()))
+            before, after, account = add(**fields)
+            if fields["take_over"] and account_changes.home_group(before) is None:
+                places.change(lambda draft: new_home(before, draft))
+            return before, after, account
+
         with refusals(()):
             try:
-                before, after, account = await asyncio.to_thread(lambda: add(**fields))
+                before, after, account = await asyncio.to_thread(made)
             except account_changes.Missing:
                 raise FieldErrors({BROWSER: "there is no such browser account any more"}) from None
             except account_changes.Refused as exc:  # what is new in the file is the name
@@ -390,21 +556,59 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
                 raise FieldErrors({"label": said.replace("a label has", "a name has").replace("has this label", "has this name")}) from None
         log.info("dashboard: %s account %s added", account.kind, account.id)
         await sign_in(after, account)
-        return {**await told(before, after), "added": account.id}
+        return {**await told(request, before, after), "added": account.id}
+
+    async def far_login(request: Request, account_id: str, action: str) -> dict[str, Any]:
+        """Its own computer opens the window, and ends it."""
+        from .nodes_api import _manage
+
+        only_here(request)
+        with refusals((account_id,)):
+            seat = (await asyncio.to_thread(lambda: places.look(accounts.load()))).need(account_id)
+        if not seat.on or not (await asyncio.to_thread(store.config)).routes:
+            raise AccountConflict("this account is switched off here. Switch it on first")
+        await _manage({"device": seat.device, "kind": seat.kind, "account": seat.account, "action": action})
+        return await body(request)
 
     @router.post("/ui/api/accounts/{account_id}/login", dependencies=writes)
     async def account_login(account_id: str, request: Request) -> dict[str, Any]:
         only_trusted(request)
+        if _far(account_id):
+            return await far_login(request, account_id, "signin")
         await sign_in(*(Accounts(), None) if account_id == DEFAULT else await named(account_id))
-        return await body()
+        return await body(request)
 
     @router.post("/ui/api/accounts/{account_id}/login/cancel", dependencies=writes)
     async def account_login_cancel(account_id: str, request: Request) -> dict[str, Any]:
         only_trusted(request)
+        if _far(account_id):
+            return await far_login(request, account_id, "cancel_signin")
         if account_id != DEFAULT:
             await named(account_id)
         await SIGNINS.cancel(account_id)
-        return await body()
+        return await body(request)
+
+    async def far_delete(request: Request, account_id: str, asked: Mapping[str, Any]) -> dict[str, Any]:
+        from . import link_api
+
+        only_here(request)
+        if asked:
+            raise InvalidRequest("its login is on another computer, so nothing of it can be deleted here")
+        left, said = [], []
+
+        def remove(draft: places.Draft) -> None:
+            device = draft.need(account_id).device
+            draft.remove(account_id)
+            left[:] = device, not draft.of_device(device)
+
+        with refusals((account_id,)):
+            before, after = await asyncio.to_thread(places.change, _saying(remove, said))
+        log.info("dashboard: account %s of another computer is not used here any more", account_id)
+        device, was_last = left
+        if was_last:
+            await asyncio.to_thread(lambda: page.drop_links(*(row.id for row in page.links() if row.device == device and row.state == "missing")))
+            await link_api.leave(request.app, device)
+        return await told(request, before, after, said)
 
     @router.delete("/ui/api/accounts/{account_id}", dependencies=writes)
     async def account_delete(account_id: str, request: Request) -> dict[str, Any]:
@@ -414,12 +618,14 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         asked = await _json_body(request) if await request.body() else {}
         if account_id == DEFAULT:
             raise InvalidRequest("the default account cannot be removed")
+        if _far(account_id):
+            return await far_delete(request, account_id, asked)
         _, account = await named(account_id)
         what = _what_goes(asked, account.kind)
         with refusals((account_id,)):
             before, after, said = await removing.remove(account_id, **what)
         log.info("dashboard: %s account %s removed", account.kind, account_id)
-        return await told(before, after, said)
+        return await told(request, before, after, said)
 
     @router.put("/ui/api/accounts/groups/{name}", dependencies=writes)
     async def group_put(name: str, request: Request) -> dict[str, Any]:
@@ -427,14 +633,74 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
 
         only_trusted(request)
         group = _group_of(name, await _json_body(request))
-        return await changed(lambda known: account_changes.with_group(known, group), f"account group {group.name!r} saved",
+        lists = {kind: getattr(group, kind) for kind in places.KINDS}
+        mine = replace(group, **{kind: tuple(i for i in ids if not _far(i)) for kind, ids in lists.items()})
+
+        def edit(draft: places.Draft) -> None:
+            old = draft.known.group(group.name)
+            kept_from(request, draft, old.name if old else group.name, lists)
+            draft.local(lambda known: account_changes.with_group(known, mine))
+            for kind, ids in lists.items():
+                draft.order(old.name if old else group.name, kind, ids)
+
+        return await changed(request, edit, f"account group {group.name!r} saved",
                              (group.name, *group.browser, *group.code, *group.projects))
+
+    @router.put("/ui/api/accounts/loose", dependencies=writes)
+    async def loose_put(request: Request) -> dict[str, Any]:
+        from .app import _json_body
+
+        only_trusted(request)
+        only_here(request)
+        asked = await _json_body(request)
+        if asked.keys() != set(places.KINDS) or not all(isinstance(ids, list) and all(isinstance(i, str) for i in ids) for ids in asked.values()):
+            raise InvalidRequest("send browser and code, each a list of account ids")
+
+        def edit(draft: places.Draft) -> None:
+            for kind, ids in asked.items():
+                for account_id in filter(_far, ids):
+                    draft.need(account_id)
+                if sorted(ids) != sorted(draft.line(NO_GROUP, kind)):
+                    raise AccountConflict("the accounts for requests in no group changed meanwhile, so the order was not saved")
+                draft.order(NO_GROUP, kind, ids)
+
+        return await changed(request, edit, "the order for requests in no group saved", ())
 
     @router.delete("/ui/api/accounts/groups/{name}", dependencies=writes)
     async def group_delete(name: str, request: Request) -> dict[str, Any]:
         only_trusted(request)
-        return await changed(lambda known: account_changes.without_group(known, name), f"account group {name!r} removed",
-                             (name,))
+        said: list[str] = []
+
+        def edit(draft: places.Draft) -> None:
+            group = account_changes.group_named(draft.known, name)
+            far = [i for kind in places.KINDS for i in draft.line(group.name, kind) if _far(i)]
+            if far:
+                only_here(request)
+            draft.local(lambda known: account_changes.without_group(known, name))
+            home = next((draft.group_of(i) for i in far), None)
+            what = "1 account of another computer" if len(far) == 1 else f"{len(far)} accounts of other computers"
+            said[:] = [] if not far else [f"{what} {'is' if len(far) == 1 else 'are'} in group {home} now" if home else
+                                          f"{what} {'is' if len(far) == 1 else 'are'} in no group now, so nothing goes there"]
+
+        return await changed(request, edit, f"account group {name!r} removed", (name,), lambda: said)
+
+    async def far_patch(request: Request, account_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        only_here(request)
+        taken: set[str] = set()
+        if "label" in fields:
+            shown = await body(request)
+            taken = {DEFAULT, *(row["label"].casefold() for kind in places.KINDS for row in shown[kind] if row["id"] != account_id)}
+
+        def edit(draft: places.Draft) -> None:
+            draft.need(account_id)
+            if "label" in fields:
+                draft.aliases[account_id] = _alias(fields["label"], taken)
+            if "take_over" in fields:
+                draft.take_over(account_id, fields["take_over"])
+            if "enabled" in fields:
+                draft.switch(account_id, fields["enabled"])
+
+        return await changed(request, edit, f"account {account_id} of another computer changed ({', '.join(sorted(fields))})", (account_id,))
 
     @router.patch("/ui/api/accounts/{account_id}", dependencies=writes)
     async def account_patch(account_id: str, request: Request) -> dict[str, Any]:
@@ -444,7 +710,16 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
         fields = _account_fields(await _json_body(request))
         if account_id == DEFAULT:
             raise InvalidRequest("the default account cannot be renamed or switched off")
+        if _far(account_id):
+            return await far_patch(request, account_id, fields)
         take_over = fields.pop("take_over", None)
+
+        def edit(draft: places.Draft) -> None:
+            before = draft.known
+            _not_taken(fields.get("label"), draft)
+            draft.local(edited)
+            if take_over:
+                new_home(before, draft)
 
         def edited(known: Accounts) -> Accounts:
             known = account_changes.edited(known, account_id, **fields)
@@ -458,7 +733,7 @@ def add_routes(router: APIRouter, writes: list[Any], get_backend: Callable[[], A
             open_ = web is not None and web.started and fields.get("enabled") is False
             return [f"it gets no new requests from now on; its Chrome stays open until {product()} stops"] if open_ else []
 
-        return await changed(edited, f"account {account_id} changed ({', '.join(sorted([*fields, *(['group'] if take_over is not None else [])]))})",
+        return await changed(request, edit, f"account {account_id} changed ({', '.join(sorted([*fields, *(['group'] if take_over is not None else [])]))})",
                              (account_id, str(fields.get("label"))), chrome_stays)
 
     @router.get("/ui/api/usage/estimate")

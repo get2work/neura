@@ -655,6 +655,7 @@ class Homes:
         if not chain:
             return
         key = (group, kind, chain[-1][1])
+        self._expire()
         self._homes.pop(key, None)
         self._homes[key] = account, self._clock(), carried
         while len(self._homes) > self.size:
@@ -666,14 +667,35 @@ class Homes:
 
     def find(self, group: str, kind: str, messages: Sequence[Mapping[str, Any]]) -> tuple[str | None, Any]:
         """:meth:`get`, and what the conversation carried there."""
+        return self._latest(group, (kind,), messages)[1:]
+
+    def at(self, group: str, kind: str, messages: Sequence[Mapping[str, Any]]) -> Any:
+        """What was ``carried`` for a request with just these ``messages``."""
+        self._expire()
+        chain = _chains(messages)
+        found = self._homes.get((group, kind, chain[-1][1])) if chain else None
+        return found[2] if found is not None else None
+
+    def _expire(self) -> None:
+        """Drop what is over, with the text it carried; the one that was used longest ago is the first."""
+        while self._homes and self._clock() - next(iter(self._homes.values()))[1] >= self.idle:
+            self._homes.popitem(last=False)
+
+    def latest(self, group: str, messages: Sequence[Mapping[str, Any]]) -> str | None:
+        """The list (kind) of the account that gave the latest reply of them all."""
+        return self._latest(group, (BROWSER, CODE), messages)[0]  # one reply of both: the web took over from an empty one
+
+    def _latest(self, group: str, kinds: Sequence[str], messages: Sequence[Mapping[str, Any]]) -> tuple[str | None, str | None, Any]:
+        self._expire()
         chain = _chains(messages)
         for (_, before), (role, _) in reversed(list(zip(chain, chain[1:]))):
-            found = self._homes.get((group, kind, before)) if role == "assistant" else None
-            if found is not None and self._clock() - found[1] < self.idle:
-                self._homes[group, kind, before] = found[0], self._clock(), found[2]
-                self._homes.move_to_end((group, kind, before))
-                return found[0], found[2]
-        return None, None
+            for kind in kinds if role == "assistant" else ():
+                found = self._homes.get((group, kind, before))
+                if found is not None:
+                    self._homes[group, kind, before] = found[0], self._clock(), found[2]
+                    self._homes.move_to_end((group, kind, before))
+                    return kind, found[0], found[2]
+        return None, None, None
 
 
 def _chains(messages: Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:

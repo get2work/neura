@@ -98,7 +98,8 @@ from ..rotation import Ask, Member, moving_groups
 from ..settings import check_settings, display_url, get_settings
 from ..signin import SIGNINS
 from ..terminal import product, program
-from . import code_moving, device_api, eventlog, host_tools, moving, node_peer, pair_api, paired_mcp, shared
+from . import (code_handoff, code_moving, device_api, device_rows, eventlog, host_tools, link_api, moving, node_peer, pair_api,
+               paired_mcp, shared)
 from .dashboard import install_dashboard
 from .errors import install_handlers, sse_error_frame
 from .eventlog import note
@@ -112,6 +113,7 @@ log = logging.getLogger("qwen_proxy.server")
 PREFLIGHT_SECONDS = 0.5
 CODE_LOGIN_BROWSER_WAIT = 60.0  # the startup's Qwen Code login waits this long at most for the browser step
 HEARTBEAT_SECONDS = 10.0
+SUMMARY_PREFLIGHT_SECONDS = 5.0  # a summary for Qwen Code that takes longer is worth a stream whose errors come inside it
 RECORDS_SECONDS = 1.5  # the shutdown writes what was recorded for this long before it closes anything...
 LAST_RECORDS_SECONDS = 1.0  # ...and what closing changed for this long
 END_SECONDS = 1.5  # then the process has this long to end by itself (ending.process_ends)
@@ -589,9 +591,9 @@ async def _code_turn(
         return await _resolve_project(request, ref, messages, login, backend), login.token
 
     _note_account(chosen.code)
-    served = await chosen.code.route.serve(
-        body, transport=backend.transport if sees_web else None, project=project, request=request, web=web,
-        stalled=stalled, web_down=down, continues=continues)
+    serve = chosen.code.route.serve if of_group is None else partial(of_group.serve, chosen.code)
+    served = await serve(body, transport=backend.transport if sees_web else None, project=project, request=request, web=web,
+                         stalled=stalled, web_down=down, continues=continues)
     if served is None and of_group is not None:
         of_group.not_served()
     return served
@@ -1092,8 +1094,15 @@ def _code_health() -> dict[str, Any]:
 
 
 def _accounts_health() -> dict[str, Any]:
-    found = RUNTIMES.health()
+    found, far = RUNTIMES.health(), device_rows.health()
+    if any(far.values()):
+        found = {**(found or {}), **{kind: [*(found or {}).get(kind, []), *rows] for kind, rows in far.items()}}
     return {} if found is None else {"accounts": found}
+
+
+def _link_health(app: FastAPI) -> dict[str, Any]:
+    counts = {"link_requests": link_api.waiting(app), "link_confirms": link_api.confirming(app)}
+    return {name: count for name, count in counts.items() if count}
 
 
 def _rotation_health() -> dict[str, Any]:
@@ -1116,9 +1125,9 @@ def _model_cards(ids: list[str], backend: ChatBackend | None, *, with_projects: 
     return [model_card(model_id, live.entry(model_id), overrides=overrides, created=created) for model_id in listed]
 
 
-def health_body(trusted: bool = True) -> dict[str, Any]:
+def health_body(trusted: bool = True, app: FastAPI | None = None) -> dict[str, Any]:
     """What ``/health`` returns (the dashboard's status shows the same object). Which accounts there are, and what moves
-    between them, only for a ``trusted`` caller."""
+    between them, only for a ``trusted`` caller. ``app``: for how many computers ask to be linked."""
     settings = get_settings()
     return {
         "status": "ok",
@@ -1175,6 +1184,7 @@ def health_body(trusted: bool = True) -> dict[str, Any]:
         }),
         **(_health_part("accounts", _accounts_health, {}) if trusted else {}),  # only once accounts were added
         **(_health_part("rotation", _rotation_health, {}) if trusted else {}),  # only where a turn can move
+        **(_health_part("links", partial(_link_health, app), {}) if trusted and app is not None else {}),  # only while one waits
     }
 
 
@@ -1374,6 +1384,10 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                             await pairing.start()
                         except Exception:
                             log.warning("Could not start device pairing.")
+                        try:
+                            await link_api.start(app)
+                        except Exception:
+                            log.warning("Could not start linking with other computers.")
                     yield
                 finally:
                     turns, app.state.shared_turns = app.state.shared_turns, None
@@ -1438,15 +1452,25 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             except Exception:
                 log.warning("Could not close %s.", label)
 
+        linked = asyncio.ensure_future(link_api.stop(app)) if pairing is not None else None
+
+        async def after_links(close: Callable[[], Awaitable[None]]) -> None:
+            """Linking takes back what nobody came for, and tells a computer that a link is over: it goes before what it needs for that."""
+            if linked is not None:
+                await asyncio.wait({linked})
+            await close()
+
         closing = {asyncio.ensure_future(work): what for what, work in (
             ("the local assistant", MLX.close()), ("local inference", providers.local.close()),
             ("Freebuff's window", providers.freebuff.close()),
-            ("the phone alerts", phone_alert.close()), ("the connections to paired devices", nodes_client.close()),
+            ("the phone alerts", phone_alert.close()), ("the connections to paired devices", after_links(nodes_client.close)),
             ("the turns of paired devices", node_peer.close(app)),
             ("the added accounts", added_accounts()), ("the Qwen backend", web()), ("the Qwen Code route", qwen_code()))}
-        for service, label in ((pairing, "device pairing"), (bridge, "paired tools")):
-            if service is not None:
-                closing[asyncio.ensure_future(close_private(service, label))] = label
+        if linked is not None:
+            closing[linked] = "linking with other computers"
+            closing[asyncio.ensure_future(after_links(partial(close_private, pairing, "device pairing")))] = "device pairing"
+        if bridge is not None:
+            closing[asyncio.ensure_future(close_private(bridge, "paired tools"))] = "paired tools"
         done, late = await asyncio.wait(closing, timeout=SHUTDOWN_SECONDS)
         for part in done:
             if not part.cancelled() and part.exception() is not None:
@@ -1535,11 +1559,12 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
 
         return existing_backend()
 
+    app.state.current_backend = current_backend
     install_dashboard(app, get_backend, current_backend, signed_in)  # after the guard: cover its refusals too
 
     @app.api_route("/health", methods=["GET", "HEAD"])
     async def health(request: Request) -> dict[str, Any]:
-        return health_body(_trusted_caller(request, reads=True))
+        return health_body(_trusted_caller(request, reads=True), app)
 
     async def model_ids(request: Request) -> tuple[list[str], ChatBackend | None]:
         """Live base model ids, or the built-in list when they cannot be read, and the backend they came from."""
@@ -1764,6 +1789,15 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             if not member.remote:
                 await moving.usable(member, get_backend, opener)
 
+        async def web_side(web: DefaultWeb | WebAccount) -> tuple[ChatBackend, ChatRequest]:
+            """A web account that may write a summary. Nothing is started for that, and nobody is waited for."""
+            member = Member(web.id or accounts.DEFAULT, web.label, runtime=web)
+            await moving.usable(member, get_backend, None)
+            there = await backend_on(member)
+            login = await _login(request, body.get("token"), there)
+            await moving.signed_in(member, there, login, None)
+            return there, asked_turn(token=login.token, account=login.account)
+
         async def web_turn(role_sent: bool = False) -> tuple[AsyncIterator[StreamEvent], _Answering]:
             rules = moving.web_rules(chosen)
             stays = (rules is None or chat_type not in REUSABLE_CHAT_TYPES or files or body.get("conversation_id")
@@ -1774,6 +1808,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             if stays:
                 _note_account(chosen.web)
                 ready = await prepared(backend)
+                if isinstance(of_group, code_moving.CodeMoving):
+                    await of_group.summaries.arrives(ready)
                 return run(ready), ready.answering
             await moving.first_known(chosen, rules)
             if role_sent:
@@ -1781,7 +1817,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             backups = _backups(ref.base, chat_type)
             turn = moving.Moving(chosen, rules, Ask(ref.base, backup=bool(backups)), messages, backups=backups,
                                  request=asked_turn, prepare=prepared_on, run=run,
-                                 enter=lambda member: _note_account(member.runtime, one_of=True), reach=reach, answering=_Answering(ref.base))
+                                 enter=lambda member: _note_account(member.runtime, one_of=True), reach=reach, answering=_Answering(ref.base),
+                                 code=of_group.summaries if of_group is not None else None)
             if of_group is not None:
                 of_group.web, turn.from_code, turn.code_next = turn, bool(of_group.troubles), of_group.left_out
             await turn.begin()
@@ -1794,7 +1831,8 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
 
             renderer = _ChatChunks(model, reasoning=reasoning)
             renderer.base.update(head or {})
-            turn = asyncio.ensure_future(web_turn(started))
+            begun = partial(web_turn, started)
+            turn = asyncio.ensure_future(begun() if of_group is None else of_group.then(begun))
             try:
                 async for beat in _beats(turn):  # the login and the project lookup can wait on the tab
                     yield beat
@@ -1874,9 +1912,55 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
                 async for frame in frames:
                     yield frame
 
+        async def on_code(web: Callable[[dict[str, str] | None, bool], AsyncIterator[str]] | None,
+                          otherwise: Callable[[], AsyncIterator[Any]], **stalled: bool) -> Response | None:
+            """:func:`_code_turn` before anything went out. A streamed client gets its response once a message for a summary is out for
+            :data:`SUMMARY_PREFLIGHT_SECONDS`, as that can take minutes; ``otherwise`` then goes on in it when Qwen Code does not take
+            the turn. What ends before that has its own status."""
+            if of_group is not None:
+                of_group.summaries.begins.clear()
+            asking = _code_turn(request, body, ref, messages, backend, chosen, web, of_group, **stalled)
+            if not stream or of_group is None:
+                return await asking
+            turn, begins = asyncio.ensure_future(asking), asyncio.ensure_future(of_group.summaries.begins.wait())
+            try:
+                await asyncio.wait({turn, begins}, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait({turn}, timeout=SUMMARY_PREFLIGHT_SECONDS)
+            except asyncio.CancelledError:
+                turn.cancel()
+                await asyncio.wait({turn})
+                raise
+            finally:
+                begins.cancel()
+            if turn.done():
+                return turn.result()
+            return StreamingResponse(late_frames(turn, otherwise), media_type="text/event-stream", headers=SSE_HEADERS)
+
+        async def late_frames(turn: asyncio.Future[Response | None], otherwise: Callable[[], AsyncIterator[Any]]) -> AsyncIterator[Any]:
+            from ..code.router import _beats
+
+            try:
+                yield _KEEPALIVE
+                async for beat in _beats(turn):
+                    yield beat
+                served = turn.result()
+            except Exception as exc:
+                yield sse_error_frame(exc)
+                yield _DONE
+                return
+            finally:
+                turn.cancel()  # the client left while it waited
+            async with contextlib.aclosing(otherwise() if served is None else served.body_iterator) as frames:
+                async for frame in frames:
+                    yield frame
+
+        async def told(exc: BaseException) -> AsyncIterator[str]:
+            yield sse_error_frame(exc)
+            yield _DONE
+
         async def after_stall(stall: UpstreamStalled) -> Response:
             """Qwen Code's turn after the web route stalled twice before anything went out; else the stall stands."""
-            served = await _code_turn(request, body, ref, messages, backend, chosen, None, of_group, stalled=True)
+            served = await on_code(None, partial(told, stall), stalled=True)
             if served is None:
                 raise stall
             return served
@@ -1888,9 +1972,11 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
             """Qwen Code's turn after no web account could take it, before anything went out."""
             assert of_group is not None
             of_group.web_over()
-            return await _code_turn(request, body, ref, messages, backend, chosen, again_frames if stream else None, of_group)
+            return await on_code(again_frames if stream else None, partial(again_frames, None, False))
 
-        served = await _code_turn(request, body, ref, messages, backend, chosen, web_frames if stream else None, of_group)
+        if of_group is not None:
+            of_group.summaries = code_handoff.Summaries(of_group, asked_turn, web_side)
+        served = await on_code(web_frames if stream else None, partial(web_frames, None, False))
         if served is not None:
             return served
         try:
@@ -1986,6 +2072,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
     app.state.shared_backend = get_backend
     app.state.shared_turns = set()
     app.state.pairing = pair_api.create_pairing(app)
+    link_api.mount(app)
 
     def local_ready(model: str) -> bool:
         return isinstance(model, str) and model == paired_mcp.ready_model(providers.local)

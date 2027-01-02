@@ -640,11 +640,12 @@ class Kit:
                 + (f", these checks are from {self.own_version}" if self.own_version != self.version else ""))
 
     def added(self) -> list[dict[str, Any]]:
+        """Those of this computer: nothing here can look at the Chrome of another one."""
         found = self.health.get("accounts")
         if isinstance(found, dict) and found.get("error"):
             raise Stop("the proxy cannot read its accounts file. `neura accounts list` says why")
         rows = found.get("browser") if isinstance(found, dict) else None
-        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        return [row for row in rows if isinstance(row, dict) and not row.get("device")] if isinstance(rows, list) else []
 
     def account(self, number: int) -> Account:
         """Account 1 (--first) or 2 (--second, else the only one that was added)."""
@@ -971,13 +972,23 @@ class Kit:
     # -- is everything ready --------------------------------------------------------------
 
     def page(self) -> dict[str, Any]:
-        """What the dashboard's Accounts page shows."""
+        """What the dashboard's Accounts page shows of the accounts of this computer. ``others`` of a group: whether a message can also
+        go to one of another computer."""
         found = self.proxy.get("/ui/api/accounts").data
         if not isinstance(found, dict) or not all(isinstance(found.get(k), kind) for k, kind in (
                 ("groups", list), ("rotation", dict), ("browser", list), ("code", list))):
             raise Stop("the running Neura server has no Accounts page: it is too old, or its dashboard is off (QWEN_PROXY_UI). Part 1 of the "
                        "guide says how to update it. Nothing was sent")
-        return found
+        far = {row["id"]: row.get("enabled") for kind in ("browser", "code") for row in found[kind] if row.get("device")}
+        groups = [{**group, "others": any(far.get(i) for kind in ("browser", "code") for i in group[kind]),
+                   **{kind: [i for i in group[kind] if i not in far] for kind in ("browser", "code")}} for group in found["groups"]]
+        return {**found, "groups": groups, **{kind: [row for row in found[kind] if row["id"] not in far] for kind in ("browser", "code")}}
+
+    @staticmethod
+    def alone(group: dict[str, Any]) -> None:
+        if group["others"]:
+            raise Stop("the group also has an account of another computer, and a message could go there. Switch that one off on the "
+                       "dashboard's Accounts page until the check is done. Nothing was sent")
 
     def pair(self) -> tuple[Account, Account]:
         """Both accounts, when one group has them and takes requests without a project, account 1 first."""
@@ -987,6 +998,7 @@ class Kit:
         group = next((g for g in page["groups"] if {one.name, two.name} <= set(g["browser"])), None)
         if group is None:
             raise Stop("no group holds both accounts, so nothing can go from one to the other. See part 2 of the guide. Nothing was sent")
+        self.alone(group)
         if group["browser"][0] != one.name:
             raise Stop("account 1 is not the first one of the group. Put it first on the dashboard's Accounts page, or say which one is "
                        "account 1 with --first NAME. Nothing was sent")
@@ -1390,6 +1402,7 @@ class Kit:
         group = next((g for g in page["groups"] if len(g["code"]) > 1), None)
         if group is None:
             raise Stop("no group holds two Qwen Code accounts. Step 7 of the guide says how to add the second one. Nothing was sent")
+        self.alone(group)
         ids, rows = group["code"][:2], {r["id"]: r for r in page["code"]}
         for name, who in zip(ids, (CODE_ONE, CODE_TWO)):
             self.whose_id[f"code {name}"] = who

@@ -1,5 +1,6 @@
 // Which account the captcha banner and the verification page are about. Each account has its own Chrome, captcha and login:
-// one account is shown, the others that need the person are listed with it. Only app.js draws and acts.
+// one account is shown, the others that need the person are listed with it. Only app.js draws and acts. Nothing here can open or solve a
+// captcha of another computer, so those are only named.
 
 const KEEP_MS = 12_000; // a status without the accounts, while accounts.json is just being replaced, changes nothing
 const isOpen = (captcha) => Boolean(captcha?.pending || captcha?.blocked);
@@ -28,12 +29,16 @@ export function createCaptchas() {
   const rank = ({ id, captcha }) => (id === chosen ? 0 : captcha.pending ? 1 : 2);
 
   let added = []; // the accounts of the last status that had them
+  let afar = []; // the names of the other computers where a captcha waits
   let seen = 0;
 
   function addedOf(health) {
     const now = Array.isArray(health?.accounts?.browser) ? health.accounts.browser.filter(Boolean) : [];
     if (now.length) seen = Date.now();
-    if (now.length || Date.now() - seen > KEEP_MS) added = now;
+    if (now.length || Date.now() - seen > KEEP_MS) {
+      added = now.filter((row) => !row.device);
+      afar = [...new Set(now.filter((row) => row.device && row.captcha?.pending).map((row) => row.device.name))];
+    }
     return added;
   }
 
@@ -52,7 +57,7 @@ export function createCaptchas() {
   /**
    * The account to show, `others` that need the person too, and `own`, the default account's captcha. `opened`: the added
    * account in the page's address, which stays, open or not; an id the status does not have is as none. `solved`: it is
-   * done here; `left`: the label of the account shown until now, when that one is.
+   * done here; `left`: the label of the account shown until now, when that one is. `afar`: the other computers where one waits.
    */
   function pick(health, opened) {
     const rows = rowsOf(health, addedOf(health));
@@ -69,7 +74,7 @@ export function createCaptchas() {
     shown = first.id;
     return {
       id: first.id, captcha: first.captcha, label: page || isOpen(first.captcha) || done(first) ? first.label : null,
-      solved: done(first), left, own: rows[0].own, others: open.filter((row) => row !== first),
+      solved: done(first), left, own: rows[0].own, others: open.filter((row) => row !== first), afar,
     };
   }
 

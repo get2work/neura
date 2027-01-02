@@ -118,6 +118,44 @@ def test_no_override(ui, check, state, monkeypatch):
     assert not check.apply.called
 
 
+def test_the_row_says_why_and_details_open_the_manager(ui, check, monkeypatch):
+    visible(ui, monkeypatch)
+    report = tray_firewall.Firewall()
+    assert report.words()[0] == "Checking the firewall…"
+    check.inspect.return_value = SimpleNamespace(state="unknown", message="The rule “Office” may block this port.", proposal="", next="Look at it.")
+    settle(ui)
+    assert ui.firewall_row.grid_info() and "could not be checked" in ui.firewall_status["text"]
+    assert ui.firewall_reason["text"] == "The rule “Office” may block this port. Look at it." and ui.firewall_reason.grid_info()
+    ui.review.invoke()
+    assert "may block" in " ".join(str(child["text"]) for child in ui.dialog.winfo_children() if "text" in child.keys())
+    controls(ui)["Close"].invoke()
+    ui.controller.view = replace(ui.controller.view, ports=True)
+    ui.controller.process._status = ui.controller.view.snapshot
+    ui.refresh()
+    ui.review.invoke()
+    assert not ui.dialog and ui.controller.submit.call_args.args == ("open:Ports",)
+    assert ui.controller.view.browser_url("open:Ports") == "http://127.0.0.1:8134/ui#ports/wireguard"
+    # A missing rule is still answered here, with the manager on or off.
+    check.inspect.return_value = _MISSING
+    ui.recheck.invoke()
+    settle(ui)
+    ui.pump()
+    assert ui.dialog and _YES in controls(ui)
+
+
+def test_the_switch_waits_for_the_worker(ui, check):
+    box = ui.buttons["ports"]
+    assert str(box["text"]) == "Ports and firewall manager" and box.instate(["disabled", "!selected"])
+    ui.controller.view = replace(ui.controller.view, ports=False)
+    ui.refresh()
+    assert box.instate(["!disabled", "!selected"])
+    box.invoke()
+    assert box.instate(["!selected"]) and ui.controller.submit.call_args.args == ("ports",)
+    ui.controller.view = replace(ui.controller.view, ports=True)
+    ui.refresh()
+    assert box.instate(["selected"])
+
+
 def test_skip_non_owned_non_local_or_disabled(ui, check):
     app = ui.controller
     view, owner = app.view, app.process
@@ -250,7 +288,7 @@ def test_tick_failure_periodic_retry_and_visible_prompt(ui, check, monkeypatch):
     monkeypatch.setattr(tray_firewall, "time", SimpleNamespace(monotonic=lambda: now))
     check.inspect.side_effect = [OSError("PRIVATE"), _MISSING]
     pump(app.tick, lambda: not ui.firewall.pending)
-    assert not app.failure and not app.icon.notify.called and "unknown" in ui.firewall_status["text"]
+    assert not app.failure and not app.icon.notify.called and "could not be checked" in ui.firewall_status["text"]
     assert "PRIVATE" not in ui.firewall_status["text"]
     now += 60
     app.tick()

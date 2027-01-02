@@ -28,11 +28,11 @@ from ..accounts import BROWSER, CODE, DEFAULT, Accounts
 from ..errors import ConfigError, InvalidRequest, QwenError, TransportError
 from ..identity import computer_name
 from ..local import devices, pair_store, pairing
-from ..nodes import store
+from ..nodes import page, places, store
 from ..nodes.wire import NodeRevoked, NodeUnavailable, is_account
 from ..providers.errors import ProviderError
 from ..settings import get_settings
-from . import paired_qwen, shared_web
+from . import device_rows, paired_qwen, shared_web
 from .local_api import _direct_dashboard
 
 __all__ = ["add_routes"]
@@ -421,7 +421,8 @@ def _set_main(value: Any) -> None:
         data = pair_store.read()
         if value not in [row["id"] for row in [*data["inbound"], *data["outbound"]]]:
             raise _error("local_stale", "That device is not paired any more. Refresh and choose again.")
-    store.set_main(value)
+    with accounts.changing():
+        store.set_main(value)
 
 
 def _set_members(rows: Any) -> None:
@@ -441,7 +442,7 @@ def _set_members(rows: Any) -> None:
         groups = set()
     if moved - groups - {None}:
         raise _error("local_stale", "That group does not exist any more. Refresh and try again.")
-    store.set_members(rows)
+    places.replaced(lambda: store.set_members(rows))
 
 
 async def _manage(body: Mapping[str, Any]) -> None:
@@ -482,6 +483,7 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
 
     async def view(app: FastAPI) -> dict[str, Any]:
         config = await asyncio.to_thread(store.config)
+        held = await asyncio.to_thread(page.read)
         readable = True
         try:
             inbound = (await asyncio.to_thread(pair_store.read))["inbound"]
@@ -503,8 +505,9 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
                     "servers": _servers(), "inbound": [_inbound(pair, there) for pair in inbound]}
 
         name = computer_name()
-        return {"name": name if pairing._name(name) else "This computer", "main": config.main, "damaged": config.damaged,
-                "notice": _notice(config, readable, inbound, outbound), **await asyncio.to_thread(here), "outbound": list(outbound),
+        return {"name": name if pairing._name(name) else "This computer", "main": config.main,
+                "damaged": config.damaged or held.damaged,
+                "notice": {"code": "damaged", "message": device_rows.DAMAGED} if held.damaged else _notice(config, readable, inbound, outbound), **await asyncio.to_thread(here), "outbound": list(outbound),
                 "fallback": _backup()}
 
     async def main(app: FastAPI, body: Mapping[str, Any]) -> None:

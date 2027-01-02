@@ -34,6 +34,8 @@ from ..contracts import DEFAULT_MODEL
 from ..errors import InvalidRequest, ProjectError, QwenError, classify, iso_time
 from ..models import parse_model_id
 from ..providers.errors import ProviderError
+from ..providers.scope import scoped
+from ..rollover import SummaryFailed
 from ..send_log import CODE as CODE_ROUTE, SENDS
 from .auth import CodeAuth
 from .backend import (CodeAnswer, CodeBackend, CodeQuotaExhausted, CodeRateLimited, CodeUnavailable,
@@ -597,6 +599,37 @@ class CodeRoute:
         # The assembled reply can join fragments or omit message-only events seen by the watch.
         clock.tool_calls = sum(len(c["message"].get("tool_calls", ())) for c in value["choices"])
         return _json_response(value, headers)
+
+    async def summarize(self, messages: list[Any], *, model: str, effort: str | None = None, tools: list[Any] | None = None,
+                        history: bool = False) -> str:
+        """The text of one reply for the proxy itself (``server.code_handoff``); nothing of it reaches the client or its row.
+        ``history``: these are the messages of a turn, which the prompt cache may still have, as long as ``tools`` are its too."""
+        body = {"messages": inline_text_files(messages)}
+        if tools and not scoped():
+            body |= {"tools": tools, "tool_choice": "none"}
+        payload, _ = gateway_body(body, model=model, effort=effort)
+        counts = self._dedupe(payload)
+        payload["stream_options"] = {"include_usage": True}
+        send = SENDS.send(account=self.account, route=CODE_ROUTE, model=model, asked=model, kind="summary", chat_type="t2t",
+                          chars=None if counts is None else counts["chars"] - counts["deduped"])
+        answer, relay = CodeAnswer(), None
+        try:
+            relay = await self.backend.stream(payload, observe=answer.add, history=history, send=send)
+            await _drain(relay)
+            if relay.error is not None:
+                raise relay.error
+        except QwenError as exc:
+            self.state.note_failure(exc)
+            if relay is not None:
+                relay.finish(exc)
+            raise
+        finally:
+            if relay is not None:
+                relay.close()
+        found = [choice["message"] for choice in answer.result()["choices"]]
+        if any(message.get("tool_calls") for message in found):
+            raise SummaryFailed("the reply contains a tool call")
+        return "".join(message["content"] or "" for message in found)
 
     def _dedupe(self, payload: dict[str, Any]) -> dict[str, int] | None:
         """With QWEN_CODE_DEDUPE, replace the duplicate tool results of ``payload``; their counts either way. Once

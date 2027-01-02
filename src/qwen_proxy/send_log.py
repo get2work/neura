@@ -12,6 +12,9 @@ written is lost, with one WARNING until writing works again. Each write opens th
 transaction: several processes can write at once, and a killed one leaves whole rows. Rows go after :data:`KEEP_DAYS`, sooner when the file
 is over :data:`MAX_BYTES`; what they add to :meth:`SendLog.tokens` stays, per hour, in the table ``dropped``. QWEN_PROXY_SEND_LOG=0
 turns it all off.
+
+Requests to Freebuff and to local models are no sends: limits, estimates and the account order are about Qwen alone. Only their
+tokens are kept, in the table ``others``, for :meth:`SendLog.tokens`.
 """
 
 from __future__ import annotations
@@ -115,6 +118,11 @@ _TALLY = {"requests": "COUNT(*)", "sent": "SUM(prompt_tokens)", "received": "SUM
 _WINDOWS = {"24h": _DAY, "30d": 30 * _DAY, "all": None}
 # Not in _SCHEMA: a file has none until sends are dropped, and an earlier version can still use one that has it.
 _DROPPED = f"CREATE TABLE IF NOT EXISTS dropped (hour INTEGER PRIMARY KEY, first REAL NOT NULL, {', '.join(f'{n} INTEGER' for n in _TALLY)})"
+# The same holds for this one: a row per request, and one per provider and hour once no window but "all" looks at them.
+OTHERS = ("freebuff", "local")
+_OTHERS = f"CREATE TABLE IF NOT EXISTS others (provider TEXT NOT NULL, t REAL NOT NULL, {', '.join(f'{n} INTEGER' for n in _TALLY)})"
+_OTHERS_DAYS = 31
+_SUMS = ", ".join(f"SUM({n}) AS {n}" for n in _TALLY)
 
 
 def sends_path() -> Path:
@@ -278,6 +286,15 @@ class SendLog:
         if limit is not None:
             self._put_limit(limit, account, WEB, None, now)
 
+    def used(self, provider: str, usages: Iterable[Mapping[str, Any] | None]) -> None:
+        """A request of a client to one of :data:`OTHERS` ended: what was reported for each message it took (None: nothing)."""
+        found = [_tokens(usage if isinstance(usage, Mapping) else None) for usage in usages]
+        row: dict[str, Any] = {"provider": provider, "t": self.clock(), "requests": 1}
+        for name, count in (("sent", "prompt"), ("received", "completion"), ("cached", "cached")):
+            known = [tokens[count] for tokens in found if tokens[count] is not None]
+            row |= {name: sum(known) if known else None, f"{name}_unknown": int(len(known) < len(found))}
+        self._put("used", row)
+
     def _put_limit(self, limit: tuple[str, float | None], account: str, route: str, model: str | None, now: float) -> None:
         if account == CALLER:
             return  # many logins under one name: one caller's answer says nothing about another's limit
@@ -383,6 +400,10 @@ class SendLog:
     def _do_unsent(self, db: sqlite3.Connection, send_id: str) -> None:
         db.execute("DELETE FROM sends WHERE id = ?", (send_id,))
 
+    def _do_used(self, db: sqlite3.Connection, row: dict[str, Any]) -> None:
+        db.execute(_OTHERS)
+        db.execute(f"INSERT INTO others ({', '.join(row)}) VALUES ({', '.join(f':{name}' for name in row)})", row)
+
     def _do_upload(self, db: sqlite3.Connection, row: dict[str, Any], now: float) -> None:
         db.execute("INSERT INTO uploads (t, account, size, accepted, outcome) VALUES (:t, :account, :size, :accepted, :outcome)",
                    row)
@@ -486,8 +507,8 @@ class SendLog:
         """The tokens of all accounts and callers in the last 24 hours, the last 30 days and since the record began, as Qwen reported
         them: ``GET /ui/api/usage/tokens``. ``requests`` are those of clients, however many sends each took (one made outside
         a request is its own); ``*_unknown`` those with a send whose number is missing, the audio of a reply aside. ``reason``: why it is not ``enabled``,
-        "off" or "unreadable"."""
-        unknown = {"enabled": False, "reason": "unreadable", "since": None, "windows": None}
+        "off" or "unreadable". ``providers``: the same for Qwen and each of :data:`OTHERS`, without those that were never used."""
+        unknown = {"enabled": False, "reason": "unreadable", "since": None, "windows": None, "providers": None}
         if not getattr(get_settings(), "send_log", True):
             return {**unknown, "reason": "off"}
         now = self.clock()
@@ -495,12 +516,15 @@ class SendLog:
             with self._reading() as db:
                 if db is not None:
                     db.execute("BEGIN")  # or rows that are dropped between two queries count twice or not at all
-                found = {name: _tally(db, 0.0 if age is None else now - age) for name, age in _WINDOWS.items()}
+                since = {name: 0.0 if age is None else now - age for name, age in _WINDOWS.items()}
+                qwen = _told({name: _tally(db, start) for name, start in since.items()})
+                others = {provider: _told({name: _tally_other(db, provider, start) for name, start in since.items()})
+                          for provider in (OTHERS if _has(db, "others") else ())}
         except (ConfigError, OSError):
             return unknown
-        since = [first for _, first in found.values() if first is not None]
-        return {"enabled": True, "reason": None, "since": _iso(min(since, default=None)),
-                "windows": {name: tally for name, (tally, _) in found.items()}}
+        return {"enabled": True, "reason": None, **qwen,
+                "providers": [{"id": provider, **told} for provider, told in {"qwen": qwen, **others}.items()
+                              if told["windows"]["all"]["requests"]]}
 
     def recent(self, accounts: Iterable[str], route: str, model: str) -> dict[str, int] | None:
         """How many sends of ``model`` (Qwen Code: of any, as its limit is the account's) each account took in the last
@@ -643,6 +667,8 @@ def _prune(db: sqlite3.Connection, now: float) -> bool:
     dropped = db.execute("DELETE FROM uploads WHERE t < ?", (cutoff,)).rowcount
     if db.execute("SELECT 1 FROM sends WHERE t < ?", (cutoff,)).fetchone():
         dropped += _drop_sends(db, cutoff)
+    if _has(db, "others"):
+        dropped += _merge_others(db, now - _OTHERS_DAYS * _DAY)
     return dropped + db.execute(
         "DELETE FROM limits WHERE t < ? AND (seen < ? OR ended IS NOT NULL OR EXISTS (SELECT 1 FROM limits AS later WHERE "
         "later.id > limits.id AND later.account = limits.account AND later.route = limits.route AND "
@@ -663,8 +689,22 @@ def _drop_sends(db: sqlite3.Connection, cutoff: float) -> int:
     return db.execute(f"DELETE FROM sends WHERE {gone}", {"cutoff": cutoff}).rowcount
 
 
+def _merge_others(db: sqlite3.Connection, cutoff: float) -> int:
+    """Those before ``cutoff`` become one row per provider and hour. Nothing of a sum is lost."""
+    hours = "FROM others WHERE t < ? GROUP BY provider, CAST(t / 3600 AS INTEGER)"
+    if not db.execute(f"SELECT 1 {hours} HAVING COUNT(*) > 1 LIMIT 1", (cutoff,)).fetchone():
+        return 0
+    last = db.execute("SELECT MAX(rowid) FROM others").fetchone()[0]
+    db.execute(f"INSERT INTO others (provider, t, {', '.join(_TALLY)}) SELECT provider, MIN(t), {_SUMS} {hours}", (cutoff,))
+    return db.execute("DELETE FROM others WHERE t < ? AND rowid <= ?", (cutoff, last)).rowcount
+
+
 # ---------------------------------------------------------------------------
 # Reading
+
+
+def _has(db: sqlite3.Connection | None, table: str) -> bool:
+    return db is not None and db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone() is not None
 
 
 def _totals(db: sqlite3.Connection | None, account: str, route: str, model: str | None, since: float,
@@ -685,11 +725,23 @@ def _tally(db: sqlite3.Connection | None, since: float) -> tuple[dict[str, int |
     rows = [] if db is None else [db.execute(
         f"SELECT {', '.join(f'{how} AS {n}' for n, how in _TALLY.items())}, MIN(first) AS first FROM {_REQUESTS.format('t >= ?')}",
         (since,)).fetchone()]
-    if rows and db.execute("SELECT 1 FROM sqlite_master WHERE name = 'dropped'").fetchone():
-        rows.append(db.execute(f"SELECT {', '.join(f'SUM({n}) AS {n}' for n in _TALLY)}, MIN(first) AS first FROM dropped "
-                               "WHERE hour * 3600 >= ?", (since,)).fetchone())
+    if _has(db, "dropped"):
+        rows.append(db.execute(f"SELECT {_SUMS}, MIN(first) AS first FROM dropped WHERE hour * 3600 >= ?", (since,)).fetchone())
+    return _added(rows)
+
+
+def _tally_other(db: sqlite3.Connection, provider: str, since: float) -> tuple[dict[str, int | None], float | None]:
+    return _added([db.execute(f"SELECT {_SUMS}, MIN(t) AS first FROM others WHERE provider = ? AND t >= ?", (provider, since)).fetchone()])
+
+
+def _added(rows: list[sqlite3.Row]) -> tuple[dict[str, int | None], float | None]:
     known = {n: [row[n] for row in rows if row[n] is not None] for n in (*_TALLY, "first")}
     return {n: sum(known[n]) if known[n] or n != "cached" else None for n in _TALLY}, min(known["first"], default=None)
+
+
+def _told(windows: dict[str, tuple[dict[str, int | None], float | None]]) -> dict[str, Any]:
+    since = [first for _, first in windows.values() if first is not None]
+    return {"since": _iso(min(since, default=None)), "windows": {name: tally for name, (tally, _) in windows.items()}}
 
 
 def _periods(db: sqlite3.Connection | None, account: str, route: str, model: str | None) -> list[dict[str, Any]]:

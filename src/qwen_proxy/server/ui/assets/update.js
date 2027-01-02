@@ -37,7 +37,7 @@ export function createUpdate(slot, desktop = null) {
     const kv = el("dl", { class: "kv" });
     const command = el("code", { class: "mono update-command" });
     const copyNote = el("span", { class: "inline-note", "aria-live": "polite" });
-    const copyButton = el("button", { class: "btn btn-small", type: "button", text: "Copy", onclick: () => copyText(command.textContent, copyNote) });
+    const copyButton = el("button", { class: "btn btn-small", type: "button", text: "Copy", onclick: () => copyText(command.textContent, copyNote, command) });
     const checkNote = el("span", { class: "inline-note", "aria-live": "polite" });
     const checkButton = el("button", { class: "btn btn-small", type: "button", text: "Check now" });
     checkButton.addEventListener("click", async () => {

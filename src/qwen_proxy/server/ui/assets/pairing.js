@@ -1,7 +1,7 @@
 // Pairing belongs to this dashboard's host, never to the selected setup device.
 import { ask } from "./asking.js";
 import { field } from "./dialog.js";
-import { el, fill, poller, setText } from "./dom.js";
+import { el, fill, poller, selectText, setText, toClipboard } from "./dom.js";
 import { icon } from "./icons.js";
 import { onThisComputer } from "./offline.js";
 
@@ -102,15 +102,10 @@ export function createPairing({ get, post, changed }) {
   const copy = button("Copy code", async () => {
     if (!watch.active || !onThisComputer() || !code.value || expires * 1000 <= Date.now()) return;
     const until = expires;
-    try {
-      await navigator.clipboard.writeText(code.value);
-      if (until === expires && code.value) setText(message, "Code copied. Share it privately.");
-    } catch {
-      if (until !== expires || !code.value) return;
-      code.focus();
-      code.select();
-      setText(message, "Clipboard unavailable. Copy the selected code manually.");
-    }
+    const copied = await toClipboard(code.value);
+    if (until !== expires || !code.value) return; // it is over meanwhile
+    if (!copied) selectText(code);
+    setText(message, copied ? "Code copied. Share it privately." : "Could not copy. It is selected: copy it by hand.");
   }, "btn-primary", "copy");
   const cancel = button("Cancel code", () => act("cancel", {}, cancel));
   const instructions = note();

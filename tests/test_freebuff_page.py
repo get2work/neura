@@ -62,6 +62,8 @@ class Site(http.server.ThreadingHTTPServer):
         self.prompts: list[dict] = []
         self.asked: list[str] = []
         self.projects: list[str] = []
+        self.newcomer = False  # a new account has a card with its first steps
+        self.advert, self.suggests = False, None  # what comes after an answer
         self.chats: dict[str, list[str]] = {}
         self.script: list[dict] = answer("Hello")
         self.answers = None  # prompt -> script
@@ -115,7 +117,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             site.asked.append("GET " + path)
         if path == "/api/state":
-            self.reply(json.dumps({"chats": site.chats, "runs": site.runs}).encode())
+            self.reply(json.dumps({"chats": site.chats, "runs": site.runs, "newcomer": site.newcomer, "advert": site.advert, "suggests": site.suggests}).encode())
         elif path.endswith("/history/projects"):
             time.sleep(site.list_wait)
             items = [{"id": "p-" + name, "name": name, "mode": "chat"} for name in site.projects]
@@ -228,9 +230,10 @@ async def open_page(headless_chrome, site):  # noqa: F811
         await cover(page)
         page.tab.minimized = True
 
-    async def opener(path: str | None = None) -> FreebuffPage:
+    async def opener(path: str | None = None, *, width: int = 1200) -> FreebuffPage:
         tab = await new_tab()
         pages.append(tab)
+        await CDPPage.send(tab, "Emulation.setDeviceMetricsOverride", {"width": width, "height": 720, "deviceScaleFactor": 1, "mobile": False})
         page = FreebuffPage(tab, site=f"http://127.0.0.1:{site.server_address[1]}")
         page.tab = tab
         await (page.open() if path is None else page.open(path))
@@ -557,6 +560,90 @@ async def test_what_comes_right_before_a_later_part_is_sent_ends_the_conversatio
 
 
 @pytest.mark.parametrize("window", ["visible", "minimized"])
+async def test_their_advertisement_between_parts_is_closed_and_their_suggestion_is_no_text(open_page, site, monkeypatch, window):
+    from freebuff_fakes import pieces, whole
+    from qwen_proxy.contracts import ChatRequest
+    from qwen_proxy.freebuff.backend import FreebuffBackend
+
+    def says(prompt: str) -> list[dict]:
+        n = len(site.prompts)
+        used = {"context": {"usedTokens": 11_000 + 45_000 * n, "compactionThresholdTokens": 300_000}, "usage": {"inputTokens": 1}, "compactions": []}
+        return [*answer(f"OK {n}" if prompt.endswith(f"OK {n}") else "done")[:-1], frame(event(91, "metrics", used)), frame(status="completed")]
+
+    site.answers, site.advert, site.suggests = says, True, "You have reached your limit. Part 2 of 2 follows."
+    page = await open_page()
+    if window == "minimized":
+        await open_page.minimize(page)
+    session = its_session(monkeypatch, page)
+    found = [event async for event in FreebuffBackend(session).create_chat(ChatRequest(model="freebuff/chat", messages=LONG))]
+    sent = [p["prompt"] for p in site.prompts]
+    assert len(sent) == 3 and "".join(pieces(sent)) == whole(LONG) and [p["thread"] for p in site.prompts] == [None, "t-1", "t-1"] and found[-1].reusable
+    pressed = [what for what, _ in await clicks(page)]
+    assert pressed.count("Close") == 1 and not {"App Store", "Use the suggested message"} & set(pressed)
+    await session._drop()
+
+
+@pytest.mark.parametrize("window", ["visible", "minimized"])
+@pytest.mark.parametrize("comes", [
+    "advert('Rules of Freebuff')", "advert('Get Freebuff on your phone', 'other')", "advert(), document.documentElement.append(E('div', { role: 'dialog' }, 'Delete?'))",
+    "visible().append('half a message'), advert()",
+    "advert(), document.body.inert = false, (e => { document.querySelector('aside').append(e); e.focus(); })(E('input', { value: 'a name' }))"])
+async def test_no_other_dialog_is_closed_and_none_while_somebody_writes(open_page, site, window, comes):
+    page = await open_page()
+    await page.select_mode()
+    await page.tab.look(f"({comes}, 1)")
+    if window == "minimized":
+        await open_page.minimize(page)
+    dialogs, before = await page.tab.look(OPEN_DIALOGS), await clicks(page)
+    with pytest.raises(NotSent) as caught:
+        await page.send("mine")
+    assert caught.value.code == "freebuff_busy" and "Close it there" in caught.value.message and site.prompts == []
+    assert await page.tab.look(OPEN_DIALOGS) == dialogs > 0 and await clicks(page) == before
+
+
+@pytest.mark.parametrize("when", ["before the text", "before send"])
+async def test_an_advertisement_that_comes_while_a_message_is_entered_is_closed(open_page, site, when):
+    page = await open_page()
+    await page.select_mode()
+    real = page._click
+    shown = []
+
+    async def click(what, **more):
+        if not shown and (what == page_mod._BOX) == (when == "before the text"):
+            shown.append(await page.tab.look("(advert(), 1)"))
+        return await real(what, **more)
+
+    page._click = click
+    await page.send(HARD)
+    await read(page)
+    assert shown and [p["prompt"] for p in site.prompts] == [HARD] and await page.tab.look(OPEN_DIALOGS) == 0
+
+
+@pytest.mark.parametrize("chat", ["new", "follow-up"])
+@pytest.mark.parametrize("opens,sent", [("advert()", [HARD]), ("advert('Rules of Freebuff')", [])])
+async def test_a_dialog_that_neuras_own_click_on_the_box_opens(open_page, site, chat, opens, sent):
+    """Seen in the page's code: after half an hour away the first press anywhere brings the advertisement up."""
+    page = await open_page()
+    await page.select_mode()
+    before = []
+    if chat == "follow-up":
+        await page.send("one")
+        _, done = await read(page)
+        assert await page.open_chat(done.chat_id, last_message=done.message_id)
+        before = ["one"]
+    await page.tab.look(f"(addEventListener('pointerdown', () => {opens}, {{ once: true, capture: true }}), 1)")
+    page.tab.calls.clear()
+    if sent:
+        await page.send(HARD)
+        await read(page)
+    else:
+        with pytest.raises(NotSent):
+            await page.send(HARD)
+    assert [p["prompt"] for p in site.prompts] == before + sent and await page.tab.look(OPEN_DIALOGS) == 1 - len(sent)
+    assert sum(method == "Input.dispatchDragEvent" and params["type"] == "drop" for method, params in page.tab.calls) == len(sent)
+
+
+@pytest.mark.parametrize("window", ["visible", "minimized"])
 async def test_the_dialog_of_neura_is_gone_before_the_window_is_free_however_often_it_is_cancelled(open_page, site, monkeypatch, window):
     from qwen_proxy.contracts import ChatRequest
     from qwen_proxy.freebuff.backend import FreebuffBackend
@@ -866,6 +953,94 @@ async def test_projects(open_page, site):
     await page.send("nowhere")
     await read(page)
     assert site.prompts[1]["project"] is None
+
+
+DEMO_TURNS = "[...document.querySelectorAll('.suite-demo .workspace-turn')].filter(e => e.getBoundingClientRect().width).length"
+
+
+@pytest.mark.parametrize("way", ["no project", "project", "first project"])
+@pytest.mark.parametrize("width,window", [(1200, "visible"), (1200, "minimize"), (700, "visible")])
+async def test_the_cards_under_an_empty_chat_are_no_conversation(open_page, site, monkeypatch, way, width, window):
+    monkeypatch.setattr(page_mod, "STEP_WAIT", 2.0)
+    site.newcomer = True
+    site.projects += ["Work"] * (way == "project")
+    page = await open_page(width=width)
+    await page.select_mode()
+    if window != "visible":
+        await open_page.minimize(page)
+    if way == "no project":
+        await page.new_chat()
+    else:
+        await page.open_project("Work", create=way == "first project")
+    assert bool(await page.tab.look(DEMO_TURNS)) == (width == 1200) and (await page._facts())["turns"] == 0
+    await page.send("one")
+    _, done = await read(page)
+    assert (await page._facts())["turns"] == 2 and await page.open_chat(done.chat_id, last_message=done.message_id)  # real ones count
+    await page.send("two")
+    await read(page)
+    where = None if way == "no project" else "p-Work"
+    assert [(p["prompt"], p["thread"], p["project"]) for p in site.prompts] == [("one", None, where), ("two", done.chat_id, None)]
+
+
+IN_A_DEMO = ("document.querySelector('[data-demo=code] .workspace-transcript').append(E('div', { role: 'dialog' }, 'You have reached your limit.'), "
+             "E('p', { role: 'alert' }, 'Please verify you are human'), E('p', { role: 'status' }, 'You are in the waiting room'), E('input', { type: 'text' }), "
+             "E('button', { 'aria-label': 'Stop response' }), E('button', { 'aria-label': 'Send message' }), E('button', { role: 'radio', 'aria-checked': 'false' }, 'Chat'), "
+             "E('button', {}, 'New chat'), E('section', { class: 'sidebar-project', 'aria-label': 'Work' }), E('div', { class: 'integrations' }), "
+             "E('div', { contenteditable: 'true', 'aria-label': 'Message Freebuff' }, 'a demo')), "
+             "document.querySelector('.suite-card-text').append('You have reached your limit.'), "
+             "document.querySelector('main').prepend(document.querySelector('.workspace-app-cards'))")
+
+
+@pytest.mark.parametrize("window", ["visible", "minimize"])
+async def test_nothing_in_a_demo_counts_or_is_clicked(open_page, site, window):
+    site.projects += ["Work"]
+    page = await open_page()
+    await page.select_mode()
+    if window != "visible":
+        await open_page.minimize(page)
+    before = await page._facts()
+    await page.tab.look(f"({IN_A_DEMO}, document.querySelectorAll('[role=dialog]').forEach(e => e.style.position = 'static'), 1)")
+    assert await page._facts() == before and (await page.state()).state == "ready" and await page._shown("Work") == 1
+    await page.send("one")
+    await read(page)
+    assert [p["prompt"] for p in site.prompts] == ["one"]
+
+
+NO_ADD = "document.head.append(E('style', {}, '.sidebar-project-add { display: none }'))"
+NO_CARD = "document.head.append(E('style', {}, '.onboarding-checklist { display: none }'))"
+
+
+@pytest.mark.parametrize("gone,button", [("1", "Add project"), (NO_CARD, "Add project"), (NO_ADD, "Start a project")])
+@pytest.mark.parametrize("window", ["visible", "cover", "minimize"])
+async def test_the_first_project_of_a_new_account_is_made(open_page, site, window, gone, button):
+    site.newcomer = True
+    page = await open_page()
+    assert (await page.state()).state == "ready"
+    await page.select_mode()
+    if window != "visible":
+        await getattr(open_page, window)(page)
+    await page.tab.look(f"({gone}, __events.length = 0, 1)")
+    made = await page.open_project("rt_sp", create=True)
+    assert made.id == "p-rt_sp" and site.projects == ["rt_sp"] and await page.tab.look(OPEN_DIALOGS) == 0
+    opened, made_by = [what for what, _ in await clicks(page) if what != "Project name"]
+    # Where nothing is drawn the pointer can come late to the row, and the card's button does as well.
+    assert (opened == button or window != "visible" and gone == "1" and opened == "Start a project") and made_by == "Create project"
+    await page.send("the first message")
+    await read(page)
+    assert [p["project"] for p in site.prompts] == ["p-rt_sp"]
+
+
+async def test_without_a_button_for_a_project_the_error_says_what_to_do(open_page, site, monkeypatch):
+    monkeypatch.setattr(page_mod, "STEP_WAIT", 0.6)
+    site.newcomer = True
+    page = await open_page()
+    await page.select_mode()
+    # Seen in the page's code: its list of old projects has a button of the same name that does something else.
+    await page.tab.look(f"({NO_ADD}, {NO_CARD}, document.querySelector('main').append(E('button', {{}}, 'Start a project')), __events.length = 0, 1)")
+    with pytest.raises(NotSent) as caught:
+        await page.open_project("rt_sp", create=True)
+    assert "create a project named 'rt_sp' there, then send again" in caught.value.message and caught.value.code == "freebuff_not_sent"
+    assert await clicks(page) == [] and site.projects == [] and await page.tab.look(OPEN_DIALOGS) == 0
 
 
 @pytest.mark.parametrize("what", list(BEFORE_SEND))

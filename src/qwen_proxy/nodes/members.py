@@ -5,7 +5,7 @@ Public API: NO_GROUP, said, members, group_of, extend.
 
 A request in no group stays on the default accounts, unless nodes.json has an account for such requests: then it runs in a group
 that is made here, of the default accounts and those. Without nodes.json, or while this computer is not the main, everything is
-as ``rotation`` has it. Nothing is asked or sent: what is known of a device is in the runtime of its accounts.
+as ``rotation`` has it. An account that is switched off or removed (``nodes.page``) is as not there. Nothing is asked or sent: what is known of a device is in the runtime of its accounts.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from ..accounts import BROWSER, DEFAULT, Accounts, Group
 from ..local import pair_store
 from ..rotation import NO_GROUP, Member, said
 from ..settings import config_dir
-from . import store
+from . import page, store
 
 if TYPE_CHECKING:
     from ..account_runtime import Chosen
@@ -53,10 +53,14 @@ def _config() -> store.NodesConfig:
 
 def _rows(group: Group, kind: str | None = None) -> list[store.RemoteMember]:
     config = _config()
-    if not config.routes:
+    if not config.routes or not config.members:
+        return []
+    held = page.current()
+    if held.damaged:  # it may say that one of them is off
         return []
     return [row for row in config.members if kind in (None, row.kind)
-            and (row.group or NO_GROUP).casefold() == group.name.casefold()]
+            and (row.group or NO_GROUP).casefold() == group.name.casefold()
+            and row.id not in held.stopped and row.device not in held.unconfirmed]
 
 
 def _runtime(row: store.RemoteMember) -> Any:

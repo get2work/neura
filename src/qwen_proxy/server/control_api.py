@@ -20,6 +20,7 @@ from fastapi import APIRouter, Request
 
 from .. import ending, restarting
 from ..errors import ConfigError, QwenError
+from ..ports import switch
 from ..settings import (SETTINGS, SPECS_BY_KEY, Settings, SettingSpec, config_file_path, format_value, get_settings,
                         parse_value)
 from ..tunnel import has_address
@@ -87,6 +88,7 @@ def _waiting(settings: Settings) -> list[tuple[SettingSpec, str, str | None]]:
     from ..settings_store import stored_values
     from .dashboard import UNUSED, _pending
 
+    switch.follow(settings)  # the app switches it while the server runs
     stored = stored_values(settings.config_path or config_file_path())
     rows = [(spec, _pending(spec, settings, stored), stored.get(spec.key)) for spec in SETTINGS
             if spec.key not in UNUSED and settings.winning_source(spec.key) not in ("flag", "env", ".env")]

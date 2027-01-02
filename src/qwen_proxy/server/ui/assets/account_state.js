@@ -1,4 +1,4 @@
-// What state a Qwen account is in, and its limits, in words: for the accounts of this computer and of paired devices.
+// What state a Qwen account is in, and its limits, in words: for the accounts of this computer and of other computers (`device`).
 
 import { clockText, untilText } from "./limits.js";
 import { isWaiting } from "./signin.js";
@@ -15,6 +15,12 @@ const LIMIT = {
   captcha: "A captcha waits for you in its Chrome", reserve: "Qwen Code reserve reached (code/ models still work)",
 };
 
+// device.state of an account on another computer; "online" says nothing by itself.
+const AWAY = {
+  __proto__: null, checking: ["checking", "outline"], waiting: ["waiting", "warn"], confirm: ["one click left", "warn"], missing: ["not there yet", "outline"], offline: ["offline", "warn"],
+  not_granted: ["not allowed", "warn"], unsupported: ["needs an update", "warn"], unpaired: ["not linked", "warn"], denied: ["not allowed", "warn"], expired: ["no answer", "warn"],
+};
+
 export const listOf = (value) => (Array.isArray(value) ? value.filter((item) => item !== null && item !== undefined) : []);
 export const rowsOf = (value) => listOf(value).filter((item) => typeof item === "object");
 // Most people never use Qwen Code: without a login the default account for it is not a problem to solve.
@@ -22,9 +28,13 @@ export const unusedCode = (account) => Boolean(account.default) && account.logge
 export const limitsOf = (account) => (unusedCode(account) ? [] : rowsOf(account.limits));
 export const wholeLimits = (account) => limitsOf(account).filter((limit) => WHOLE.has(limit.kind));
 
+/** A link that is no account yet: it waits, was refused, or has no account of this kind. */
+export const isLink = (account) => String(account.id).startsWith("l-");
+
 /** [words, badge kind] for an account, the state that stops it first. */
 export function accountState(account) {
-  if (account.enabled === false) return ["off", "outline"];
+  if (account.enabled === false && !isLink(account)) return ["off", "outline"];
+  if (account.device && account.device.state !== "online") return AWAY[account.device.state] ?? ["not reachable", "warn"];
   if (isWaiting(account)) return ["waiting for your sign-in", "warn"];
   if (account.running === false) return ["Chrome not running", "outline"];
   // Until its first request nothing else says that a new account is signed in.

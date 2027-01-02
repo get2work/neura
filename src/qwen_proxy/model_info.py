@@ -1,7 +1,7 @@
 """Context windows and output limits for ``/v1/models`` and chat reuse; no network.
 
 Public API: ModelLimits, DEFAULT_CONTEXT, BUILTIN_LIMITS, LIVE, LiveModels, live_entries, entry_for,
-context_for, model_card, parse_overrides, overrides_from, largest_context, reuse_limit, prompt_cap, prompt_chars.
+context_for, model_card, parse_overrides, overrides_from, largest_context, reuse_limit, prompt_cap, known_window, prompt_chars.
 
 :data:`LIVE` holds the last live list ``client.fetch_models`` read; everything else is pure.
 
@@ -39,6 +39,7 @@ __all__ = [
     "largest_context",
     "reuse_limit",
     "prompt_cap",
+    "known_window",
     "prompt_chars",
     "LIVE",
     "LiveModels",
@@ -261,6 +262,11 @@ def prompt_cap(model_id: str, live: LiveModels, settings: Any) -> int:
     It comes from the context window: nothing shows that Qwen takes ONE prompt that long (1.57 million characters
     for qwen4-max), it was never tried. One that Qwen refuses is a 502 ``upstream_error`` with its words."""
     return reuse_limit(model_id, live.entry(model_id), overrides=overrides_from(settings))
+
+
+def known_window(model_id: str, live: LiveModels, settings: Any) -> bool:
+    """Whether :func:`prompt_cap` comes from a window somebody stated, and is not :data:`REUSE_UNKNOWN`."""
+    return context_for(model_id, live.entry(model_id), overrides=overrides_from(settings)).source != "default"
 
 
 def prompt_chars(text: str) -> int:

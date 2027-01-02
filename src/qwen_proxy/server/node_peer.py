@@ -1,7 +1,7 @@
 """What a paired main computer asks of this one (``nodes.wire``): the state of the accounts it was granted, turns on them, tool
-calls, and switching or signing in.
+calls, switching or signing in, and asking for an account or giving it back (``link_api``).
 
-Public API: MAX_TURNS, Peer, Call, peer, revoked, close.
+Public API: MAX_TURNS, Peer, Call, peer, revoked, see_default, close.
 
 Only the private pairing listener gets here (``pair_api._peer``), after it knew the token. What a main may do is a grant given at
 this computer (``nodes.store``), asked for before each request to Qwen, while a turn runs, and at once when something is taken
@@ -32,7 +32,7 @@ from .. import account_changes, accounts, captcha, timing, waits
 from ..account_runtime import DEFAULT_WEB, RUNTIMES
 from ..accounts import BROWSER, CODE, DEFAULT
 from ..attachments import check_messages
-from ..browser import BrowserTransport
+from ..browser import RUNNING_ONLY, BrowserTransport
 from ..chat_cache import ChatCache
 from ..client import QwenClient, existing_backend, new_chat_chars
 from ..contracts import ChatBackend, ChatRequest, DoneEvent, ErrorEvent, StreamEvent, ToolCallsEvent, UsageEvent
@@ -56,7 +56,7 @@ from ..settings import get_settings
 from ..signin import SIGNINS, SignIn
 from . import accounts_api, eventlog, moving, node_code, node_projects, node_tools, shared
 
-__all__ = ["MAX_TURNS", "Peer", "Call", "peer", "revoked", "close"]
+__all__ = ["MAX_TURNS", "Peer", "Call", "peer", "revoked", "see_default", "close"]
 
 log = logging.getLogger("qwen_proxy.server")
 
@@ -66,6 +66,8 @@ BEAT_SECONDS = 10.0
 TICK_SECONDS = 0.25
 STUCK_SECONDS = 60.0  # a main that takes nothing for this long is gone
 ESTIMATE_SECONDS = 60.0  # they are read from sends.db, and a main asks for the state every few seconds
+LOGIN_SECONDS = 5.0  # how often the default Chrome is asked who is signed in in it. Only a new login is a question to Qwen
+LOGIN_WAIT = 1.0
 _ENDS = (DoneEvent, wire.CodeDone, wire.ToolResult, ErrorEvent)
 # What this computer itself says, before a send; ``wire`` never lets one move a turn after it.
 _NODE_ERRORS = (wire.NodeRevoked, wire.NodeBusy, wire.NodeSignedOut, wire.NodeUnavailable, wire.NodeReserve, wire.NodeUnverified,
@@ -127,6 +129,7 @@ class Node:
         self.making = asyncio.Lock()  # a project for a main: two turns at once must not make two
         self._caches: dict[tuple[str, str], tuple[store.GrantedAccount, Any, ChatCache]] = {}  # by pair and account
         self._estimates: tuple[float, list[dict[str, Any]]] | None = None
+        self._seeing: tuple[float, asyncio.Future[None]] | None = None
         self._forget: Callable[[], None] | None = None
 
     @property
@@ -220,6 +223,33 @@ class Node:
             self._estimates = now, rows
         return self._estimates[1]
 
+    async def see_default(self) -> None:
+        """Look who is signed in in the default Chrome, if it runs, and note it. A login can change there without Neura, and what was
+        given is only given for the one it was. Waits for it a moment; it goes on by itself."""
+        now = time.monotonic()
+        if self._seeing is None or self._seeing[1].done() and now - self._seeing[0] >= LOGIN_SECONDS:
+            if self.app.state.shared_turns is None:
+                return
+            self._seeing = now, asyncio.ensure_future(self._see())
+            self.app.state.shared_turns.add(self._seeing[1])
+            self._seeing[1].add_done_callback(self.app.state.shared_turns.discard)
+        await asyncio.wait({self._seeing[1]}, timeout=LOGIN_WAIT)
+
+    async def _see(self) -> None:
+        only = RUNNING_ONLY.set(True)
+        DEFAULT_WEB.watched = True
+        try:
+            if not get_settings().browser or DEFAULT_WEB.signing_in:
+                return
+            transport = (await self.app.state.shared_backend()).transport
+            if isinstance(transport, BrowserTransport) and transport.account is DEFAULT_WEB and await transport.running():
+                DEFAULT_WEB.switches.logged_in = await transport.logged_in()
+        except Exception as exc:  # what was known before counts on
+            log.debug("the default account's Chrome could not say who is signed in: %s", type(exc).__name__)
+        finally:
+            DEFAULT_WEB.watched = False
+            RUNNING_ONLY.reset(only)
+
     @contextlib.contextmanager
     def running(self, call: Call, **about: Any) -> Iterator[eventlog.RequestSummary]:
         """Count the call as a request of this server, so that a removal of its account, a restart, an update and the shutdown see
@@ -272,6 +302,10 @@ def revoked(app: FastAPI, pair: str) -> None:
     """Something was taken from the pair, or it is gone: what runs for it asks now whether it may go on."""
     if getattr(app.state, "node_peer", None) is not None:
         app.state.node_peer.revoked(pair)
+
+
+async def see_default(app: FastAPI) -> None:
+    await _node(app).see_default()
 
 
 async def close(app: FastAPI) -> None:
@@ -788,10 +822,14 @@ def _granted_state(node: Node, who: Peer) -> tuple[store.Grant | None, tuple[sto
 
 
 async def _status(node: Node, who: Peer) -> dict[str, Any]:
-    """Only what is granted. No Chrome is started for it, and it waits for no answer of Qwen's."""
+    """Only what is granted. No Chrome is started for it, and it waits for no answer of Qwen's for longer than a moment."""
     login = RUNTIMES.shared_code.login  # before the grant is read: another one that comes meanwhile is not the granted one
     rows, estimates = [], await node.estimates()
     grant, manage, known = await asyncio.to_thread(_granted_state, node, who)
+    # Also when it is void: the login it was given for can be back.
+    if grant is not None and (BROWSER, DEFAULT) in (*grant.use.items, *grant.use.void, *grant.manage.items, *grant.manage.void):
+        await node.see_default()
+        grant, manage, known = await asyncio.to_thread(_granted_state, node, who)
     configs = {account.id: account for account in known}
     now, busy = time.time(), len(node.calls)
     if grant is None:
@@ -898,7 +936,8 @@ async def peer(app: FastAPI, token: str, body: dict[str, Any]) -> Response:
         return JSONResponse(wire.version_reply())
     node = _node(app)
     node.listen()
-    if not isinstance(asked, (wire.StatusRequest, wire.ManageRequest, wire.RunEnd)):
+    links = wire.AskRequest, wire.BackRequest, wire.LeaveRequest
+    if not isinstance(asked, (wire.StatusRequest, wire.ManageRequest, wire.RunEnd, *links)):
         return _Stream(who, asked)
     try:
         node.check_open()
@@ -906,6 +945,10 @@ async def peer(app: FastAPI, token: str, body: dict[str, Any]) -> Response:
             return JSONResponse(await _status(node, who))
         if isinstance(asked, wire.ManageRequest):
             return JSONResponse(await _manage(node, who, asked))
+        if isinstance(asked, links):
+            from . import link_api
+
+            return JSONResponse(await link_api.op(app, who, asked))
         await node_tools.end(who, asked.run)
         return JSONResponse(wire.manage_reply())
     except QwenError as exc:

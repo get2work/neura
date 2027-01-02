@@ -375,7 +375,7 @@ class FreebuffBackend:
         if not content.strip() and not calls:
             raise FreebuffError("freebuff_empty", "Freebuff's answer is empty.", 502, uncertain=True, sent=True)
         if finished.usage is not None:
-            yield UsageEvent(**finished.usage)
+            yield UsageEvent(*(finished.usage.get(name, 0) for name in ("input_tokens", "output_tokens", "total_tokens")))
         if tools and content.strip():
             yield ContentEvent(content)
         if calls:

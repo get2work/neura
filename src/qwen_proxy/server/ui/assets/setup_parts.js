@@ -1,7 +1,6 @@
 // Parts shared by the setup of the phone alerts, WireGuard and the local model on the Settings tab.
 
-import { el, fill, setText } from "./dom.js";
-import { toClipboard } from "./logs.js";
+import { copyText, el, fill, setText } from "./dom.js";
 
 export const button = (text, onclick, className = "btn") => el("button", { class: className, type: "button", text, onclick });
 
@@ -17,9 +16,10 @@ export const outside = (href, text) => el("a", { href, target: "_blank", rel: "n
 /** `text` to be copied; it can also be selected by hand. */
 export function copyLine(text, what) {
   const note = el("span", { class: "inline-note", role: "status" });
-  return el("div", { class: "setup-copy" }, el("code", { class: "mono", text }),
+  const shown = el("code", { class: "mono", text });
+  return el("div", { class: "setup-copy" }, shown,
     el("button", { class: "btn btn-small", type: "button", text: "Copy", "aria-label": `Copy ${what}`,
-      onclick: async () => setText(note, await toClipboard(text) ? "Copied." : "Could not copy. Select it and copy it.") }), note);
+      onclick: () => copyText(text, note, shown) }), note);
 }
 
 /** The line that says how the last press went. */

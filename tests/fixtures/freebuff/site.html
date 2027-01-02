@@ -8,8 +8,15 @@
   /* The box is as long as its text; what it is in grows with it up to a limit, in a moment, and moves the button below. */
   .composer { overflow: hidden; position: absolute; top: 130px; left: 10px; right: 20px } .composer-input-scroll { height: 40px; overflow: auto; border: 1px solid; transition: height .35s .15s }
   [aria-label="Message Freebuff"] { min-height: 38px; white-space: pre-wrap }
+  [aria-label="Message Freebuff"]:empty::before { content: attr(data-placeholder) } .composer-suggestion-use { position: absolute; right: 40px; top: 4px; z-index: 1 }
   .mounted { display: none } /* Seen: in a hidden page this animation stands still at its beginning. A headless Chrome goes on with it. */
   .hidden .sidebar-project-new { width: 0 !important } .sidebar-project-new { box-sizing: border-box; width: 0; padding: 0; border: 0; overflow: hidden; opacity: 0; transition: width .18s, opacity .18s } .sidebar-project-heading { padding: 4px } .sidebar-project-heading:hover .sidebar-project-new { width: 24px; opacity: 1 }
+  /* From the page's own style sheet (2027-01-02): this button is always there, unseen, and takes no pointer before it is over its row. */
+  .sidebar-section-label { position: relative; height: 32px } .sidebar-section-toggle { width: 100%; height: 32px } .sidebar-section-actions { position: absolute; top: 2px; right: 32px }
+  .sidebar-project-add { width: 28px; height: 28px; pointer-events: none; opacity: 0 } .sidebar-section-label:hover .sidebar-project-add { pointer-events: auto; opacity: 1 }
+  .onboarding-checklist-detail { display: grid; grid-template-rows: 0fr } .onboarding-checklist-detail[data-open=true] { grid-template-rows: 1fr } .onboarding-checklist-detail-inner { min-height: 0; overflow: hidden } .onboarding-checklist-detail[data-open=false] .onboarding-checklist-detail-inner { visibility: hidden }
+  .workspace-app-cards { position: absolute; top: 420px; left: 10px; right: 20px; container-type: inline-size } .workspace-app-cards-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px }
+  @container (max-width: 600px) { .workspace-app-cards-row { display: none } } .suite-card-preview { display: block; height: 120px; overflow: hidden }
   [role=dialog] { position: fixed; inset: 80px 200px; background: #eee; padding: 20px }
   #turns { max-height: 90px; overflow: auto }
 </style>
@@ -44,7 +51,7 @@ function grow(box) {
   scroll.scrollTop = scroll.scrollHeight;
 }
 function composer() {
-  const box = E('div', { contenteditable: 'true', 'aria-label': 'Message Freebuff', role: 'textbox' });
+  const box = E('div', { contenteditable: 'true', 'aria-label': 'Message Freebuff', role: 'textbox', 'data-placeholder': suggests() || 'Ask Freebuff' });
   box.ondragover = e => e.preventDefault();
   box.ondrop = e => { e.preventDefault(); let t = e.dataTransfer.getData('text/plain'); if (screen_ === 'mangle') t = t.replace(/\n\n/g, '\n'); put(box, t); grow(box); window.__typed = t; if (screen_ === 'jump') setTimeout(() => go('/?thread=t-other'));
     if (screen_ === 'late') setTimeout(() => { go('/?thread=t-other'); put(visible(), t); }, 250); };
@@ -53,6 +60,8 @@ function composer() {
   box.ondrop = e => { if (lost) { lost = false; e.preventDefault(); } else drop(e); };
   return box;
 }
+// After an answer the page can suggest the next message. It stands in the empty box as its placeholder, with a button beside it that takes it.
+const suggests = () => new URLSearchParams(location.search).get('thread') && state.suggests;
 const visible = () => [...document.querySelectorAll('[aria-label="Message Freebuff"]')].find(e => e.getBoundingClientRect().width);
 
 async function send() {
@@ -88,6 +97,15 @@ async function send() {
   if (!/^(lost|early)$/.test(screen_)) events(said.run);
   state.chats[said.thread].push('answer');
   draw();
+  if (state.advert) { state.advert = false; advert(); }
+}
+// Comes up by itself after the first answer. As every dialog of the page it takes the focus and shuts off what is behind it.
+function advert(title = 'Get Freebuff on your phone', name = 'workspace-mobile-return') {
+  const close = () => { box.remove(); document.body.inert = false; document.body.removeAttribute('aria-hidden'); };
+  const store = E('a', { class: 'btn workspace-mobile-return-store', href: '#store' }, 'App Store');
+  const box = E('div', { class: 'modal-backdrop', style: 'position: fixed; inset: 0; background: #0008' }, E('div', { class: 'modal ' + name, role: 'dialog', 'aria-modal': 'true' },
+    E('h2', { class: 'workspace-mobile-return-title', tabindex: '-1' }, title), store, E('button', { class: 'icon-button workspace-mobile-return-close', 'aria-label': 'Close', onclick: close }, 'x')));
+  document.documentElement.append(box); document.body.inert = true; document.body.setAttribute('aria-hidden', 'true'); box.querySelector('h2').focus();
 }
 async function events(run) { // a run that is over, as the page keeps it
   for (let cursor = ''; cursor !== null;) cursor = (await (await fetch(CLOUD + `history/runs/${run}/events?limit=100` + (cursor && '&cursor=' + cursor))).json()).nextCursor;
@@ -99,10 +117,12 @@ function draw() {
     E('div', { contenteditable: 'true', 'aria-label': 'Ask Freebuff', role: 'textbox' }), E('button', {}, 'Start')));
   if (SCREENS[screen_]) return document.body.replaceChildren(E('main', {}, E('p', {}, SCREENS[screen_]), E('button', {}, 'Continue')));
   const open = E('button', { onclick: () => go('/') }, 'New chat');
-  const side = E('aside', {}, open, E('button', { onclick: () => dialog() }, 'Add project'), E('button', { 'aria-haspopup': 'menu', onclick: more }, 'More'));
+  const side = E('aside', {}, open, E('button', { 'aria-haspopup': 'menu', onclick: more }, 'More'), section('Chats', 'New chat in a new project', () => go('/')), section('Projects', 'Add project', () => dialog()));
+  if (!state.projects.length) side.append(E('div', { class: 'workspace-projects-empty', role: 'status' }, 'Start your first project.'));
   for (const name of state.projects) side.append(E('section', { class: 'sidebar-project', 'aria-label': name },
     E('div', { class: 'sidebar-project-heading' + (at.get('project') === 'p-' + name ? ' active' : '') }, E('button', { class: 'sidebar-project-name' }, name),
       E('button', { class: 'sidebar-project-new', 'aria-label': 'New chat in ' + name, onclick: () => go('/?project=p-' + encodeURIComponent(name)) }, '+')), E('button', {}, 'New chat')));
+  if (state.newcomer) side.append(checklist());
   const turns = E('div', { id: 'turns' }, ...(state.chats[thread] || []).map(t => E('div', { class: 'workspace-turn' }, t === 'answer' ? 'an answer' : t.slice(0, 200))));
   const modes = ['Code', 'Chat'].map(m => E('button', { role: 'radio', 'aria-checked': String(state.mode === m), onclick: () => { state.mode = m; draw(); } }, m));
   if (at.has('settings') || location.pathname === '/sites') return document.body.replaceChildren(side, E('main', {}, E('h1', {}, 'Usage'), // ordinary words, as seen, and more
@@ -110,14 +130,40 @@ function draw() {
     E('div', { role: 'alert' }, 'Too many requests are sent again later.')));
   const main = E('main', {}, ...modes, turns, E('div', { class: 'mounted' }, composer()));
   const area = E('div', { class: 'composer' }, E('div', { class: 'composer-input-scroll' }, composer()));
+  if (suggests()) area.prepend(E('button', { class: 'composer-suggestion-use', 'aria-label': 'Use the suggested message', onclick: () => put(visible(), state.suggests) }, 'Tab'));
   main.append(area);
   area.append(busy ? E('button', { id: 'send', 'aria-label': 'Stop response', onclick: () => fetch('/api/cancel', { method: 'POST' }) }, 'Stop') : E('button', { id: 'send', 'aria-label': 'Send message', onclick: send }, 'Send'));
+  if (!thread) main.append(cards());
   document.body.replaceChildren(side, main);
   // Seen: each view begins with the composer's parts on their way to their places. In a hidden page they never get there.
   if (document.visibilityState !== 'visible') for (const e of area.children) { const a = e.animate([{ transform: 'translate(-36px, -60px)' }, { transform: 'none' }], 240); a.pause(); a.currentTime = 0; }
   if (NOTICES[screen_]) document.body.append(E('div', { role: 'dialog' }, NOTICES[screen_], E('button', {}, 'OK')));
   if (screen_ === 'draft') put(visible(), 'half a sentence');
 }
+function section(name, adds, add) {
+  return E('div', { class: 'sidebar-section-label sidebar-section-heading', 'data-expanded': 'true' }, E('button', { class: 'sidebar-section-toggle', 'aria-label': 'Collapse ' + name }, name),
+    E('div', { class: 'sidebar-section-actions' }, E('button', { class: 'sidebar-icon-button sidebar-project-add', 'aria-label': adds, onclick: add }, '+')));
+}
+function checklist() { // of a new account: the first step that is not done is open
+  const steps = [['Create a project', 'Start a project', () => dialog(), state.projects.length], ['Send your first message', 'Write a message', () => go('/'), 0], ['Get the mobile app', 'Get the app', () => {}, 0], ['Unlock custom themes', 'Invite friends', () => {}, 0]];
+  const next = steps.find(s => !s[3]);
+  return E('section', { class: 'onboarding-checklist' }, E('button', { class: 'onboarding-checklist-toggle' }, 'Get started'), ...steps.map(s => E('li', { class: 'onboarding-checklist-step' },
+    E('button', { class: 'onboarding-checklist-row', 'aria-expanded': String(s === next) }, s[0]),
+    E('div', { class: 'onboarding-checklist-detail', 'data-open': String(s === next) }, E('div', { class: 'onboarding-checklist-detail-inner' }, E('button', { onclick: s[2] }, s[1]))))));
+}
+// Under the message box of an empty chat, unless it is narrow. The first demo plays a conversation in the app's own parts, over and over.
+let step = 0;
+function cards() {
+  const card = (name, demo) => E('div', { class: 'suite-card workspace-app-card' }, E('button', { class: 'suite-card-text workspace-app-card-action' }, E('strong', {}, name)),
+    E('span', { class: 'suite-card-preview surface-clip', 'aria-hidden': 'true' }, E('div', { class: 'suite-demo suite-demo--card', 'data-demo': demo }, E('div', { class: 'workspace-transcript' }))));
+  const all = E('section', { class: 'workspace-app-cards', 'aria-label': 'More Freebuff' }, E('div', { class: 'workspace-app-cards-row' }, card('Try Buffy', 'buffy'), card('Get Desktop', 'code'), card('Get the mobile app', 'chat')));
+  play(all.querySelector('[data-demo=buffy] .workspace-transcript'));
+  return all;
+}
+function play(demo) {
+  demo?.replaceChildren(...['tacos for dinner', 'my place, for two', 'yes', 'ordered!'].slice(0, step % 4 + 1).map(t => E('section', { class: 'workspace-turn buffy-turn' }, t)));
+}
+setInterval(() => { step++; play(document.querySelector('[data-demo=buffy] .workspace-transcript')); }, 300);
 function dialog() {
   const name = E('input', { 'aria-label': 'Project name', maxlength: '100' });
   const create = E('button', { type: 'submit', onclick: () => setTimeout(() => { state.projects.push(name.value); fetch('/api/made?' + encodeURIComponent(name.value)); go('/?project=p-' + encodeURIComponent(name.value)); }, 100) }, 'Create project');

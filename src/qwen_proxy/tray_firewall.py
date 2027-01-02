@@ -1,4 +1,4 @@
-"""Windows window's single outstanding firewall operation. Never hold up the tray worker."""
+"""The app window's single outstanding firewall operation, on Windows and Mac. Never hold up the tray worker."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class _Target:
 
 def _target(app):
     view = app.view
-    if (sys.platform != "win32" or app.closing or app.busy in ("start", "stop", "restart", "quit", "install")
+    if (sys.platform not in ("win32", "darwin") or app.closing or app.busy in ("start", "stop", "restart", "quit", "install")
             or view.state != "running" or not view.snapshot.wireguard):
         return None
     owner = getattr(app, "process", None)
@@ -48,13 +48,16 @@ def _target(app):
 def _run(target, confirmed, results):
     report = None
     try:
-        from . import windows_firewall
+        if sys.platform == "darwin":
+            from .ports import mac as firewall
+        else:
+            from . import windows_firewall as firewall
 
         if target.live():
             if confirmed is None:
-                report = windows_firewall.inspect(target.snapshot.wireguard, target.port, target.pid)
+                report = firewall.inspect(target.snapshot.wireguard, target.port, target.pid)
             else:
-                report = windows_firewall.apply(confirmed, confirm=True, live=target.live)
+                report = firewall.apply(confirmed, confirm=True, live=target.live)
     except Exception:
         pass  # Never surface exception text, paths or tool output.
     results.put((target, report))
@@ -89,11 +92,14 @@ class Firewall:
 
     @property
     def actionable(self):
-        return bool(self.report and self.report.state == "missing" and self.report.proposal.strip())
+        # On a Mac a program's own entry can block it, and allowing it changes that entry.
+        states = ("missing", "blocked") if sys.platform == "darwin" else ("missing",)
+        return bool(self.report and self.report.state in states and self.report.proposal.strip())
 
     @property
     def prompt(self):
-        return self.actionable and self.issue != self.reviewed
+        # macOS asks by itself, or lets a signed program in: only Windows needs the question to come up unasked.
+        return sys.platform == "win32" and self.actionable and self.issue != self.reviewed
 
     def start(self, app, *, confirmed=None, manual=False):
         if self.sync(app) or not self.target or self.pending or app.busy:
@@ -127,18 +133,33 @@ class Firewall:
             changed = True
         return changed
 
+    def words(self):
+        """The row of the window: what it says, whether that is good (None: neither), and the reason."""
+        report = self.report
+        state = report.state if report else "unknown"
+        if self.pending or not self.next_check:
+            return ("Updating firewall access…" if self.approved else "Checking the firewall…"), None, ""
+        text, good = {
+            "missing": ("WireGuard · Firewall rule missing", False), "blocked": ("WireGuard · Blocked by the firewall", False),
+            "partial": ("WireGuard · Firewall lets some devices in", None), "ok": ("WireGuard · Firewall check passed", True),
+            "waiting": ("Firewall check waiting for WireGuard", None), "off": ("Firewall turns nobody away", None),
+        }.get(state, ("WireGuard · Firewall could not be checked", None))
+        reason = " ".join(filter(None, (report.message, getattr(report, "next", "")))) if report else "Check again."
+        return text, good, reason
+
     def _notify(self, app):
         state = self.report.state
         if state == "ok":
             self.issue = self.reviewed = None
-        if not self.actionable and state != "blocked":
+        if state != "blocked" and (not self.actionable or sys.platform == "darwin"):
             return
         issue = self.target.snapshot.wireguard, self.target.port, state, self.report.proposal
         if issue == self.issue:
             return
         self.issue = issue
         self.reviewed = None
-        message = ("Windows Firewall may prevent WireGuard access. Open Neura to review a proposed rule."
-                   if self.prompt else "Windows Firewall restricts WireGuard access. Open Neura for details.")
+        system = "The macOS firewall" if sys.platform == "darwin" else "Windows Firewall"
+        message = (f"{system} may prevent WireGuard access. Open Neura to review a proposed rule."
+                   if self.prompt else f"{system} restricts WireGuard access. Open Neura for details.")
         with suppress(Exception):  # Notifications can be disabled or unavailable.
             app.icon.notify(message, "Neura")

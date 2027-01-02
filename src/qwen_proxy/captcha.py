@@ -55,6 +55,7 @@ _POLL = 0.25
 _KEEP_POLL = 2.0         # once nobody waits for the captcha any more
 _BEEP_EVERY = 30.0
 _FOCUS_TIMEOUT = 5.0
+_LOOK_TIMEOUT = 2.0
 _BLOCK_CHECK = 2.0       # during the wait for a person, how often the slider is checked for a hard block
 _TELL_EVERY = 180.0      # how often the person is told of the same captcha
 _TELL_AGAIN = 15.0       # and when that did not get through
@@ -73,6 +74,7 @@ _VISIBLE_JS = """(() => {
   if (shown('#aliyunCaptcha-img')) return 'puzzle';
   if (shown('#baxia-dialog-content') || shown('#baxia-nc-container')) return 'slider';
   if (shown('#waf_nc_block')) return 'block';
+  if (document.readyState !== 'complete' || !document.body) return 'loading';
   return null;
 })()"""
 _KINDS = ("puzzle", "slider", "block")
@@ -167,6 +169,7 @@ class CaptchaState:
     def __init__(self, clock: Callable[[], float] = time.time) -> None:
         self._clock = clock
         self._waiters = 0
+        self._seen = 0  # another sighting invalidates a deadline check in progress
         self._since: float | None = None
         self._timeout = 0.0
         self.count = 0
@@ -192,6 +195,7 @@ class CaptchaState:
             self._timeout = timeout
             self.count += 1
             self._handed = False
+        self._seen += 1
         self._waiters += 1
 
     def end(self, outcome: str) -> None:
@@ -222,6 +226,7 @@ class CaptchaState:
 
     def reloading(self, page: CDPPage, load: float) -> None:
         """The person reloads ``page`` from the captcha view. ``load``: its ``performance.timeOrigin`` until then."""
+        self._seen += 1
         self._reloaded = page, load, time.monotonic() + _RELOAD_SECONDS
 
     def reloaded(self, page: CDPPage) -> float | None:
@@ -302,9 +307,37 @@ class CaptchaState:
         until = min(until, time.monotonic() + waits.move_after(seconds))
         while self.pending and not self.blocked:
             if self.remaining() <= 0 or self.moves(seconds) or time.monotonic() >= until:
-                return False
+                return await self._just_solved()
             await asyncio.sleep(_POLL)
         return not self.blocked
+
+    async def _just_solved(self) -> bool:
+        """The turn may come back before the keeper looks. One look during a redraw is not enough, even for this turn alone."""
+        keeper, page = self._keeper, self._kept_on
+        if keeper is None or page is None or keeper.done() or not self.pending:
+            return False
+        seen, blocks, count = self._seen, self.blocks, self.count
+
+        def current() -> bool:
+            if (self._kept_on is not page or getattr(page, "closed", False) or _state(page) is not self
+                    or self._seen != seen or self.count != count or self.blocks != blocks or self.blocked
+                    or self.reloaded(page) is not None):
+                return False
+            if not keeper.done():
+                return self._keeper is keeper and self.pending
+            # The same keeper may have confirmed it and retired between the two reads.
+            return self._keeper in (None, keeper) and not keeper.cancelled() and keeper.result() == "solved"
+
+        async def clear() -> bool:
+            # Only an explicit absence counts, not a loading page or an unrecognised answer.
+            return await page.evaluate(_VISIBLE_JS, await_promise=False, timeout=_LOOK_TIMEOUT, gesture=False) is None
+
+        with contextlib.suppress(Exception):  # unreadable or timed out: leave it to the person
+            async with asyncio.timeout(_LOOK_TIMEOUT):
+                if current() and await clear() and current():
+                    await asyncio.sleep(_POLL)
+                    return current() and await clear() and current()
+        return False
 
     def note_tab(self, tab: dict[str, Any] | None) -> None:
         hidden = tab_state.is_hidden(tab)
@@ -396,12 +429,18 @@ async def _ended(page: CDPPage) -> str | None:
     captcha = _state(page)
     before = captcha.reloaded(page)
     if before is None:
-        return "solved" if await visible_captcha(page) is None else None
+        kind = await page.evaluate(_VISIBLE_JS, await_promise=False, timeout=10)
+        if kind is None:
+            return "solved"
+        captcha._seen += 1
+        return None
     try:
         seen = await page.evaluate(_RELOADED_JS, await_promise=False, timeout=10)
     except QwenError:
         if page.closed:
             raise
+        return None
+    if seen["kind"] is not None and seen["kind"] not in _KINDS:
         return None
     if seen["load"] == before:
         return None if seen["kind"] in _KINDS else "solved"

@@ -1,7 +1,8 @@
 """What a main Neura and a paired device say to each other about granted Qwen accounts. Pure: nothing is sent or stored here.
 
 Public API: VERSION, OPS, parse, pack, HostTool, HostTools, tool_fingerprint, StatusRequest, NodeTurn, turn_request, parse_turn,
-CodeTurn, code_request, ToolRequest, tool_request, RunEnd, run_end_request, ManageRequest, manage_request, Status, NodeAccount,
+CodeTurn, code_request, ToolRequest, tool_request, RunEnd, run_end_request, ManageRequest, manage_request, AskRequest, ask_request,
+ask_reply, parse_ask_reply, Asked, BackRequest, back_request, LeaveRequest, leave_request, ok_reply, parse_ok_reply, Status, NodeAccount,
 Limit, Model, Estimate, SignInState, status_request, status_reply, parse_status, manage_reply, parse_manage_reply, error_reply,
 version_reply, check_reply, Accepted, Beat, CaptchaWait, CaptchaOver, Posted, Chunk, Answer, CodeUsage, CodeDone, Running,
 ToolResult, Failed, encode_event, decode_event, frame, encode_error, decode_error, Reply, CodeReply, ToolReply, NodeRevoked,
@@ -750,6 +751,78 @@ def _manage(node: Any) -> ManageRequest:
     return ManageRequest(node["grant"], action, kind, node["account"])
 
 
+MISSING = ("signed_out", "not_confirmed", "not_allowed")
+
+
+@dataclass(frozen=True)
+class AskRequest:
+    """May this computer use the accounts there? Nothing happens twice when it is asked again. ``share_back``: those of the computer
+    that asks were offered in return."""
+
+    share_back: bool
+
+
+@dataclass(frozen=True)
+class BackRequest:
+    """The answer to an :class:`Asked` with ``back``: where and with which key the other computer may come in return."""
+
+    token: str
+    sha256: str
+    address: str
+    port: int
+
+    def __repr__(self) -> str:
+        return "<private device grant>"
+
+
+@dataclass(frozen=True)
+class LeaveRequest:
+    """The computer that asks gives back what it may do there."""
+
+
+class Asked(NamedTuple):
+    """``state``: waiting, denied or allowed. ``missing``: the kinds of account that are not given, each with why (:data:`MISSING`)."""
+
+    state: str
+    back: bool = False
+    missing: tuple[tuple[str, str], ...] = ()
+
+
+@_request
+def ask_request(share_back: bool) -> dict[str, Any]:
+    body = _node("ask", share_back=share_back)
+    _ask_op(body["node"])
+    return body
+
+
+def _ask_op(node: Any) -> AskRequest:
+    _exact(node, ("v", "op", "share_back"), "ask")
+    return AskRequest(_flag(node["share_back"], "share_back"))
+
+
+@_request
+def back_request(token: str, sha256: str, address: str, port: int) -> dict[str, Any]:
+    body = _node("back", token=token, sha256=sha256, address=address, port=port)
+    _back_op(body["node"])
+    return body
+
+
+def _back_op(node: Any) -> BackRequest:
+    _exact(node, ("v", "op", "token", "sha256", "address", "port"), "back")
+    _need(_hex(node["token"], 64) and _hex(node["sha256"], 64), "token or sha256")
+    return BackRequest(node["token"], node["sha256"], _text(node["address"], 15, "address", least=7),
+                       _count(node["port"], 65535, "port", least=1024))
+
+
+def leave_request() -> dict[str, Any]:
+    return _node("leave")
+
+
+def _leave_op(node: Any) -> LeaveRequest:
+    _exact(node, ("v", "op"), "leave")
+    return LeaveRequest()
+
+
 def _status_op(node: Any) -> StatusRequest:
     _exact(node, ("v", "op"), "status")
     return StatusRequest()
@@ -757,7 +830,8 @@ def _status_op(node: Any) -> StatusRequest:
 
 # By "op". Each gets the whole object under "node" and may raise ValueError for what is wrong with it.
 OPS: dict[str, Callable[[dict[str, Any]], Any]] = {
-    "status": _status_op, "turn": _turn, "code": _code_turn, "tool": _tool_op, "run_end": _run_end, "manage": _manage}
+    "status": _status_op, "turn": _turn, "code": _code_turn, "tool": _tool_op, "run_end": _run_end, "manage": _manage,
+    "ask": _ask_op, "back": _back_op, "leave": _leave_op}
 
 
 @_request
@@ -943,6 +1017,42 @@ def parse_manage_reply(data: Any) -> SignInState | None:
     _exact(data, ("v", "ok", "signin"), "manage")
     _need(data["ok"] is True, "manage")
     return _signin(data["signin"])
+
+
+def missing_data(missing: Iterable[tuple[str, str]]) -> list[dict[str, str]]:
+    return [{"kind": kind, "why": why} for kind, why in missing]
+
+
+def missing_kinds(value: Any) -> tuple[tuple[str, str], ...]:
+    rows = [_exact(row, ("kind", "why"), "missing") for row in _list(value, 2, "missing")]
+    _need(all(row["kind"] in (BROWSER, CODE) and row["why"] in MISSING for row in rows), "missing")
+    _need(len({row["kind"] for row in rows}) == len(rows), "missing")
+    return tuple((row["kind"], row["why"]) for row in rows)
+
+
+def ask_reply(asked: Asked) -> dict[str, Any]:
+    reply = {"v": VERSION, "state": asked.state, "back": asked.back, "missing": missing_data(asked.missing)}
+    parse_ask_reply(reply)
+    return reply
+
+
+@_reply
+def parse_ask_reply(data: Any) -> Asked:
+    check_reply(data)
+    _exact(data, ("v", "state", "back", "missing"), "ask")
+    _need(data["state"] in ("waiting", "denied", "allowed"), "ask")
+    return Asked(data["state"], _flag(data["back"], "back"), missing_kinds(data["missing"]))
+
+
+def ok_reply() -> dict[str, Any]:
+    return {"v": VERSION, "ok": True}
+
+
+@_reply
+def parse_ok_reply(data: Any) -> None:
+    check_reply(data)
+    _exact(data, ("v", "ok"), "ok")
+    _need(data["ok"] is True, "ok")
 
 
 def error_reply(exc: QwenError) -> dict[str, Any]:

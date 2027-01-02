@@ -103,7 +103,7 @@ class RunStream:
         self.error: str | None = None
         self.asks = False  # it waits for an answer or an approval in the window
         self.native: str | None = None
-        self.usage: dict[str, int] | None = None
+        self.usage: dict[str, int] | None = None  # only the numbers that were told
         self.context = 0  # the tokens its chat holds now
         self.compacts_at: int | None = None
         self.compactions = 0  # how often Freebuff shortened its chat, as far as this run says
@@ -207,8 +207,9 @@ class RunStream:
         if shorter:
             self.compactions = max(self.compactions, len(shorter) if isinstance(shorter, list) else 1)
         if isinstance(usage, dict):
-            self.usage = {name: usage[key] if type(usage.get(key)) is int and usage[key] >= 0 else 0 for name, key in (
-                ("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"), ("total_tokens", "totalTokens"))}
+            self.usage = {name: usage[key] for name, key in (
+                ("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"), ("total_tokens", "totalTokens"),
+                ("cached_tokens", "cachedInputTokens")) if type(usage.get(key)) is int and usage[key] >= 0}
         if isinstance(context, dict):
             used, most = context.get("usedTokens"), context.get("compactionThresholdTokens")
             self.context = used if type(used) is int else self.context

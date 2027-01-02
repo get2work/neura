@@ -132,10 +132,11 @@ def summary_prompt(max_chars: int = SUMMARY_MAX_CHARS) -> str:
     return (
         "Summarize everything we have established so far into a dense, structured handoff I can paste into a new "
         "chat. Include:\n"
-        "1. Core objective and rules: the main goal, constraints and standing instructions.\n"
-        "2. Key decisions and current state: exact code versions, values, facts and choices that are settled.\n"
-        "3. Open tasks: what still has to be solved or built next.\n\n"
-        "Leave out conversational filler, failed attempts and superseded drafts, but keep exact names, numbers, file "
+        "1. Core objective and rules: goal, constraints, instructions.\n"
+        "2. Key decisions and current state: versions, values, facts; per file what changed, done or not.\n"
+        "3. Open tasks, the next step first.\n"
+        "4. Tried: commands, tests, results, failures and why.\n\n"
+        "Leave out conversational filler and superseded drafts, but keep exact names, numbers, commands, file "
         f"paths, addresses, offsets and edge cases. Keep it to about {max_chars * 3 // 4:,} characters, "
         f"{max_chars:,} at most. Do not call any tool. Reply with the summary only."
     )

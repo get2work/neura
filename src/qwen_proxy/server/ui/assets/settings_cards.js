@@ -5,6 +5,7 @@ export const ALERTS = "Phone alerts";
 export const TUNNEL = "WireGuard";
 export const LOCAL_MODEL = "Local assistance";
 export const EXPERTS = "Only for experts";
+const PORT_MANAGER = "QWEN_PROXY_PORT_MANAGER"; // another device is not told how it stands, so it has no row there
 
 // `fold`: the rows are under this line, below what sets them up.
 const OWN = [
@@ -31,7 +32,7 @@ function withDefault(s) {
 
 /** The groups as the page shows them; those of an older server (without `locked_note`) as they came. */
 export function arrange(data) {
-  const groups = (Array.isArray(data.groups) ? data.groups : []).map((group) => ({ ...group, settings: (group.settings ?? []).map(withDefault).map(example) }));
+  const groups = (Array.isArray(data.groups) ? data.groups : []).map((group) => ({ ...group, settings: (group.settings ?? []).filter((s) => !(s.key === PORT_MANAGER && s.value === null)).map(withDefault).map(example) }));
   if (data.locked_note) {
     const all = groups.flatMap((group) => group.settings);
     const own = OWN.map((card) => ({ ...card, settings: all.filter((s) => card.keys.includes(s.key) && !isExpert(s)) }));

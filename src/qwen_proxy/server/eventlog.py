@@ -2,7 +2,7 @@
 
 Public API: LogLine, LogBuffer, LOGS, RequestSummary, RequestLog, REQUESTS, RequestRecorder, install, uninstall,
 stopping, mask, set_secrets, set_account_secrets, secret_values, current, note, note_upload_limit, note_switch,
-note_error, hold, timing_line, timing_health.
+note_error, note_use, using, hold, timing_line, timing_health.
 
 :func:`install` (at server start) adds a logging handler that keeps the last :data:`MAX_LINES` lines,
 numbered, with secrets masked (:func:`mask`: ``sse.redact`` plus the configured API keys).
@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
@@ -40,7 +40,7 @@ from ..sse import redact
 __all__ = [
     "MAX_LINES", "MAX_REQUESTS", "LogLine", "LogBuffer", "LOGS", "RequestSummary", "RequestLog", "REQUESTS",
     "RequestRecorder", "install", "uninstall", "stopping", "mask", "set_secrets", "set_account_secrets", "secret_values", "current", "note",
-    "note_upload_limit", "note_switch", "note_error", "hold",
+    "note_upload_limit", "note_switch", "note_error", "note_use", "using", "hold",
     "timing_line", "timing_health",
 ]
 
@@ -323,6 +323,10 @@ class RequestSummary:
 
     provider: str | None = None
     error_status: int | None = None  # a late SSE error still has HTTP status 200
+    # note_use and using. No fields, as they are not shown.
+    uses = ()
+    at_work = 0
+    over = False
 
     @property
     def usage(self) -> dict[str, Any]:
@@ -443,6 +447,34 @@ def note_error(exc: BaseException) -> None:
         summary.error_status = classify(exc).http_status
 
 
+def note_use(usage: Mapping[str, Any] | None) -> None:
+    """A message of the request being served went to Freebuff or a local model, with the ``usage`` that was reported for it (None: none).
+    The token totals count the request by these (``send_log.SendLog.used``); Qwen's sends have a record of their own."""
+    summary = _CURRENT.get()
+    if summary is not None:
+        summary.uses = (*summary.uses, usage)
+
+
+@contextlib.contextmanager
+def using() -> Iterator[None]:
+    """Around work that can go on for a moment after its client left: the request is counted once that is over too."""
+    summary = _CURRENT.get() or RequestSummary("", "", "")
+    summary.at_work += 1
+    try:
+        yield
+    finally:
+        summary.at_work -= 1
+        _count_uses(summary)
+
+
+def _count_uses(summary: RequestSummary) -> None:
+    if summary.uses and summary.over and not summary.at_work:
+        from ..send_log import SENDS
+
+        SENDS.used(summary.provider or "", summary.uses)
+        summary.uses = ()
+
+
 def timing_line(summary: RequestSummary) -> str | None:
     """``timing MODEL@PROJECT: total 35.2s = wait 0.0 + first byte 0.8 + waiting 3.3 + thinking 18.7 + answer 12.4
     + other 0.0 (attempts 1, captcha 0.0, mode Auto)``; ``mode`` is the thinking mode sent (left out when no turn was
@@ -534,6 +566,8 @@ class RequestRecorder:
             if summary.chat is None:
                 summary.chat = "new" if summary.chat_id else "none"
             REQUESTS.add(summary)
+            summary.over = True
+            _count_uses(summary)
             line = timing_line(summary)
             if line is not None:
                 log.info("%s", line)

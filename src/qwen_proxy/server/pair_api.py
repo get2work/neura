@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request, Response
@@ -102,6 +102,10 @@ async def _while_connected(request: Request, work) -> dict:
 
 
 def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
+    from . import link_api
+
+    link_api.add_routes(router, writes)
+
     def endpoint(action: str):
         async def pairing(request: Request) -> Response:
             if not _direct_dashboard(request):
@@ -113,6 +117,8 @@ def add_routes(router: APIRouter, writes: Sequence[Any]) -> None:
                 finally:
                     if action == "revoke":  # also when the page left meanwhile: the write goes on
                         node_peer.revoked(request.app, args[0])
+                if action == "revoke":
+                    link_api.revoked(request.app, args[0])
                 return JSONResponse(result)
             except (ProviderError, InvalidRequest, UnsupportedMediaType):
                 raise
@@ -233,17 +239,24 @@ def _authorize(pairing, token: str) -> set[str]:
     return scopes.copy()
 
 
-async def _peer(app: FastAPI, request: Request) -> Response:
-    scope = request.scope
-    path = scope["path"]
-    if (scope["method"] != "POST" or path not in ("/pair", devices.PEER_PATH)
-            or scope.get("raw_path") != path.encode() or scope.get("root_path") or scope["query_string"]):
-        return device_api._failure(404)
-    headers = request.headers
+def _known_path(scope: Scope, paths: Sequence[str]) -> bool:
+    return (scope["method"] == "POST" and scope["path"] in paths and scope.get("raw_path") == scope["path"].encode()
+            and not scope.get("root_path") and not scope["query_string"])
+
+
+def _check_headers(request: Request) -> None:
+    scope, headers = request.scope, request.headers
     if (not get_settings().ui or scope["scheme"] != "https" or not headers.get("host")
             or len(set(headers)) != len(headers) or set(headers) - device_api._HEADERS
             or "," in headers["host"] or headers.get("connection", "close").lower() not in ("close", "keep-alive")):
         raise devices.forbidden()
+
+
+async def _peer(app: FastAPI, request: Request) -> Response:
+    path, headers = request.scope["path"], request.headers
+    if not _known_path(request.scope, ("/pair", devices.PEER_PATH)):
+        return device_api._failure(404)
+    _check_headers(request)
     pairing = app.state.pairing
     if path == "/pair":
         if devices.PEER_HEADER in headers:
@@ -285,7 +298,8 @@ async def _peer(app: FastAPI, request: Request) -> Response:
     return reply
 
 
-def create_pairing(app: FastAPI):
+def private_app(handle: Callable[[Request], Awaitable[Response]]) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
+    """What a private listener serves: an error is a status and nothing else."""
     async def peer_app(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close"})
@@ -304,7 +318,7 @@ def create_pairing(app: FastAPI):
             await send(message)
 
         try:
-            reply = await _peer(app, Request(scope, receive))
+            reply = await handle(Request(scope, receive))
             await reply(scope, receive, output)
         except ClientDisconnect:
             return
@@ -316,10 +330,14 @@ def create_pairing(app: FastAPI):
                 frame = b"data: " + device_api._failure(502).body + b"\n\ndata: [DONE]\n\n"
                 await send({"type": "http.response.body", "body": frame})
 
+    return peer_app
+
+
+def create_pairing(app: FastAPI):
     try:
         from ..local.pairing import Pairing
 
-        return Pairing(peer_app)
+        return Pairing(private_app(lambda request: _peer(app, request)))
     except Exception:
         log.warning("Device pairing unavailable.")
         return None

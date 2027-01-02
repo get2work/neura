@@ -13,6 +13,11 @@ export function register(action) {
   else actions.push(action);
 }
 
+export function unregister(id) {
+  const at = actions.findIndex((a) => a.id === id);
+  if (at >= 0) actions.splice(at, 1);
+}
+
 function score(action, words) {
   const hay = `${action.label} ${action.group} ${action.keywords ?? ""}`.toLowerCase();
   let total = 0;

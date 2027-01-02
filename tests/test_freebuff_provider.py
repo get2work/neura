@@ -20,6 +20,7 @@ from qwen_proxy.freebuff import prompt
 from qwen_proxy.freebuff.page import Finished, FreebuffError, MessageTooLong, NotSent, PageState, trouble
 from qwen_proxy.freebuff.stream import Delta, NativeTool
 from qwen_proxy.server import app as app_mod
+from qwen_proxy.server.eventlog import REQUESTS
 from qwen_proxy.settings import Settings, config_dir, get_settings, set_settings
 
 
@@ -895,11 +896,10 @@ async def test_one_at_a_time_in_order_and_four_wait(world):
     assert answers == list("01234") and [text for _, _, text in world.page.sent] == [f"[User]\n{n}" for n in range(5)]
 
 
-async def test_a_client_that_leaves_stops_the_answer_and_frees_the_window(world):
-    world.page.replies = [[Delta("a"), asyncio.Event()], "next"]
-    sent: list[dict] = []
+async def ask_and_leave(world, messages, leaves) -> None:
+    """A streamed request whose client closes its connection once ``leaves`` is true of a piece of the answer."""
     gone = asyncio.Event()
-    body = json.dumps({"model": MODEL, "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    body = json.dumps({"model": MODEL, "stream": True, "messages": messages}).encode()
     first = True
 
     async def receive():
@@ -911,14 +911,25 @@ async def test_a_client_that_leaves_stops_the_answer_and_frees_the_window(world)
         return {"type": "http.disconnect"}
 
     async def send(message):
-        sent.append(message)
-        if b'"a"' in message.get("body", b""):
+        if leaves(message.get("body", b"")):
             gone.set()
 
     await asyncio.wait_for(world.app({
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "path": CHAT, "raw_path": CHAT.encode(),
         "query_string": b"", "scheme": "http", "server": ("127.0.0.1", 8090), "client": ("127.0.0.1", 50000), "root_path": "",
         "headers": [(b"host", b"127.0.0.1:8090"), (b"content-type", b"application/json")]}, receive, send), 60)
+
+
+async def test_a_client_that_leaves_during_the_first_part_stops_it_and_is_recorded(small):
+    small.page.parts[1] = [asyncio.Event()]
+    await ask_and_leave(small, long_history(), lambda piece: bool(piece) and len(small.page.sent) == 1)
+    last = REQUESTS.recent(1)[0]
+    assert (last.status, last.error) == (200, "the response ended early") and small.page.log[-1] == "stop" and len(small.page.sent) == 1
+
+
+async def test_a_client_that_leaves_stops_the_answer_and_frees_the_window(world):
+    world.page.replies = [[Delta("a"), asyncio.Event()], "next"]
+    await ask_and_leave(world, [{"role": "user", "content": "hi"}], lambda piece: b'"a"' in piece)
     assert world.page.log[-1] == "stop" and (await world.ask("2")).json()["choices"][0]["message"]["content"] == "next"
 
 

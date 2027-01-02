@@ -4,6 +4,7 @@ import { get, post, session, getVersion, onConnection, lastAnswerAt } from "./ap
 import { el, setText, poller, fmtTime, fmtSpan, syncDashboard } from "./dom.js";
 import { icon } from "./icons.js";
 import { createCaptchas } from "./captchas.js";
+import { createLink } from "./link.js";
 import { createStatus } from "./status.js";
 import { createVerify } from "./verify.js";
 import { createChat } from "./chat.js";
@@ -19,8 +20,9 @@ import { createChats } from "./chats.js";
 import { createMcp } from "./mcp.js";
 import { createSettings, SETTINGS_TABS } from "./settings.js";
 import { createModels } from "./models.js";
+import { createPorts } from "./ports.js";
 import { initTheme, openAppearance, toggleMode } from "./theme.js";
-import { initPalette, register } from "./palette.js";
+import { initPalette, register, unregister } from "./palette.js";
 import { createUsage } from "./usage.js";
 import { watchWebCooldown, WEB_CHECK, WEB_VERIFY } from "./limits.js";
 import { createUpdate } from "./update.js";
@@ -29,7 +31,7 @@ import { createCode } from "./code.js";
 import { offlineHelp } from "./offline.js";
 import { openHistory } from "./history.js";
 
-const TABS = ["status", "chat", "requests", "logs", "providers", "local", "accounts", "projects", "chats", "mcp", "models", "settings"];
+const TABS = ["status", "chat", "requests", "logs", "providers", "local", "accounts", "projects", "chats", "mcp", "models", "ports", "settings"];
 
 const $ = (id) => document.getElementById(id);
 
@@ -82,6 +84,11 @@ const captchaBanner = el("div", { class: "banner banner-warn" },
   el("span", { class: "banner-icon" }, icon("alert", { size: 18 })), bannerText, bannerActions, captchaLink);
 const verifyPanel = $("verify");
 const verify = createVerify(verifyPanel, { focusButton, recheckButton, note: captchaAsides, refresh: () => heartbeat.now() });
+
+// A captcha of an account on another computer: nothing here can open it, so it only says where to go.
+const afarText = el("strong");
+const afarHelp = el("span", { class: "banner-sub" });
+const afarBanner = el("div", { class: "banner banner-warn" }, el("span", { class: "banner-icon" }, icon("alert", { size: 18 })), el("div", { class: "banner-text" }, afarText, " ", afarHelp));
 
 const offlineSince = el("span", { class: "banner-sub" });
 const offlineBanner = el("div", { class: "banner banner-bad" },
@@ -139,6 +146,15 @@ function updateCaptchas(health) {
   lastHealth = health;
   const next = captchas.pick(health, opened);
   updateCaptcha(next.captcha, next.id ? null : health?.code, next);
+  updateAfar(next.afar);
+}
+
+function updateAfar(names) {
+  if (!names.length) return afarBanner.remove();
+  const one = names.length === 1;
+  setText(afarText, `A captcha waits on ${names.join(" and ")}.`);
+  setText(afarHelp, one ? `Solve it there, or on your phone from ${names[0]}'s own address.` : "Solve each one there, or on your phone from that computer's own address.");
+  if (!afarBanner.isConnected) captchaSlot.append(afarBanner);
 }
 
 function listOthers() {
@@ -259,6 +275,13 @@ const desktop = createDesktop(restart);
 $("banner-restart").after(desktop.banner);
 const update = createUpdate(topbar, desktop);
 
+// ---- other computers that ask for the accounts here ----
+
+const link = createLink({ slot: $("banner-link"), ports: () => tabs.ports.on(), signIn(kind) {
+  select("accounts", { focus: true });
+  tabs.accounts.signIn(kind);
+} });
+
 // ---- tabs ----
 
 const status = createStatus(panels.status, {
@@ -300,24 +323,43 @@ const tabs = {
   logs: createLogs(panels.logs, desktop),
   providers: createProviders(panels.providers, { usage, showModels: () => select("models", { focus: true }) }),
   local: createLocalInference(panels.local),
-  accounts: createAccounts(panels.accounts, { openSettings }),
+  accounts: createAccounts(panels.accounts, { openSettings, link, codeChanged: code.refresh }),
   projects: createProjects(panels.projects),
   chats: createChats(panels.chats),
   mcp: createMcp(panels.mcp),
   models: createModels(panels.models, { usage }),
+  ports: createPorts(panels.ports, { switched: showPorts }),
   settings: createSettings(panels.settings, { code, restart }),
 };
 
-/** `account`: the added one whose verification page it is. `place`: what the address names inside the tab (Settings). */
+/** The entry of "Ports and firewall" is only there while the app's switch is on; where it can be switched, Settings say how. */
+function showPorts({ here, on, message }) {
+  $("tab-ports").hidden = !on;
+  if (on) register(goTo("ports"));
+  else unregister("go-ports");
+  tabs.settings.tellPorts(on ? null : message);
+  if (current === "accounts") link.load(); // it offers the way there, or not any more
+  if (!here && current === "ports") select("status");
+  else tabStop();
+}
+
+/** The one entry of the side bar that Tab reaches: the open one, or Settings while that one is hidden. */
+function tabStop() {
+  const stop = $(`tab-${current}`)?.hidden ? "settings" : current;
+  TABS.forEach((name, index) => { tabButtons[index].tabIndex = name === stop ? 0 : -1; });
+}
+
+/** `account`: the added one whose verification page it is. `place`: what the address names inside the tab (Settings, Ports and firewall). */
 function select(id, { focus = false, account = null, place = null } = {}) {
   const verifying = id === "verify";
   if (!verifying && !TABS.includes(id)) id = "status";
   const other = verifying && account !== opened;
   opened = verifying ? account : null;
   if (verifying) captchas.choose(account);
-  const hash = opened ? `${id}/${opened}` : id !== "settings" ? id : place === null ? tabs.settings.address() : location.hash.slice(1);
+  const placed = place !== null && Boolean(tabs[id].go);
+  const hash = opened ? `${id}/${opened}` : placed ? location.hash.slice(1) : tabs[id].address?.() ?? id;
   if (id === current) {
-    if (id === "settings" && place !== null) tabs.settings.go(place);
+    if (placed) tabs[id].go(place);
     if (!other) return;
     verify.leave();
     if (location.hash.slice(1) !== hash) history.replaceState(null, "", `#${hash}`);
@@ -349,9 +391,9 @@ function select(id, { focus = false, account = null, place = null } = {}) {
   TABS.forEach((name, index) => {
     const active = name === id;
     tabButtons[index].setAttribute("aria-selected", String(active));
-    tabButtons[index].tabIndex = active ? 0 : -1;
     panels[name].hidden = !active;
   });
+  tabStop();
   document.body.dataset.tab = id;
   // In the narrow top bar the tabs scroll sideways: keep the chosen one in view.
   if (!verifying && narrow.matches) $(`tab-${id}`).scrollIntoView({ block: "nearest", inline: "center" });
@@ -360,7 +402,7 @@ function select(id, { focus = false, account = null, place = null } = {}) {
   // replaceState, unlike back/forward, does not fire hashchange.
   if (verifying || leaving) syncDashboard();
   document.title = `${verifying ? "Verification" : $(`tab-${id}`).dataset.label} · Neura`;
-  if (id === "settings" && place !== null) tabs.settings.go(place);
+  if (placed) tabs[id].go(place);
   if (!document.hidden) tabs[id].show();
   heartbeat.now();
 }
@@ -371,15 +413,16 @@ tabButtons.forEach((button, index) => {
   button.addEventListener("click", () => select(TABS[index]));
   button.addEventListener("keydown", (event) => {
     // Both arrow pairs: the list is vertical in the rail and horizontal in a narrow window.
-    const moves = { ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1, ArrowUp: index - 1, Home: 0, End: TABS.length - 1 };
+    const there = TABS.filter((_, at) => !tabButtons[at].hidden);
+    const own = there.indexOf(TABS[index]);
+    const moves = { ArrowRight: own + 1, ArrowDown: own + 1, ArrowLeft: own - 1, ArrowUp: own - 1, Home: 0, End: there.length - 1 };
     if (!(event.key in moves)) return;
     event.preventDefault();
-    const next = (moves[event.key] + TABS.length) % TABS.length;
-    select(TABS[next], { focus: true });
+    select(there[(moves[event.key] + there.length) % there.length], { focus: true });
   });
 });
 
-/** The tab in the address, in "#verify/<id>" the account, and in "#settings/<place>" a sub-tab or a setting. */
+/** The tab in the address, in "#verify/<id>" the account, in "#settings/<place>" a sub-tab or a setting, in "#ports/<place>" a row. */
 function route() {
   const [id, rest = ""] = location.hash.slice(1).split("/");
   select(id, { account: rest || null, place: rest });
@@ -414,13 +457,14 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-TABS.forEach((id, index) => register({
-  id: `go-${id}`, group: "Go to", label: tabButtons[index].dataset.label, iconName: tabButtons[index].dataset.icon,
+const goTo = (id) => ({
+  id: `go-${id}`, group: "Go to", label: $(`tab-${id}`).dataset.label, iconName: $(`tab-${id}`).dataset.icon,
   keywords: id === "providers" ? "qwen freebuff status concurrency throughput plan performance"
     : id === "local" ? "inference local models mlx gguf vllm managed server download performance"
-    : id === "status" ? "status health checks" : id === "chats" ? "history prune delete" : id === "accounts" ? "accounts groups rotation login" : id,
+    : id === "status" ? "status health checks" : id === "ports" ? "firewall blocked reach rules programs open" : id === "chats" ? "history prune delete" : id === "accounts" ? "accounts groups rotation login link another computer spare" : id,
   run: () => select(id, { focus: true }),
-}));
+});
+for (const id of TABS) if (id !== "ports") register(goTo(id)); // that one comes and goes with its switch
 for (const { id, name, groups } of SETTINGS_TABS) {
   register({ id: `settings-${id}`, group: "Settings", label: `Settings: ${name}`, iconName: "settings", keywords: groups.join(" "), run: () => openSettings(id) });
 }
@@ -462,6 +506,7 @@ async function beat() {
     console.error("could not show the captcha state", error);
   }
   if (current === "verify") return;
+  link.beat(data.health);
   try {
     const others = data.health?.accounts;
     learnStatus(others);

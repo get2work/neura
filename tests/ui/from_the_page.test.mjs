@@ -298,7 +298,8 @@ test("without the clipboard of a secure page it copies the older way, and says w
   document.execCommand = () => false;
   button(panel, "Copy").click();
   await settle();
-  assert.match(status.textContent, /Could not copy\. Use Download\./);
+  assert.match(status.textContent, /Could not copy\. It is selected: copy it by hand, or use Download\./);
+  assert.match(document.selected.textContent, /one$/, "the lines themselves are selected");
 });
 
 test("with no line shown there is nothing to copy or save", async (t) => {

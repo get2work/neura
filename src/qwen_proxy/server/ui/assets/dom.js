@@ -68,19 +68,47 @@ export function setBadge(node, text, kind = "unknown") {
   if (node.className !== className) node.className = className;
 }
 
-/** Copies text and says so in `note` (the clipboard needs a secure context; 127.0.0.1 is one). */
-export async function copyText(text, note) {
+/** Whether `text` was copied. Over WireGuard the page is plain HTTP, where the browser has no navigator.clipboard: then the older way. */
+export async function toClipboard(text) {
   try {
     await navigator.clipboard.writeText(text);
-    setText(note, "Copied");
+    return true;
   } catch {
-    setText(note, "Could not copy: select the command and copy it");
+    const back = document.activeElement;
+    const field = el("textarea", { class: "visually-hidden", readonly: true, "aria-hidden": "true", value: text });
+    // Nothing outside an open dialog can be selected.
+    ([...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body).append(field);
+    field.select();
+    let done = false;
+    try {
+      done = document.execCommand("copy");
+    } catch {
+      // refused as well
+    }
+    field.remove();
+    back?.focus?.({ preventScroll: true });
+    return done;
   }
 }
 
+/** For copying by hand: the text of a field, or what a node shows. */
+export function selectText(node) {
+  if (["input", "textarea"].includes(node.localName)) {
+    node.focus();
+    node.select();
+  } else getSelection()?.selectAllChildren(node);
+}
+
+/** Copies `text` and says so in `note`. Where that is not possible `shown`, which has the text, is selected. `more`: another way out. */
+export async function copyText(text, note, shown, { done = "Copied.", more = "" } = {}) {
+  const copied = await toClipboard(text);
+  if (!copied) selectText(shown);
+  setText(note, copied ? done : `Could not copy. It is selected: copy it by hand${more}.`);
+}
+
 /**
- * An icon button that copies `text` (a string or a function returning one) and shows a tick for a moment. When the
- * clipboard is refused it swaps itself for a selected read-only field, so the value can still be copied by hand.
+ * An icon button that copies `text` (a string or a function returning one) and shows a tick for a moment. When that is not
+ * possible it swaps itself for a selected read-only field that says so, so the value can still be copied by hand.
  */
 export function copyButton(text, label = "Copy", { small = true } = {}) {
   const value = () => (typeof text === "function" ? text() : String(text ?? ""));
@@ -90,12 +118,11 @@ export function copyButton(text, label = "Copy", { small = true } = {}) {
   let timer = null;
   button.addEventListener("click", async (event) => {
     event.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(value());
-    } catch {
-      const input = el("input", { class: "input mono copy-fallback", value: value(), readonly: true, "aria-label": `${label}: select and copy` });
-      button.replaceWith(input);
-      input.select();
+    if (!(await toClipboard(value()))) {
+      // An input would take the line breaks out of a reply or of code.
+      const field = el(value().includes("\n") ? "textarea" : "input", { class: "input mono copy-fallback", value: value(), readonly: true, "aria-label": `${label}: could not copy, it is selected` });
+      button.replaceWith(field, el("span", { class: "inline-note copy-said", "aria-hidden": "true", text: "Could not copy. It is selected: copy it by hand." }));
+      selectText(field);
       return;
     }
     button.classList.add("is-done");

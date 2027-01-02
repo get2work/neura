@@ -124,6 +124,10 @@ class WindowsWindow:
                         bordercolor=_CONTROL, arrowcolor=_MUTED, lightcolor=_LINE, darkcolor=_LINE)
         style.configure("Setup.Q.TButton", background="#372958", darkcolor="#372958",
                         lightcolor="#372958", bordercolor="#8b5cf6")
+        style.configure("Q.TCheckbutton", background=_BACKGROUND, foreground=_INK, font=_BODY, indicatorbackground=_CONTROL,
+                        indicatorforeground=_ACCENT, focuscolor=_ACCENT, padding=0)
+        style.map("Q.TCheckbutton", background=[("active", _BACKGROUND)], foreground=[("disabled", "#9090aa")],
+                  indicatorbackground=[("selected", "#372958"), ("disabled", _PANEL)])
         # Keep radio semantics and keyboard bindings with a compact segmented switch.
         style.layout("Q.TRadiobutton", style.layout("Q.TButton"))
         style.configure("Q.TRadiobutton", **style.configure("Q.TButton"))
@@ -204,6 +208,8 @@ class WindowsWindow:
         self.review.grid(row=0, column=1, padx=(0, px(6)))
         self.recheck = self._button(self.firewall_row, "Check again", self._recheck)
         self.recheck.grid(row=0, column=2)
+        self.firewall_reason = self._text(self.firewall_row, color=_MUTED)
+        self.firewall_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(px(2), 0))
         self.addresses = self.tk.Frame(connections, bg=_PANEL)
         self.addresses.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(px(8), 0))
         self.addresses.columnconfigure(1, weight=1)
@@ -220,9 +226,16 @@ class WindowsWindow:
 
         footer = self.tk.Frame(root, bg=_BACKGROUND)
         footer.grid(sticky="ew")
-        self._text(footer, "Close to keep Neura in the notification area.", color=_MUTED).pack(side="left")
+        self.ports = self.tk.BooleanVar(root, False)
+        manager = self.ttk.Checkbutton(footer, text="Ports and firewall manager", style="Q.TCheckbutton", variable=self.ports,
+                                       command=self._ports)
+        self.buttons["ports"] = manager
+        manager.grid(row=0, column=0, sticky="w")
+        self._text(footer, "Close to keep Neura in the notification area.", color=_MUTED).grid(
+            row=1, column=0, sticky="w")
+        footer.columnconfigure(0, weight=1)
         self.buttons["quit"] = self._button(footer, "Quit", lambda: self.controller.submit("quit"))
-        self.buttons["quit"].pack(side="right")
+        self.buttons["quit"].grid(row=0, column=1, rowspan=2, sticky="e")
 
     def _panel(self):
         px = self.px
@@ -320,28 +333,20 @@ class WindowsWindow:
         check = self.firewall
         report = check.report
         state = report.state if report else "unknown"
+        text, good, reason = check.words()
         warning = check.next_check and not check.pending and state in ("missing", "blocked", "unknown")
         if not check.target or not (remote or check.show_result or warning):
             self.firewall_row.grid_remove()
             return
         self.firewall_row.grid()
-        color = _MUTED
-        if check.pending or not check.next_check:
-            text = "Updating firewall access…" if check.approved else "Checking Windows Firewall…"
-        elif check.actionable:
-            text, color = "WireGuard · Firewall rule missing", "#f0b54a"
-        elif state == "blocked":
-            text, color = "WireGuard · Firewall restriction", _ERROR
-        elif state == "ok":
-            text, color = "WireGuard · Firewall check passed", "#5ccf8c"
-        elif state == "waiting":
-            text = "Firewall check waiting for WireGuard"
-        elif state == "off":
-            text = "Firewall check not applicable"
-        else:
-            text = "WireGuard · Firewall status unknown"
+        color = {True: "#5ccf8c", False: _ERROR if state == "blocked" else "#f0b54a"}.get(good, _MUTED)
         if check.approved and not check.pending:
-            text = report.message if report else "Could not confirm the firewall change. Check again."
+            text, reason = report.message if report else "Could not confirm the firewall change. Check again.", ""
+        self.firewall_reason.configure(text=reason)
+        if reason:
+            self.firewall_reason.grid()
+        else:
+            self.firewall_reason.grid_remove()
         self.firewall_status.configure(text=text, fg=color)
         self.review.configure(text="Review…" if check.actionable else "Details…",
                               style="Setup.Q.TButton" if check.actionable else "Q.TButton")
@@ -351,6 +356,11 @@ class WindowsWindow:
             self.review.grid_remove()
         for button in (self.review, self.recheck):
             button.state(["disabled" if self.controller.busy or check.pending else "!disabled"])
+
+    def _ports(self):
+        # The box shows what config.env says, so it waits for the worker.
+        self.ports.set(bool(self.controller.view.ports))
+        self.controller.submit("ports")
 
     def _recheck(self):
         if not self.dialog and not self.destroyed:
@@ -364,8 +374,11 @@ class WindowsWindow:
         app, check = self.controller, self.firewall
         if self.dialog or self.destroyed or app.busy or check.sync(app) or not check.report:
             return
-        report = self.reviewing = check.report
         change = check.actionable
+        if not change and app.enabled("open:Ports"):
+            app.submit("open:Ports")  # The manager says more, and can act on it.
+            return
+        report = self.reviewing = check.report
         px = self.px
         dialog = self.dialog = self._dialog(transient=True)
         dialog.title("Neura · Windows Firewall")
@@ -374,7 +387,7 @@ class WindowsWindow:
         title = self._text(dialog, heading, font=("Segoe UI Semibold", 14))
         title.configure(wraplength=width)
         title.pack(anchor="w")
-        hint = self._text(dialog, report.message, color=_MUTED)
+        hint = self._text(dialog, " ".join(filter(None, (report.message, getattr(report, "next", "")))), color=_MUTED)
         hint.configure(wraplength=width)
         hint.pack(anchor="w", pady=(px(6), 0))
         if change:
@@ -466,6 +479,7 @@ class WindowsWindow:
         self.feedback.configure(text="")
         for radio in self.network.winfo_children():
             radio.state(["disabled" if app.busy else "!disabled"])
+        self.ports.set(bool(view.ports))
         remote = self.remote.get()
         self._firewall(remote)
         if remote:

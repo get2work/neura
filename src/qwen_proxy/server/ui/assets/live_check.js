@@ -1,6 +1,6 @@
 // One check for the whole server. Opening the panel only reads; only the buttons can start or answer it.
 import { get, post } from "./api.js";
-import { el, fill, option, poller, setText } from "./dom.js";
+import { copyText, el, fill, option, poller, setText } from "./dom.js";
 import { field, openDialog } from "./dialog.js";
 
 const PATH = "/live-check";
@@ -47,23 +47,13 @@ function valid(data) {
 /** This has no access to the private directions. */
 function report(text, earlier = false) {
   const note = el("span", { class: "inline-note", role: "status" });
-  const fallback = el("textarea", { class: "textarea", readonly: true, hidden: true, "aria-label": "Report to copy", rows: 6, value: text });
   const view = el("pre", { class: "live-text", tabindex: "0", text });
   const copy = button("Copy report", async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setText(note, "Copied");
-    } catch {
-      view.hidden = true;
-      fallback.hidden = false;
-      fallback.focus();
-      fallback.select();
-      setText(note, "Select and copy the report below.");
-    }
+    await copyText(text, note, view);
   }, "btn-sm");
   return el("div", {}, el("div", { class: "toolbar toolbar-gap" }, el("h4", { text: earlier ? "Earlier report" : "Report to share" }), copy, note),
     el("p", { class: "inline-note", text: earlier ? "Kept on this page only. Copy before reloading."
-      : "Only this report is copied. Nothing is shared automatically. Copy before restarting or starting another check." }), view, fallback);
+      : "Only this report is copied. Nothing is shared automatically. Copy before restarting or starting another check." }), view);
 }
 
 export function createLiveCheck(replacing = () => false) {
@@ -223,7 +213,7 @@ export function createLiveCheck(replacing = () => false) {
     }
     if (!active(data)) poll.stop();
     // A steady question must keep keyboard focus and a report must keep its selection.
-    const available = (Array.isArray(rows?.browser) ? rows.browser : []).filter((row) => row?.id && !row.default && row.id !== "default" && row.enabled !== false);
+    const available = (Array.isArray(rows?.browser) ? rows.browser : []).filter((row) => row?.id && !row.default && !row.device && row.id !== "default" && row.enabled !== false);
     const key = active(data) ? JSON.stringify([data.id, state, question])
       : JSON.stringify([data, Boolean(rows), available.map(({ id, label }) => [id, label])]);
     if (!busy && current && drawn === key) return;

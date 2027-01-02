@@ -1,7 +1,7 @@
 // Logs tab: SSE live tail with polling as the fallback. The DOM holds at most MAX_DOM lines.
 
 import { get, query, streamUrl } from "./api.js";
-import { el, setText, stateBox, fmtTime, fmtFull, fmtInt, plural, fill } from "./dom.js";
+import { copyText, el, setText, stateBox, fmtTime, fmtFull, fmtInt, plural, fill } from "./dom.js";
 import { icon } from "./icons.js";
 
 const MAX_BUFFER = 4000;
@@ -225,8 +225,7 @@ export function createLogs(panel, desktop = null) {
   const shownLines = () => plural(view.childElementCount, "line");
 
   async function copyShown() {
-    const lines = shownLines();
-    setText(taken, await toClipboard(shownText()) ? `Copied ${lines}.` : "Could not copy. Use Download.");
+    await copyText(shownText(), taken, view, { done: `Copied ${shownLines()}.`, more: ", or use Download" });
   }
 
   function downloadShown() {
@@ -369,28 +368,6 @@ export function createLogs(panel, desktop = null) {
   }
 
   return { show, hide };
-}
-
-/** Over WireGuard the page is plain HTTP, where the browser has no navigator.clipboard: then the older way. */
-export async function toClipboard(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const back = document.activeElement;
-    const field = el("textarea", { class: "visually-hidden", readonly: true, "aria-hidden": "true", value: text });
-    document.body.append(field);
-    field.select();
-    let done = false;
-    try {
-      done = document.execCommand("copy");
-    } catch {
-      // refused as well
-    }
-    field.remove();
-    back?.focus?.();
-    return done;
-  }
 }
 
 function debounce(fn, ms) {

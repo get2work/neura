@@ -133,6 +133,7 @@ class _Answer:
                      "object": "text_completion" if text else kind, "created": int(time.time()), "model": model}
         self.clock = timing.current()
         self.usage: dict = {}
+        self.reported: dict | None = None  # the same as the server told it, with what it says of its cache
         self.calls: list[_Call] = []
         self.content: list[str] = []
         self.reasoning: list[str] = []
@@ -174,6 +175,7 @@ class _Answer:
             if self.usage:
                 raise _invalid()
             usage = _usage(obj["usage"])
+            self.reported = obj["usage"]
             if (usage["total_tokens"] > self.request.context
                     or usage["completion_tokens"] > self.request.payload["max_tokens"]):
                 raise ProviderError("local_context", "The local server exceeded the context or output limit.",
@@ -293,7 +295,7 @@ class _Answer:
         return self._choice({"role": "assistant", "content": ""})
 
     async def output(self, url: str, config: Config, service: LocalService) -> AsyncIterator[dict]:
-        ok = False
+        ok = went = False
         clock = self.clock
         clock.attempt()
         clock.send()
@@ -305,6 +307,7 @@ class _Answer:
                 kwargs.update(prompt_timeout=config.prompt_timeout, first_token_timeout=config.first_token_timeout,
                               idle_timeout=config.idle_timeout)
             source = complete(url, self.request.payload, timeout=config.timeout, stream=self.stream, **kwargs)
+            went = True
             async with aclosing(source):
                 async for obj in source:
                     piece = self._piece(obj)
@@ -331,12 +334,15 @@ class _Answer:
             ok = True
         except ProviderError as exc:
             if exc.code.startswith("local_"):
+                went = went and exc.uncertain  # else there was no connection, or the server refused it
                 raise
             raise _invalid() from None
         except Exception:
             raise _invalid() from None
         finally:
             clock.end()
+            if went:
+                eventlog.note_use(self.reported)
             # A single JSON reply tells us only the total latency, never when generation began.
             first = min((t for t in (clock.answered, clock.thought) if t is not None), default=None)
             first_ms = round((first - clock.sent) * 1000) if self.stream and first is not None else None

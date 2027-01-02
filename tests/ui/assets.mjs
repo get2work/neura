@@ -11,8 +11,8 @@ export function load(name) {
   return import(pathToFileURL(path.join(ASSETS, name)).href);
 }
 
-/** Start the real entry point once per test file. Change responses in place for later polls. */
-export async function loadDashboard(t, responses, hash = "#status") {
+/** Start the real entry point once per test file. Change responses in place for later polls. `hostname`: for what only this computer's page asks. */
+export async function loadDashboard(t, responses, hash = "#status", hostname = undefined) {
   const { el } = await load("dom.js");
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -22,14 +22,14 @@ export async function loadDashboard(t, responses, hash = "#status") {
   });
   const dashboard = el("div", { id: "dashboard" });
   document.body.append(el("main", { id: "verify", hidden: true }), dashboard);
-  const tabs = ["status", "chat", "requests", "logs", "providers", "local", "accounts", "projects", "chats", "mcp", "models", "settings"];
+  const tabs = ["status", "chat", "requests", "logs", "providers", "local", "accounts", "projects", "chats", "mcp", "models", "ports", "settings"];
   for (const id of tabs) dashboard.append(el("button", { id: `tab-${id}` }, el("span", { class: "tab-text", text: id })), el("section", { id: `panel-${id}` }));
   document.getElementById("tab-chat").append(el("span", { id: "chat-busy", hidden: true }));
-  for (const id of ["nav", "version", "conn", "conn-text", "topbar", "palette-button", "banner-captcha", "banner-offline", "banner-restart", "status-count", "status-count-n", "status-count-text"]) {
+  for (const id of ["nav", "version", "conn", "conn-text", "topbar", "palette-button", "banner-captcha", "banner-link", "banner-offline", "banner-restart", "status-count", "status-count-n", "status-count-text"]) {
     dashboard.append(el("div", { id }));
   }
   globalThis.window = Object.assign(el("div"), { matchMedia });
-  globalThis.location = { hash };
+  globalThis.location = { hash, ...(hostname && { hostname }) }; // without one a test's own stays
   t.after(() => {
     document.hidden = true;
     document.dispatchEvent(new Event("visibilitychange"));

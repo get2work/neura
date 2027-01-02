@@ -148,7 +148,7 @@ def test_the_experts_settings_stay_locked_for_everybody(page):
     assert "Only for experts" in body["locked_note"]
     rows = here.rows()
     assert {key for key, row in rows.items() if row["locked"]} == dashboard.LOCKED - {"QWEN_PROXY_URL"}
-    assert len(dashboard.LOCKED) == 12 and "QWEN_PROXY_URL" not in rows
+    assert len(dashboard.LOCKED) == 13 and "QWEN_PROXY_URL" not in rows
     for key in dashboard.LOCKED:
         refused(here.save(key, "x", confirm=True), 403, "setting_locked")
     assert not config_file_path().exists()

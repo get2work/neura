@@ -264,6 +264,12 @@ class _Record:
     summarized: int | None = None  # turns answered since the conversation last asked for a summary (None: never)
     forgotten: bool = False
     identity: str = ""
+    summary: Any = None            # what keeps it busy, when that is a handoff summary (server.code_handoff._Begun)
+
+    @property
+    def taken(self) -> bool:
+        """Busy with something that somebody waits for."""
+        return self.busy and (self.summary is None or self.summary.waiting > 0)
 
 
 @dataclass
@@ -471,7 +477,7 @@ class ChatCache:
             log.info("Chat reuse: chat %s would hold %d characters, over the %d limit (%s); starting a new chat",
                      record.chat_id, size, limit, why)
             return "too large"
-        if record.busy:
+        if record.taken:
             return "busy"
         # What the chat holds, not the client's history: they differ after a summary rollover.
         plan.chars = size
@@ -500,6 +506,14 @@ class ChatCache:
         self._records.move_to_end(key)
         while len(self._records) > self.max_chats:
             self._records.popitem(last=False)
+
+    @staticmethod
+    async def _free(record: _Record | None) -> bool:
+        """Stop a summary that nobody waits for any more: a turn needs its chat. Whether there was one."""
+        if record is None or not record.busy or record.taken:
+            return False
+        await record.summary.give_way()
+        return True
 
     def _bind_id(self, request: ChatRequest, done: DoneEvent, identity: str) -> None:
         # No reusable prefix (files, reuse off or explicit continuation). Only an explicit ID can find this record.
@@ -593,6 +607,8 @@ class ChatCache:
         scope.check_ids(request.conversation_id, request.parent_id)
         if not self._eligible(request):
             identity = scope.cache_seed(request, _account(request)) if scope.scoped() else ""
+            if request.conversation_id:
+                await self._free(next((r for r in self._records.values() if r.chat_id == request.conversation_id), None))
             owner = self._owner(request, identity)
             if request.conversation_id:
                 log.info("Chat reuse: client chose chat %s", request.conversation_id)
@@ -621,6 +637,8 @@ class ChatCache:
             return
         request = dataclasses.replace(request, prompt_style=prompt_style(request))  # one style for the whole turn
         plan = self._plan(request)
+        if await self._free(plan.record or plan.rollover):
+            plan = self._plan(request)
         record = plan.record
         if record is not None and plan.suffix is not None:
             key = plan.key

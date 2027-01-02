@@ -12,7 +12,7 @@ const POLL_MS = 60000;
 export const APPROVE_PREFIX = "https://chat.qwen.ai/";
 // QWEN_CODE_MODE's choices, named as on the Settings tab.
 const MODE = "QWEN_CODE_MODE";
-const MODES = {
+export const MODES = {
   __proto__: null,
   off: ["Off", "Every turn uses the web chat."],
   explicit: ["Only code/… models", "Only requests for a code/<model> id use it."],

@@ -46,6 +46,7 @@ from ..nodes.members import group_of, members, said
 from ..projects import ProjectDetails, ProjectRef
 from ..rotation import CAPTCHA, RESERVE, Ask, Member, Rules, Trouble, Turn
 from . import moving
+from .code_handoff import Summaries
 from .eventlog import current, note
 
 __all__ = ["CODE_EVENTS", "code_rules", "CodeMoving", "OneCode"]
@@ -96,6 +97,7 @@ class _NextToWeb:
         assert chosen.group is not None and chosen.known is not None
         self.group = chosen.group.name
         self.web: moving.Moving | None = None  # the web route's turn, when that one can move
+        self.summaries: Summaries | None = None  # for a history that is too long for where it goes (``code_handoff``)
         self.troubles: dict[Member, Trouble] = {}  # why no account here took the turn that went to the web route
         self.left_out = False  # QWEN_CODE_MODE=fallback: nothing but that the web looked up kept the turn from Qwen Code
         self._web_over = False
@@ -111,6 +113,38 @@ class _NextToWeb:
     def _runtime(self, config: Any) -> Any:
         assert self._chosen.known is not None
         return DEFAULT_CODE if config is None else RUNTIMES._code_of(config, self._chosen.known)
+
+    async def _taken_out(self, member: Member) -> Trouble | None:
+        """The group can be edited while a turn waits: nothing goes to an account that is no longer in it, or is off."""
+        for pause in (*accounts.BUSY_WAITS, None):
+            try:
+                known = accounts.load_groups()
+                break
+            except AccountsUnreadable as exc:
+                if pause is None or not exc.busy:
+                    return Trouble("disabled", exc)
+            await asyncio.sleep(pause)
+        group = group_of(known, self.group)
+        if group is not None and any(m.id == member.id and m.enabled for m in members(known, group, member.kind)):
+            return None
+        return Trouble("disabled", AccountDisabled(f"account {member.label} is disabled or no longer in {said(self.group)}"))
+
+    async def _attempt(self, member: Member, attempt: Callable[[Mapping[str, Any]], Awaitable[Any]], request: Any = None, *,
+                       stalled: bool = False) -> Any:
+        """``request``: where it shows that the client leaves, when nobody else looks."""
+        return await (attempt(self._body) if self.summaries is None
+                      else self.summaries.attempt(member, attempt, request, stalled=stalled))
+
+    def _has_it(self, member: Member) -> None:
+        """``member`` serves the turn: the conversation is there."""
+        if self.summaries is None:
+            moving.HOMES.put(self.group, CODE, self._messages, member.id)
+        else:
+            self.summaries.served(member)
+
+    async def _instructed(self, messages: list[Any]) -> list[Any]:
+        """``messages`` as Qwen Code is sent them with the project's instruction, when this side reads it."""
+        return messages
 
     def _has_web(self) -> bool:
         """Whether the turn can go on in the web chat of an account, here or on a paired device."""
@@ -279,9 +313,10 @@ class CodeMoving(_NextToWeb):
                 return None
             try:
                 with waits.answering():  # the web turn ran before this one when it stalled
-                    found = await member.runtime.route.attempt(
-                        self._body, transport=self._transport(member), instruction=self._read_once, request=self._request,
-                        web=web, stalled=stalled, web_down=True, continues=continues, posting=partial(self._moved, turn, member))
+                    found = await self._attempt(member, partial(
+                        member.runtime.route.attempt, transport=self._transport(member), instruction=self._read_once,
+                        request=self._request, web=web, stalled=stalled, web_down=True, continues=continues,
+                        posting=partial(self._moved, turn, member)), self._request, stalled=stalled)
             except QwenError as exc:  # a code/ id's, or what came after the first event of a reply that is not streamed
                 if self._goes_on(turn, exc):  # or a paired device's: after a send of its own never, whoever asked
                     continue
@@ -337,21 +372,6 @@ class CodeMoving(_NextToWeb):
         self._known.add(member.id)
         return await self._taken_out(member) or self._look(member, ask)
 
-    async def _taken_out(self, member: Member) -> Trouble | None:
-        """The group can be edited while a turn waits: nothing goes to an account that is no longer in it, or is off."""
-        for pause in (*accounts.BUSY_WAITS, None):
-            try:
-                known = accounts.load_groups()
-                break
-            except AccountsUnreadable as exc:
-                if pause is None or not exc.busy:
-                    return Trouble("disabled", exc)
-            await asyncio.sleep(pause)
-        group = group_of(known, self.group)
-        if group is not None and any(m.id == member.id and m.enabled for m in members(known, group, CODE)):
-            return None
-        return Trouble("disabled", AccountDisabled(f"account {member.label} is disabled or no longer in {said(self.group)}"))
-
     def _left(self) -> float:
         return max(LEAST_SECONDS, waits.left())
 
@@ -397,7 +417,7 @@ class CodeMoving(_NextToWeb):
         turn.landed()
         self.troubles = {}
         member.runtime.route.state.passed_over = None
-        moving.HOMES.put(self.group, CODE, self._messages, member.id)
+        self._has_it(member)
         response.headers["X-Qwen-Account"] = member.id
         return response
 
@@ -458,6 +478,10 @@ class CodeMoving(_NextToWeb):
             self._instruction = Instruction() if project is None else await self._read_project(project)
         return self._instruction
 
+    async def _instructed(self, messages: list[Any]) -> list[Any]:
+        found = await self._read_once()
+        return router.inject_instruction(messages, found.text) if found.text.strip() else messages
+
     async def _read_project(self, project: ProjectRef) -> Instruction:
         web = self._chosen.web
         if web is None or self._backend is None:
@@ -508,6 +532,17 @@ class OneCode(_NextToWeb):
         """For ``CodeRoute.serve``; None: it does not matter for this turn."""
         self._down = None if stalled or current_mode() != "fallback" else self._web_over or self._web_is_down()
         return self._down
+
+    async def serve(self, code: Any, body: Mapping[str, Any], *, stalled: bool = False, **how: Any) -> Any:
+        """``CodeRoute.serve`` of the account ``code``."""
+        member = Member(code.id or accounts.DEFAULT, code.label, CODE, runtime=code)
+        found = await self._attempt(member, partial(code.route.attempt, stalled=stalled, **how), how.get("request"), stalled=stalled)
+        if not isinstance(found, Unserved):
+            self._has_it(member)
+            return found
+        if found.error is not None:
+            code.route.leave_to_web(found, stalled=stalled)
+        return None
 
     def not_served(self) -> None:
         """The account did not take the turn. When it is back is told with the web accounts' limits, and at once by a group

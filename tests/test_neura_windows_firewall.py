@@ -1,4 +1,4 @@
-"""Only simulated Windows snapshots and consent. Never touch network or firewall settings."""
+"""The light check of Neura's own port and the one rule that opens it, over a fake Windows. Never touch the real firewall."""
 
 from __future__ import annotations
 
@@ -7,196 +7,233 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 from dataclasses import FrozenInstanceError, replace
-from pathlib import PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from firewall_fakes import ADDRESS, ALLOW, BLOCK, LAN_ID, OTHER, PROGRAM, TUNNEL_ID, Windows
 from qwen_proxy import tray, tray_firewall, tray_process, windows_firewall as fw
+from qwen_proxy.ports import windows
 
-
-_WORKER = r"C:\Program Files\Python\pythonw.exe"
-_SYSTEM = PureWindowsPath(r"C:\Windows\System32")
 _NAME = "Neura-WireGuard-10.77.0.5-TCP-8090"
-_TARGET = ("10.77.0.5/24", 8090, 1224)
-
-
-def rule(**changes):
-    return dict(name=_NAME, display=_NAME, profile="Public", action="Allow", status="OK", enforcement="Full",
-                edge="Block", protocol="TCP", ports=["8090"], sourcePorts=["Any"], local=["10.77.0.5"],
-                remote=["10.77.0.0/255.255.255.0"], interfaces=["Office 1"], program=_WORKER, service="Any",
-                package="Any", type="Any", auth="NotRequired", override="False", localUser="Any", remoteUser="Any",
-                machine="Any", dynamic="Any", keywords="") | changes
+_TARGET = (ADDRESS, 8090, os.getpid())
+_REAL = {name: getattr(windows, name) for name in ("adapters", "sockets", "categories", "raw_rules", "_values", "profile", "service_running",
+                                                 "sids", "Programs", "title", "connected")}
+_SYSTEM32, _RUN = fw._system32, subprocess.run
 
 
 @pytest.fixture(autouse=True)
-def windows(monkeypatch):
-    data = dict(endpoint=dict(ip="10.77.0.5", port=8090, owner=1224, parent=os.getpid(), program=_WORKER,
-                              started=638281728050000000, adapter="{01234567-1234-5678-90ab-aabbccddeeff}",
-                              alias="Office 1", service="WireGuard", description="WireGuard Tunnel #2", profile="Public"),
-                policy=dict(enabled="True", excluded=[], inbound="NotConfigured", merge="True", default="NotConfigured",
-                            effective=0, modify=0), rules=[], named=0, persistent=0)
-    run = Mock(side_effect=lambda *a, **kw: SimpleNamespace(stdout=json.dumps(data).encode() + b"\r\n"))
-    consent = Mock(return_value=1223)
-    monkeypatch.setattr(fw, "sys", SimpleNamespace(platform="win32", prefix="venv", base_prefix="base",
-                                                 executable=r"C:\Neura\pythonw.exe", _base_executable=_WORKER))
-    real_run, system32 = subprocess.run, fw._system32
-    monkeypatch.setattr(fw, "_system32", lambda: _SYSTEM)
-    monkeypatch.setattr(fw.subprocess, "run", run)
-    monkeypatch.setattr(fw, "_runas", consent)
-    return SimpleNamespace(data=data, run=run, consent=consent, real_run=real_run, system32=system32)
+def pc(monkeypatch):
+    return Windows(monkeypatch)
 
 
-@pytest.mark.parametrize("args", [("", 8090, 1224), ("10.77.0.5/32", 8090, 1224), ("10.77.0.0/24", 8090, 1224),
-                                  ("10.77.0.5/12", 8090, 1224), ("8.8.8.8/24", 8090, 1224), ("0.0.0.0", 8090, 1224),
-                                  ("10.77.0.5/24", True, 1224), ("10.77.0.5/24", 65536, 1224), ("10.77.0.5/24", 8090, 0)])
-def test_invalid_or_no_peers_skips_windows(windows, args):
-    assert fw.inspect(*args).state in ("unknown", "off")
-    windows.run.assert_not_called()
+@pytest.mark.parametrize("args,state", [
+    (("", 8090, 1224), "off"), (("10.77.0.5/24", 8090, 0), "off"), (("10.77.0.5/32", 8090, 1224), "off"), (("10.77.0.0/24", 8090, 1224), "unknown"),
+    (("8.8.8.8/24", 8090, 1224), "unknown"), (("0.0.0.0", 8090, 1224), "unknown"), (("10.77.0.5/24", True, 1224), "unknown"),
+    (("10.77.0.5/24", 65536, 1224), "unknown")])
+def test_settings_that_cannot_be_checked(pc, monkeypatch, args, state):
+    monkeypatch.setattr(windows, "adapters", Mock(side_effect=AssertionError("read")))
+    assert fw.inspect(*args).state == state
 
 
-def test_off_windows(windows):
-    fw.sys.platform = "darwin"
+def test_off_windows(pc):
+    fw.sys.platform = "linux"
     assert fw.inspect(*_TARGET).state == fw.apply(fw.Report("missing", ""), confirm=True).state == "off"
-    windows.run.assert_not_called()
-    windows.consent.assert_not_called()
+    assert not pc.asked
 
 
-def test_waiting(windows):
-    windows.data.clear()
-    windows.data.update(waiting=True)
-    assert fw.inspect(*_TARGET).state == "waiting"
-    windows.consent.assert_not_called()
-
-
-@pytest.mark.parametrize("changes", [dict(owner=42), dict(parent=-1), dict(ip="0.0.0.0"), dict(port=8080),
-                                     dict(program="pythonw.exe"), dict(program=r"C:\Neura\pythonw.exe"),
-                                     dict(service="Wintun"), dict(description="Generic VPN"), dict(description="Ethernet"),
-                                     dict(alias="Any"), dict(alias="Office [1]"), dict(alias="*"), dict(alias="Office\n1"),
-                                     dict(alias="Office;exit"), dict(profile="Any"), dict(adapter=""), dict(started=None)])
-def test_only_verified_tunnel_and_exact_listener(windows, changes):
-    windows.data["endpoint"].update(changes)
-    result = fw.inspect(*_TARGET)
-    assert result.state == "unknown" and not result.proposal
-    fw.apply(result, confirm=True)
-    windows.consent.assert_not_called()
-
-
-@pytest.mark.parametrize("changes,state", [(dict(enabled="False"), "off"), (dict(default="Allow", effective=1), "off"),
-                                           (dict(inbound="False"), "blocked"), (dict(merge="False"), "blocked"),
-                                           (dict(modify=1), "blocked"), (dict(modify=2), "blocked"),
-                                           (dict(excluded=["Office 1"]), "unknown"), (dict(default="Allow"), "unknown"),
-                                           (dict(effective=None), "unknown"), (dict(inbound=""), "unknown")])
-def test_policy(windows, changes, state):
-    windows.data["policy"].update(changes)
-    result = fw.inspect(*_TARGET)
-    assert result.state == state and not result.proposal
-    fw.apply(result, confirm=True)
-    windows.consent.assert_not_called()
-
-
-@pytest.mark.parametrize("restriction", [dict(merge="False"), dict(modify=1), dict(merge="False", modify=1)])
-@pytest.mark.parametrize("default,rules,state", [
-    ("Block", [rule(name="Managed", display="Managed")], "ok"), ("Allow", [], "off"),
-    ("Allow", [rule(action="Block")], "blocked"), ("Block", [], "blocked"),
-    ("Block", [rule(enforcement="Inactive")], "unknown"),
-])
-def test_managed_policy_checks_access_but_never_offers_changes(windows, restriction, default, rules, state):
-    approved = fw.inspect(*_TARGET)
-    assert approved.state == "missing"
-    windows.data["policy"].update(restriction, default=default, effective=int(default == "Allow"))
-    windows.data["rules"] = rules
+def test_a_rule_that_windows_reports_as_enforced_is_enough(pc):
+    """The cause of "status unknown": the old check asked WMI for the adapter, which has no WireGuard adapters, and then wanted an
+    enforcement state that Windows never gives. A plain allowing rule is a clear answer, and needs neither."""
+    pc.rules["local"]["x"] = ALLOW + f"Protocol=6|Profile=Public|App={PROGRAM.upper()}|Name=Python|Defer=User|"
     report = fw.inspect(*_TARGET)
-    assert report.state == state and not report.proposal
-    assert fw.apply(approved, confirm=True) == report
-    windows.consent.assert_not_called()
-    app = SimpleNamespace(icon=Mock())
-    check = tray_firewall.Firewall()
-    check.target = SimpleNamespace(snapshot=SimpleNamespace(wireguard=_TARGET[0]), port=_TARGET[1])
-    check.report = report
-    check._notify(app)
-    assert not check.actionable and app.icon.notify.call_count == int(state == "blocked")
+    assert (report.state, report.rule, report.neura, report.scope) == ("ok", "Python", False, None) and "WireGuard network" in report.message
+    assert pc.reads == 0 and not pc.asked  # no PowerShell for a look
 
 
-@pytest.mark.parametrize("changes,state", [
-    (dict(ports=["Any"], protocol="Any", local=["Any"], remote=["Any"], profile="Any", interfaces=["Any"], program="Any"), "ok"),
-    (dict(profile="Private, Public", ports=["443", "8000-8100"], local=["10.77.0.0/24"], remote=["10.0.0.0/8"]), "ok"),
-    (dict(remote=["10.77.0.0-10.77.0.255"]), "ok"), (dict(interfaces=["Wi-Fi", "office 1"]), "ok"),
-    (dict(remote=["10.77.0.2"]), "unknown"), (dict(remote=["LocalSubnet"]), "unknown"), (dict(ports=["RPC"]), "unknown"),
-    (dict(interfaces=["Off*"]), "unknown"), (dict(program=r"%LOCALAPPDATA%\pythonw.exe"), "unknown"),
-    (dict(keywords="dynamic"), "unknown"), (dict(auth="Required"), "unknown"), (dict(enforcement="Inactive"), "unknown"),
-    (dict(program=r"%LOCALAPPDATA%\pythonw.exe", ports=["445"]), "missing"),
-    (dict(program="Any", local=["LocalSubnet"], remote=["DNS"], ports=["445"]), "missing"),
-    (dict(profile="Private"), "missing"), (dict(ports=["22", "443-445"]), "missing"), (dict(protocol="UDP"), "missing"),
-    (dict(interfaces=["Ethernet"]), "missing"), (dict(remote=["192.168.2.0/24"]), "missing"),
-    (dict(program=r"C:\Windows\example.exe"), "missing"), (dict(local=["127.0.0.1"]), "missing"),
-])
-def test_other_active_rules(windows, changes, state):
-    windows.data["rules"] = [rule(name="Existing", display="Other", **changes)]
-    assert fw.inspect(*_TARGET).state == state
-    windows.consent.assert_not_called()
+def test_rules_of_others_neither_block_nor_blur(pc):
+    """The rules that decided on the PC where it was seen: a sandbox user's block of everything, and Store apps."""
+    pc.rules["local"] = {"sandbox": BLOCK + f"Name=sandbox|LUAuth=O:LSD:(A;;CC;;;{OTHER})|",
+                         "store": ALLOW + "Name=Store|PFN=Microsoft.WindowsStore_8wekyb3d8bbwe|LUOwn=S-1-5-18|Platform=2:6:2|Platform2=GTEQ|"}
+    assert fw.inspect(*_TARGET).state == "missing"
+    pc.rules["local"]["python"] = ALLOW + f"App={PROGRAM}|Name=Python|"
+    assert fw.inspect(*_TARGET).state == "ok"
 
 
-@pytest.mark.parametrize("default,effective", [("Allow", 1), ("Block", 0)])
-def test_explicit_block_wins_even_over_permission(windows, default, effective):
-    windows.data["policy"].update(default=default, effective=effective)
-    windows.data.update(rules=[rule(), rule(action="Block", remote=["10.77.0.2"], program="Any", ports=["Any"])])
-    result = fw.inspect(*_TARGET)
-    assert result.state == "blocked" and not result.proposal
-    fw.apply(result, confirm=True)
-    windows.consent.assert_not_called()
-
-
-@pytest.mark.parametrize("key", ["persistent", "named"])
-def test_rule_collision_never_replaces(windows, key):
-    windows.data[key] = 1
-    assert fw.inspect(*_TARGET).state == "unknown"
-
-
-def test_consent_shows_exact_scope_declining_does_nothing(windows):
+def test_an_unclear_rule_is_named_with_its_reason(pc):
+    pc.rules["local"] = {"a": ALLOW + f"App={PROGRAM}|Name=Python|", "b": BLOCK + "IFType=Wireless|Name=Office lockdown|"}
     report = fw.inspect(*_TARGET)
-    assert report.state == "missing"
-    for word in (_NAME, "10.77.0.0/24", "10.77.0.5:8090", "TCP", "Public", "Office 1", _WORKER, "inbound Allow",
-                 "fully control", "persistent", "another app", "administrator", "undo", "Inbound Rules"):
+    assert report.state == "unknown" and report.rule == "Office lockdown" and report.next
+    assert "“Office lockdown” may block" in report.message and "the kind of network" in report.message and not report.proposal
+
+
+@pytest.mark.parametrize("change,says", [
+    (lambda pc: pc.adapters.pop(0), "does not have the address 10.77.0.5"), (lambda pc: pc.sockets.pop(), "Nothing of Neura listens"),
+    (lambda pc: pc.sockets.__setitem__(1, windows.Socket("10.77.0.5", 8090, 5120)), "node.exe (process 5120) uses port 8090"),
+    (lambda pc: pc.sockets.__setitem__(1, windows.Socket("0.0.0.0", 8090, 5120)), "node.exe (process 5120) uses port 8090")])
+def test_waiting_says_for_what(pc, change, says):
+    change(pc)
+    report = fw.inspect(*_TARGET)
+    assert report.state == "waiting" and says in report.message
+
+
+def test_another_program_on_all_addresses_does_not_matter(pc):
+    pc.sockets.append(windows.Socket("0.0.0.0", 8090, 5120))
+    assert fw.inspect(*_TARGET).state == "missing"
+
+
+@pytest.mark.parametrize("stores,state", [
+    ({"local": {"EnableFirewall": 0}}, "off"), ({"group": {"EnableFirewall": 0}}, "off"), ({"group": {"EnableFirewall": 1}, "local": {"EnableFirewall": 0}}, "missing"),
+    ({"local": {"DefaultInboundAction": 0}}, "off"), ({"local": {"DoNotAllowExceptions": 1}}, "blocked"),
+    ({"local": {"DisabledInterfaces": TUNNEL_ID.lower()}}, "off"), ({"local": {"DisabledInterfaces": LAN_ID}}, "missing"),
+    ({"group": {"AllowLocalPolicyMerge": 0}}, "blocked"), ({}, "missing")])
+def test_policy(pc, stores, state):
+    pc.profile.update(stores)
+    report = fw.inspect(*_TARGET)
+    assert report.state == state and bool(report.proposal) is (state == "missing")
+    pc.running = False
+    assert fw.inspect(*_TARGET).state == "off"
+
+
+def test_a_managed_computer_is_read_but_gets_no_offer(pc):
+    pc.profile["group"]["AllowLocalPolicyMerge"] = 0
+    pc.rules["local"]["mine"] = ALLOW + "Name=Does not count|"
+    report = fw.inspect(*_TARGET)
+    assert report.state == "blocked" and not report.proposal and "organisation" in report.message and "administrator" in report.next
+    pc.rules["group"]["theirs"] = ALLOW + "Name=Managed|"
+    assert fw.inspect(*_TARGET).state == "ok"
+    pc.rules["group"] = {"theirs": BLOCK + "Name=Managed|"}
+    report = fw.inspect(*_TARGET)
+    assert report.state == "blocked" and "set by your organisation" in report.message
+
+
+@pytest.mark.parametrize("change", [
+    lambda pc: pc.adapters.__setitem__(0, replace(pc.adapters[0], kind=6, physical=True)),
+    lambda pc: pc.adapters.__setitem__(0, replace(pc.adapters[0], name="Office [1]")),
+    lambda pc: pc.adapters.__setitem__(0, replace(pc.adapters[0], name="Office\n1")), lambda pc: pc.paths.update({os.getpid(): None}),
+    lambda pc: pc.paths.update({os.getpid(): r"\\server\share\pythonw.exe"}), lambda pc: setattr(pc, "started", 0)])
+def test_no_offer_without_a_tunnel_or_an_exact_program(pc, change):
+    change(pc)
+    report = fw.inspect(*_TARGET)
+    assert report.state == "missing" and not report.proposal and report.next
+    assert fw.apply(report, confirm=True) == report and not pc.asked and pc.reads == 0
+
+
+def test_any_adapter_of_a_tunnel_and_any_python_will_do(pc):
+    """Other WireGuard apps, a server from a terminal and Python from the Store were all "unknown"."""
+    pc.adapters[0] = replace(pc.adapters[0], name="Büro VPN", description="Wintun Userspace Tunnel")
+    pc.paths[os.getpid()] = r"C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\python3.12.exe"
+    report = fw.inspect(*_TARGET)
+    assert report.state == "missing" and "Büro VPN" in report.proposal and "python3.12.exe" in report.proposal
+
+
+def test_reading_fails_with_the_kind_of_failure_only(pc, monkeypatch):
+    monkeypatch.setattr(windows, "raw_rules", Mock(side_effect=PermissionError("C:/secret")))
+    report = fw.inspect(*_TARGET)
+    assert report.state == "unknown" and "PermissionError" in report.message and "secret" not in str(report) and report.next
+
+
+def test_consent_shows_exact_scope_and_nothing_happens_without_it(pc):
+    report = fw.inspect(*_TARGET)
+    for word in (_NAME, "10.77.0.0/24", "10.77.0.5:8090", "TCP", "Public", "Office 1", PROGRAM, "inbound Allow", "fully control", "persistent",
+                 "another app", "administrator", "undo", "Inbound Rules"):
         assert word in report.proposal
     with pytest.raises(FrozenInstanceError):
         report.scope.pid = 0
     assert fw.apply(report) == fw.apply(report, confirm=1) == report
-    windows.run.assert_called_once()
-    windows.consent.assert_not_called()
+    assert pc.reads == 0 and not pc.asked
 
 
-@pytest.mark.parametrize("changes", [dict(alias="Other"), dict(profile="Private"), dict(owner=1234), dict(started=123),
-                                     dict(adapter="{11234567-1234-5678-90ab-aabbccddeeff}")])
-def test_approval_stale(windows, changes):
+def test_yes_passes_only_data_to_system_powershell_then_verifies_and_is_idempotent(pc):
+    before = pc.snapshot(dict(ip="10.77.0.5", port=8090, pid=os.getpid()))
     report = fw.inspect(*_TARGET)
-    windows.data["endpoint"].update(changes)
-    assert fw.apply(report, confirm=True).state == "unknown"
-    windows.consent.assert_not_called()
+    result = fw.apply(report, confirm=True)
+    assert result.state == "ok" and result.neura and _NAME in result.message and list(pc.rules["local"]) == [_NAME]
+    assert fw.inspect(*_TARGET) == fw.Report("ok", "Windows Firewall lets your WireGuard network in.", scope=report.scope, rule=_NAME, neura=True)
+    assert fw.apply(report, confirm=True).state == "ok" and len(pc.asked) == 1 and pc.reads == 1
+    script, request = pc.scripts[0], pc.asked[0]
+    assert "New-NetFirewallRule" not in fw._READ and script.count("New-NetFirewallRule") == 1
+    for text in ("-PolicyStore PersistentStore", "-Direction Inbound -Action Allow", "-LocalAddress $q.ip", "-Protocol TCP -LocalPort $q.port",
+                 "-RemoteAddress $q.remote", "-InterfaceAlias $q.alias", "-Profile $q.profile", "-Program $q.program",
+                 "-OverrideBlockRules $false", "-cne $q.digest"):
+        assert text in script
+    assert PROGRAM not in script and "Office 1" not in script and "Win32_NetworkAdapter -" not in script
+    assert request.pop("until") > 0
+    assert request == dict(ip="10.77.0.5", port=8090, pid=os.getpid(), name=_NAME, remote="10.77.0.0/24", profile="Public", alias="Office 1",
+                           program=PROGRAM, digest=base64.b64encode(hashlib.sha256(before).digest()).decode())
 
 
-def test_reinspect_before_uac(windows):
+@pytest.mark.parametrize("change", [
+    lambda pc: setattr(pc, "started", 5), lambda pc: pc.adapters.__setitem__(0, replace(pc.adapters[0], name="Other")),
+    lambda pc: pc.categories.update({TUNNEL_ID.casefold(): "Private"}), lambda pc: pc.adapters.__setitem__(0, replace(pc.adapters[0], guid=LAN_ID)),
+    lambda pc: pc.paths.update({os.getpid(): r"C:\x\python.exe"})])
+def test_an_old_approval_counts_for_nothing(pc, change):
+    report = fw.inspect(*_TARGET)
+    change(pc)
+    assert fw.apply(report, confirm=True).state == "unknown" and not pc.asked
+
+
+def test_what_changed_before_the_prompt_is_answered_first(pc):
     report = fw.inspect(*_TARGET)
     assert fw.apply(replace(report, proposal="More access"), confirm=True).state == "unknown"
-    windows.data["rules"] = [rule(action="Block")]
+    pc.rules["local"] = {"b": BLOCK + "Name=Block|"}
     assert fw.apply(report, confirm=True).state == "blocked"
-    windows.data["rules"] = [rule(program="Any")]
-    assert fw.apply(report, confirm=True).state == "ok"
-    windows.consent.assert_not_called()
+    pc.rules["local"] = {"a": ALLOW + "Name=Allow|"}
+    assert fw.apply(report, confirm=True).state == "ok" and not pc.asked
+
+
+def test_powershell_must_see_what_the_check_saw(pc):
+    report = fw.inspect(*_TARGET)
+    native = pc.snapshot
+    pc.snapshot = lambda request: json.dumps(json.loads(native(request)) | {"rules": {"local": {"b": BLOCK + "Name=B|"}}}).encode()
+    assert fw.apply(report, confirm=True) == fw._CHANGED and pc.reads == 1 and not pc.asked
+    pc.snapshot = lambda request: b'{"waiting":true}'
+    assert fw.apply(report, confirm=True) == fw._CHANGED
+    pc.snapshot = Mock(side_effect=subprocess.TimeoutExpired("secret", 60))
+    failed = fw.apply(report, confirm=True)
+    assert failed.state == "unknown" and "PowerShell could not read" in failed.message and "secret" not in str(failed) and not pc.asked
+
+
+def test_a_rule_made_while_windows_asks_stops_the_change(pc):
+    report = fw.inspect(*_TARGET)
+    pc.meanwhile = lambda: pc.rules["local"].update(new=ALLOW + "Protocol=17|Name=New|")
+    assert fw.apply(report, confirm=True) == fw._CHANGED and list(pc.rules["local"]) == ["new"] and len(pc.asked) == 1
+
+
+@pytest.mark.parametrize("code", [1223, 10, 1, -1])
+def test_no_success_is_claimed(pc, code):
+    report = fw.inspect(*_TARGET)
+    pc.answer = code
+    result = fw.apply(report, confirm=True)
+    assert result.state == "unknown" and not result.proposal and ("cancelled" in result.message) is (code == 1223) and not pc.rules["local"]
+
+
+def test_a_rule_that_came_out_different_is_not_confirmed(pc):
+    report = fw.inspect(*_TARGET)
+    pc.twist = lambda raw: raw.replace(f"App={PROGRAM}|", "")
+    result = fw.apply(report, confirm=True)
+    assert result.state == "unknown" and "Could not confirm" in result.message
+
+
+def test_a_leftover_with_neuras_name_is_never_replaced(pc):
+    pc.rules["local"][_NAME] = ALLOW.replace("TRUE", "FALSE") + f"Name={_NAME}|"
+    report = fw.inspect(*_TARGET)
+    assert report.state == "unknown" and report.rule == _NAME and not report.proposal
 
 
 @pytest.mark.parametrize("action", ["stop", "quit", "child", "dispatch", "unchanged"])
-def test_tray_rechecks_ownership_before_elevation(windows, monkeypatch, action):
-    monkeypatch.setattr(tray_firewall, "sys", fw.sys)
+def test_tray_rechecks_ownership_before_elevation(pc, monkeypatch, action):
+    monkeypatch.setattr(tray_firewall, "sys", SimpleNamespace(platform="win32"))
     origin = "http://127.0.0.1:8090"
-    snapshot = tray_process.ProxyStatus("running", "", origin + "/ui", origin, _TARGET[0])
+    snapshot = tray_process.ProxyStatus("running", "", origin + "/ui", origin, ADDRESS)
     owner = tray_process.ProxyProcess()
     owner._status = snapshot
-    owner._proc = Mock(spec=subprocess.Popen, pid=_TARGET[2], stdin=Mock())
+    owner._proc = Mock(spec=subprocess.Popen, pid=os.getpid(), stdin=Mock())
     owner._proc.poll.return_value = None
     view = tray._View(snapshot=snapshot, links=(("Dashboard", snapshot.url),))
     app = SimpleNamespace(view=view, process=owner, busy="", closing=False)
@@ -214,9 +251,8 @@ def test_tray_rechecks_ownership_before_elevation(windows, monkeypatch, action):
             assert release.wait(10)
         return command(script, request)
 
-    create = Mock(wraps=fw._create)
-    monkeypatch.setattr(fw, "_create", create)
     monkeypatch.setattr(fw, "_command", pause)
+    pc.answer = 1223
     check.start(app, confirmed=check.report)
     try:
         assert entered.wait(5)
@@ -224,12 +260,9 @@ def test_tray_rechecks_ownership_before_elevation(windows, monkeypatch, action):
             app.busy, app.closing = action, action == "quit"
             check.sync(app)
             assert target.cancelled.is_set()
-            if app.closing:
-                owner.close()
-            else:
-                owner.stop()
+            owner.close() if app.closing else owner.stop()
         elif action == "child":
-            owner._proc = Mock(spec=subprocess.Popen, pid=_TARGET[2])
+            owner._proc = Mock(spec=subprocess.Popen, pid=os.getpid())
             owner._proc.poll.return_value = None
         elif action == "dispatch":
             check.clear()
@@ -237,117 +270,51 @@ def test_tray_rechecks_ownership_before_elevation(windows, monkeypatch, action):
         release.set()
     done, result = check.results.get(timeout=5)
     assert done is target and result.state == "unknown" and not result.proposal
-    assert windows.consent.call_count == int(action == "unchanged")
-    assert create.call_count == int(action in ("dispatch", "unchanged"))
+    assert len(pc.asked) == int(action == "unchanged")
 
 
-def test_yes_passes_only_data_to_system_powershell_then_verifies_and_is_idempotent(windows):
-    before = json.dumps(windows.data).encode()
-
-    def simulate(command):
-        windows.data.update(named=1, persistent=1, rules=[rule()])
-        return 0
-
-    windows.consent.side_effect = simulate
-    report = fw.inspect(*_TARGET)
-    result = fw.apply(report, confirm=True)
-    assert result.state == "ok" and _NAME in result.message
-    assert windows.run.call_count == 3
-    assert fw.apply(report, confirm=True).state == "ok"
-    windows.consent.assert_called_once()
-    read = windows.run.call_args.args[0]
-    create, = windows.consent.call_args.args
-    assert create[:5] == read[:5] == [str(_SYSTEM / "WindowsPowerShell/v1.0/powershell.exe"), "-NoLogo", "-NoProfile",
-                                     "-NonInteractive", "-Command"]
-    assert windows.run.call_args.kwargs["timeout"] > 0
-    assert "New-NetFirewallRule" not in read[5]
-    assert create[5].count("New-NetFirewallRule") == 1
-    for text in ("-PolicyStore PersistentStore", "-Direction Inbound -Action Allow", "-LocalAddress $q.ip",
-                 "-Protocol TCP -LocalPort $q.port", "-RemoteAddress $q.remote", "-InterfaceAlias $q.alias",
-                 "-Profile $q.profile", "-Program $q.program", "-OverrideBlockRules $false", "-cne $q.digest"):
-        assert text in create[5]
-    assert _WORKER not in create[5] and "Office 1" not in create[5]
-    request = json.loads(base64.b64decode(create[6], validate=True))
-    assert request.pop("until") > 0
-    assert request == dict(ip="10.77.0.5", port=8090, pid=1224, name=_NAME, remote="10.77.0.0/24", profile="Public", alias="Office 1",
-                           program=_WORKER, digest=base64.b64encode(hashlib.sha256(before).digest()).decode())
+# ---------------------------------------------------------------------------
+# The real Windows, read only
 
 
-@pytest.mark.parametrize("code", [1223, 10, 1, 0])
-def test_cancel_or_no_exact_verification_never_claims_success(windows, code):
-    report = fw.inspect(*_TARGET)
-
-    def simulate(command):
-        windows.data.update(named=1, persistent=1, rules=[rule(program="Any")])
-        return code
-
-    windows.consent.side_effect = simulate
-    result = fw.apply(report, confirm=True)
-    assert result.state == "unknown" and not result.proposal
-    if code == 1223:
-        assert "cancelled" in result.message
+@pytest.fixture
+def real(monkeypatch, pc):
+    for name, value in _REAL.items():
+        monkeypatch.setattr(windows, name, value)
+    monkeypatch.setattr(windows, "sys", SimpleNamespace(platform="win32"))
 
 
-def test_sanitized_failures(windows):
-    report = fw.inspect(*_TARGET)
-    windows.consent.side_effect = OSError("sensitive")
-    assert "sensitive" not in str(fw.apply(report, confirm=True))
-    windows.run.side_effect = subprocess.TimeoutExpired("sensitive", 25)
-    assert fw.inspect(*_TARGET).state == "unknown" and "sensitive" not in str(fw.inspect(*_TARGET))
+@pytest.mark.skipif(os.name != "nt", reason="reads this Windows")
+def test_native_readers_know_this_very_process(real):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        assert windows.Socket("127.0.0.1", port, os.getpid()) in windows.sockets()
+    assert windows.Programs.path(os.getpid()).lower().endswith(".exe") and windows.Programs.started(os.getpid()) > 0
+    assert windows.Programs().names[os.getpid()].lower() in windows.Programs.path(os.getpid()).lower()
+    assert windows._image(os.getpid()).casefold() == windows.Programs.path(os.getpid()).casefold()
+    assert "S-1-1-0" in windows.sids(os.getpid())
+    assert all(re.fullmatch(r"\{[0-9A-Fa-f-]{36}\}", a.guid) for a in windows.adapters())
+    assert set(windows.categories().values()) <= {"Public", "Private", "Domain"} and windows.service_running("no such service") is None
+    assert windows.title("@FirewallAPI.dll,-25000") != "@FirewallAPI.dll,-25000" and windows.title("Plain") == "Plain"
+    found = windows.rules()
+    assert found and {rule.store for rule in found} <= {"local", "group", "mdm"} and "EnableFirewall" in windows.profile("Public")["local"]
 
 
-# Replace every Windows query and write with a separate, fake command name
-# before letting Windows PowerShell exercise binding, pipelines and JSON.
 _STUBS = r"""
 function Fake-Get-NetIPAddress {
     [pscustomobject]@{IPAddress='10.77.0.5'; AddressState='Preferred'; InterfaceIndex=19; InterfaceAlias='Office 1'}
 }
 function Fake-Get-NetTCPConnection {
-    [pscustomobject]@{LocalAddress='10.77.0.5'; LocalPort=8090; OwningProcess=1224}
+    [pscustomobject]@{LocalAddress='0.0.0.0'; LocalPort=8090; OwningProcess=9}
+    [pscustomobject]@{LocalAddress='10.77.0.5'; LocalPort=8090; OwningProcess=@PID@}
 }
-function Fake-Get-CimInstance($class, $Filter) {
-    if ($class -eq 'Win32_NetworkAdapter' -and $Filter -eq 'InterfaceIndex=19') {
-        return [pscustomobject]@{NetConnectionID='Office 1'; NetConnectionStatus=2; ServiceName='WireGuard';
-            GUID='{01234567-1234-5678-90ab-aabbccddeeff}'; Description='WireGuard Tunnel'}
-    }
-    if ($class -eq 'Win32_Process' -and $Filter -eq 'ProcessId=1224') {
-        return [pscustomobject]@{ParentProcessId=12345; CreationDate=[datetime]::new(638281728050000000,1);
-            ExecutablePath='C:\Program Files\Python\pythonw.exe'}
-    }
-    throw 'Unexpected CIM request'
+function Fake-Get-NetAdapter([switch]$IncludeHidden) {
+    [pscustomobject]@{InterfaceIndex=3; InterfaceGuid='{}'; Name='Ethernet'; InterfaceType=6}
+    [pscustomobject]@{InterfaceIndex=19; InterfaceGuid='{01234567-1234-5678-90AB-AABBCCDDEEFF}'; Name='Office 1'; InterfaceType=53}
 }
-function Fake-Get-NetConnectionProfile($InterfaceIndex) {
-    if ($InterfaceIndex -ne 19) { throw 'Wrong adapter' }
-    [pscustomobject]@{NetworkCategory='Public'; InterfaceAlias='Office 1'}
-}
-function Fake-Get-NetFirewallProfile($PolicyStore,$Name) {
-    if ($Name -ne 'Public' -or $PolicyStore -ne 'ActiveStore') { throw 'Wrong profile' }
-    [pscustomobject]@{Enabled='True'; AllowInboundRules='True'; AllowLocalFirewallRules='NotConfigured'; DefaultInboundAction='Block'}
-}
-function Fake-New-Object($ComObject) {
-    if ($ComObject -ne 'HNetCfg.FwPolicy2') { throw 'Unexpected object' }
-    $p = [pscustomobject]@{CurrentProfileTypes=6; LocalPolicyModifyState=0}
-    $p | Add-Member ScriptMethod DefaultInboundAction { param($bit) if ($bit -ne 4) { throw 'Profile' }; 0 }
-    $p
-}
-function Fake-Get-NetFirewallRule($PolicyStore,[switch]$All) {
-    if ($PolicyStore -eq 'ActiveStore') {
-        [pscustomobject]@{Name='Other'; DisplayName='Other'; Enabled='True'; Direction='Inbound'; Profile='Private, Public';
-            Action='Allow'; PrimaryStatus='OK'; EnforcementStatus='Full'; EdgeTraversalPolicy='Block'}
-    }
-}
-function Fake-Get-NetFirewallApplicationFilter { process { [pscustomobject]@{Program='Any';Package='Any'} } }
-function Fake-Get-NetFirewallPortFilter { process {
-    if ($_.Name -ne 'Other') { throw 'Lost pipeline' }
-    [pscustomobject]@{Protocol='TCP'; LocalPort=@('445'); RemotePort=@('Any'); DynamicTarget='Any'}
-} }
-function Fake-Get-NetFirewallAddressFilter { process { [pscustomobject]@{LocalAddress='LocalSubnet'; RemoteAddress='Any'} } }
-function Fake-Get-NetFirewallServiceFilter { process { [pscustomobject]@{Service='Any'} } }
-function Fake-Get-NetFirewallInterfaceFilter { process { [pscustomobject]@{InterfaceAlias='Any'} } }
-function Fake-Get-NetFirewallInterfaceTypeFilter { process { [pscustomobject]@{InterfaceType='Any'} } }
-function Fake-Get-NetFirewallSecurityFilter { process {
-    [pscustomobject]@{Authentication='NotRequired'; OverrideBlockRules=$false; LocalUser='Any'; RemoteUser='Any'; RemoteMachine='Any'}
-} }
+function Fake-Get-NetConnectionProfile { @() }
+function Fake-Get-Process($Id) { [pscustomobject]@{StartTime=[DateTime]::FromFileTimeUtc(134433308732379476)} }
+function Fake-Get-Service($Name) { [pscustomobject]@{Status='Running'} }
 function Fake-New-NetFirewallRule {
     param($PolicyStore,$Name,$DisplayName,$Enabled,$Direction,$Action,$EdgeTraversalPolicy,[bool]$OverrideBlockRules,
           $Protocol,$LocalPort,$LocalAddress,$RemoteAddress,$InterfaceAlias,$Profile,$Program)
@@ -357,47 +324,41 @@ function Fake-New-NetFirewallRule {
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell argument and pipeline binding")
-def test_windows_powershell_with_only_stubbed_commands(windows, monkeypatch):
-    system = windows.system32()
+def test_windows_powershell_with_only_stubbed_commands(pc, monkeypatch):
+    """The real interpreter runs the real script; its cmdlets are stand-ins, and it reads the real registry without changing it."""
+    system = _SYSTEM32()
     monkeypatch.setattr(fw, "_system32", lambda: system)
 
-    stubs = _STUBS
-
-    def simulated(command, **kwargs):
-        script = re.sub(r"\b(?:Get|New)-[A-Za-z0-9]+", r"Fake-\g<0>", command[5])
-        script = script.replace("param([string]$packet)", "param([string]$packet)\n" + stubs)
-        assert not re.search(r"(?<!Fake-)\b(?:Get|New)-", script)
-        kwargs.update(stderr=subprocess.PIPE, check=False)
-        result = windows.real_run([*command[:5], script, command[6]], **kwargs)
+    def simulated(command, **options):
+        script = re.sub(r"\b(?:Get|New)-(?:Net|Process|Service)[A-Za-z0-9]*", r"Fake-\g<0>", command[5])
+        script = script.replace("param([string]$packet)", "param([string]$packet)\n" + _STUBS.replace("@PID@", str(os.getpid())), 1)
+        assert not re.search(r"(?<!Fake-)\b(?:Get|New)-(?!Object)", script)
+        options.update(stderr=subprocess.PIPE, check=False)
+        result = _RUN([*command[:5], script, command[6]], **options)
         assert result.returncode in (0, 10), result.stderr.decode(errors="replace")
         return result
 
-    windows.run.side_effect = simulated
-    request = dict(ip="10.77.0.5", port=8090, pid=1224, name=_NAME)
+    monkeypatch.setattr(fw, "subprocess", SimpleNamespace(run=simulated, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+                                                          CREATE_NO_WINDOW=subprocess.CREATE_NO_WINDOW))
+    request = dict(ip="10.77.0.5", port=8090, pid=os.getpid(), name=_NAME)
     raw = fw._snapshot(request)
     data = json.loads(raw)
-    assert data["rules"][0]["ports"] == ["445"] and data["rules"][0]["local"] == ["LocalSubnet"]
-    assert data["endpoint"]["parent"] == 12345
-    data["endpoint"]["parent"] = os.getpid()
-    assert fw._evaluate(data, *_TARGET).state == "missing"
-    request.update(remote="10.77.0.0/24", profile="Public", alias="Office 1", program=_WORKER,
+    assert data["endpoint"] == dict(ip="10.77.0.5", port=8090, owner=os.getpid(), started=134433308732379476, adapter=TUNNEL_ID,
+                                    alias="Office 1", kind=53, profile="Public")
+    assert data["running"] is True and data["rules"]["local"] and data["rules"] == _REAL_RULES()
+    request.update(remote="10.77.0.0/24", profile="Public", alias="Office 1", program=PROGRAM,
                    digest=base64.b64encode(hashlib.sha256(raw).digest()).decode(), until=999999999999999999)
-    kwargs = windows.run.call_args.kwargs
-    result = simulated(fw._command(fw._CREATE, request), **kwargs)
+    options = dict(stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+    result = simulated(fw._command(fw._CREATE, request), **options)
     assert result.returncode == 0
-    assert json.loads(result.stdout) == dict(PolicyStore="PersistentStore", Name=_NAME, DisplayName=_NAME, Enabled="True",
-                                            Direction="Inbound", Action="Allow", EdgeTraversalPolicy="Block", OverrideBlockRules=False,
-                                            Protocol="TCP", LocalPort=8090, LocalAddress="10.77.0.5", RemoteAddress="10.77.0.0/24",
-                                            InterfaceAlias="Office 1", Profile="Public", Program=_WORKER)
-    request["digest"] = "changed"
-    stale = simulated(fw._command(fw._CREATE, request), **kwargs)
-    assert stale.returncode == 10 and not stale.stdout
+    assert json.loads(result.stdout) == dict(PolicyStore="PersistentStore", Name=_NAME, DisplayName=_NAME, Enabled="True", Direction="Inbound",
+                                            Action="Allow", EdgeTraversalPolicy="Block", OverrideBlockRules=False, Protocol="TCP",
+                                            LocalPort=8090, LocalAddress="10.77.0.5", RemoteAddress="10.77.0.0/24", InterfaceAlias="Office 1",
+                                            Profile="Public", Program=PROGRAM)
+    for stale in (dict(digest="changed"), dict(until=1)):
+        result = simulated(fw._command(fw._CREATE, request | stale), **options)
+        assert result.returncode == 10 and not result.stdout
 
-    stubs = stubs.replace("@('445')", "@('8090')").replace("'LocalSubnet'", "'Any'")
-    allowed = json.loads(fw._snapshot(request))
-    allowed["endpoint"]["parent"] = os.getpid()
-    assert fw._evaluate(allowed, *_TARGET).state == "ok"
-    stubs = stubs.replace("Action='Allow'", "Action='Block'")
-    blocked = json.loads(fw._snapshot(request))
-    blocked["endpoint"]["parent"] = os.getpid()
-    assert fw._evaluate(blocked, *_TARGET).state == "blocked"
+
+def _REAL_RULES():
+    return {store: _REAL["_values"](path) for store, path in windows.STORES.items()}

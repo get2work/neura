@@ -1,9 +1,12 @@
-// The Requests tab's tally of tokens over the last day, 30 days and all time (GET /usage/tokens), from Neura's own record.
+// The Requests tab's tally of tokens (GET /usage/tokens): each used provider over the last day, 30 days and all time, from Neura's own record.
 
 import { get } from "./api.js";
 import { el, fill, setText, fmtInt, fmtDate, fmtFull, plural } from "./dom.js";
+import { stacked } from "./history.js";
 
 const WINDOWS = [["24h", "Last 24 hours"], ["30d", "Last 30 days"], ["all", "All time"]];
+const NAMES = { __proto__: null, qwen: "Qwen", freebuff: "Freebuff", local: "Local models" };
+const COUNTS = ["requests", "sent", "received", "cached", "sent_unknown", "received_unknown", "cached_unknown"];
 const EVERY_MS = 60_000; // the query covers the whole record, so not at every poll of the requests
 const SHORT_FROM = 10_000;
 const UNITS = [[1e9, "B"], [1e6, "M"], [1e3, "k"]];
@@ -32,6 +35,17 @@ function gaps({ sent_unknown: sent = 0, received_unknown: received = 0, cached_u
   return `Requests that did not report: ${missing.map(([what, n]) => `${what} ${fmtInt(n)}`).join(", ")}`;
 }
 
+/** One period of all providers together. A number nobody reported stays null. */
+function sum(all) {
+  return Object.fromEntries(COUNTS.map((field) => {
+    const known = all.map((totals) => totals[field]).filter((n) => typeof n === "number");
+    return [field, known.length ? known.reduce((a, b) => a + b, 0) : null];
+  }));
+}
+
+/** The used providers. An older server counts only Qwen and does not name it. */
+const providersOf = (data) => (Array.isArray(data.providers) ? data.providers : data.windows ? [{ id: "qwen", since: data.since, windows: data.windows }] : []);
+
 export function createTokenTotals() {
   let exact = false;
   let data = null;
@@ -45,29 +59,43 @@ export function createTokenTotals() {
     exactButton.setAttribute("aria-pressed", String(exact));
     draw();
   } });
+  const about = el("span", { class: "muted small" });
   const body = el("div");
   const node = el("section", { class: "token-totals", "aria-labelledby": "token-totals-title", hidden: true },
     el("div", { class: "section-head" }, el("h3", { id: "token-totals-title", text: "Tokens" }),
-      el("span", { class: "muted small", text: "As Qwen reported them, for all accounts. Only requests to Qwen are counted." }), note, el("span", { class: "spacer" }), exactButton),
+      about, note, el("span", { class: "spacer" }), exactButton),
     body);
 
-  function count(n) {
-    if (typeof n !== "number") return el("span", { class: "token-none", text: "Not reported" });
-    return el("span", { title: `${fmtInt(n)} tokens`, text: exact ? fmtInt(n) : shortCount(n) });
+  function figure(n, unit, ...below) {
+    return el("div", {}, typeof n === "number"
+      ? el("span", { class: "token-figure", title: `${fmtInt(n)} tokens` }, el("span", { class: "token-value", text: show(n) }), ` ${unit}`)
+      : el("span", { class: "token-figure", text: `${unit} not reported` }), below);
   }
 
-  function cell(key, label, totals) {
+  const show = (n) => (exact ? fmtInt(n) : shortCount(n));
+
+  function cell(label, totals) {
+    if (!totals || !COUNTS.some((field) => totals[field])) return el("td", { "data-label": label }, el("span", { class: "token-figure", text: totals ? "No requests" : "Not reported" }));
     // 0 only because nobody told. With a sum, each request can still have a send that is missing in it.
     const told = (n, unknown) => (!n && unknown > 0 && unknown === totals.requests ? null : n);
-    const since = key === "all" && data.since ? el("span", { class: "muted small", title: fmtFull(data.since), text: ` since ${fmtDate(data.since)}` }) : null;
-    return el("div", { class: "token-window", role: "group", "aria-label": label },
-      el("div", { class: "token-window-head" }, el("span", {}, el("strong", { text: label }), since),
-        el("span", { class: "muted small num", text: plural(totals.requests, "request") })),
-      el("dl", { class: "token-figures num" },
-        el("div", {}, el("dt", { text: "Sent" }), el("dd", { class: "token-value" }, count(told(totals.sent, totals.sent_unknown))),
-          el("dd", { class: "token-cached" }, "of which cached: ", count(totals.cached))),
-        el("div", {}, el("dt", { text: "Received" }), el("dd", { class: "token-value" }, count(told(totals.received, totals.received_unknown))))),
-      el("div", { class: "inline-note num", text: gaps(totals) ?? "" }));
+    const { cached } = totals;
+    return el("td", { "data-label": label },
+      el("div", { class: "token-figures" },
+        figure(told(totals.sent, totals.sent_unknown), "sent", typeof cached === "number"
+          ? el("span", { class: "cell-sub", title: `${fmtInt(cached)} tokens`, text: `${show(cached)} of it cached` })
+          : el("span", { class: "cell-sub", text: "cached not reported" })),
+        figure(told(totals.received, totals.received_unknown), "received", el("span", { class: "cell-sub", text: plural(totals.requests, "request") }))),
+      el("div", { class: "inline-note", text: gaps(totals) ?? "" }));
+  }
+
+  function table(providers, total, periods) {
+    const row = (name, since, windows) => el("tr", {},
+      el("th", { scope: "row" }, name, since ? el("span", { class: "cell-sub", title: fmtFull(since), text: `counted since ${fmtDate(since)}` }) : null),
+      periods.map(([period, label]) => cell(label, windows[period])));
+    return el("div", { class: "table-wrap" }, stacked(el("table", { class: `token-table num${exact ? " is-exact" : ""}`, "aria-labelledby": "token-totals-title" },
+      el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Provider" }), periods.map(([, label]) => el("th", { scope: "col", text: label })))),
+      el("tbody", {}, providers.map(({ id, since, windows }) => row(NAMES[id] ?? id, since, windows ?? {}))),
+      total ? el("tfoot", {}, row("Total", null, total)) : null)));
   }
 
   function nothing([text, link]) {
@@ -75,12 +103,19 @@ export function createTokenTotals() {
   }
 
   function draw() {
-    const shown = data.enabled === false ? [] : WINDOWS.filter(([name]) => data.windows?.[name]);
-    node.hidden = data.enabled !== false && !shown.length;
+    const off = data.enabled === false;
+    const providers = off ? [] : providersOf(data);
+    const periods = WINDOWS.filter(([name]) => providers.some(({ windows }) => windows?.[name]));
+    const total = providers.length > 1 ? Object.fromEntries(periods.map(([name]) => [name, sum(providers.map(({ windows }) => windows?.[name]).filter(Boolean))])) : null;
+    const unused = !off && Array.isArray(data.providers) && !data.providers.length;
+    node.hidden = !off && !unused && !periods.length;
     const key = JSON.stringify([data, exact]);
     if (key === drawn) return; // a read without news must not take the focus or a selection
-    exactButton.hidden = !shown.some(([name]) => ["sent", "received", "cached"].some((field) => data.windows[name][field] >= SHORT_FROM));
-    fill(body, data.enabled === false ? nothing(NONE[data.reason] ?? UNKNOWN) : el("div", { class: "token-windows" }, shown.map(([name, label]) => cell(name, label, data.windows[name]))));
+    exactButton.hidden = ![...providers.map(({ windows }) => windows), total].some((windows) => periods.some(([name]) => ["sent", "received", "cached"].some((field) => windows?.[name]?.[field] >= SHORT_FROM)));
+    setText(about, off || unused ? "" : Array.isArray(data.providers) ? "As each provider reported them, for all accounts." : "As Qwen reported them, for all accounts. Only requests to Qwen are counted.");
+    fill(body, off ? nothing(NONE[data.reason] ?? UNKNOWN)
+      : unused ? el("p", { class: "token-unused muted small", text: "No tokens counted yet. Each provider shows up here with its first request." })
+      : table(providers, total, periods));
     drawn = key;
   }
 

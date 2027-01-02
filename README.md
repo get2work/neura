@@ -79,7 +79,11 @@ In an [OpenAI-compatible Chat Completions client](docs/PROVIDERS.md#openai-clien
 
 [Pair two computers](docs/LOCAL.md#pair-in-the-app) in **Local models → Devices**. On the host, grant **Chat inference** and make sure a verified **Managed** model is running. Choose it in **Chat → Local → Remote**. **Connect** models aren’t available there. [MCP tool sharing](docs/LOCAL.md#share-mcp-tools) is opt-in.
 
-One computer can also use the [Qwen accounts of a paired one](docs/ACCOUNTS.md#accounts-of-another-device), when the person there allows it. Read the warning there first: this may break Qwen's terms.
+One computer can also use the [Qwen accounts of another one](docs/ACCOUNTS.md#accounts-of-another-device) as spares: link the two on the Accounts page, and the person there allows it. Read the warning there first: this may break Qwen's terms.
+
+When an account reaches its limit, the next one goes on. A conversation that is too long for it [goes along with a summary](docs/ACCOUNTS.md#what-is-kept).
+
+The optional [Ports and firewall](docs/GUIDE.md#ports-and-firewall-manager) page shows whether your other devices can reach Neura and what else is open on this computer. It is off by default, and each change asks for an administrator.
 
 ### Follow a benchmark
 

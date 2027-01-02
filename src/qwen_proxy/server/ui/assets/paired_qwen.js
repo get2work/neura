@@ -1,5 +1,6 @@
 // The text chat through a paired computer. It belongs to a pairing, not to an account group or the selected local model device, and
-// has nothing to do with the permissions of nodes.js: neither ends the other.
+// has nothing to do with the permissions of nodes.js: neither ends the other. Accounts of other computers took its place, so it is only
+// shown to people who have such a share, in either direction.
 import { get, post } from "./api.js";
 import { ask } from "./asking.js";
 import { openDeviceChat } from "./device_qwen_chat.js";
@@ -42,12 +43,12 @@ function device(row, ...details) {
     el("span", { class: "mono", text: peerID(row.id) }), details);
 }
 
-export function createPairedQwen() {
-  const node = el("section", { class: "card paired-qwen", "aria-labelledby": "paired-qwen-title" });
+/** `changed()`: the card came or went. */
+export function createPairedQwen({ changed = () => {} } = {}) {
+  const node = el("section", { class: "card paired-qwen", "aria-labelledby": "paired-qwen-title", hidden: true });
   const title = el("h3", { id: "paired-qwen-title", text: "Text chat through another computer" });
   if (!globalThis.location || !onThisComputer()) {
-    node.append(title, note(ABOUT), note(LOCAL));
-    return { node, show() {}, hide() {}, refresh() {}, learn() {} };
+    return { node, show() {}, hide() {}, refresh() {}, learn() {}, shared: () => false };
   }
 
   const reload = el("button", { type: "button", class: "btn btn-small", text: "Refresh sharing", onclick: () => refresh() });
@@ -150,11 +151,6 @@ export function createPairedQwen() {
     const shape = JSON.stringify([accounts, inbound, outbound, roster_error]);
     if (shape === drawn) return;
     drawn = shape;
-    if (!roster_error && !inbound.length && !outbound.length) {
-      fill(rows, el("p", { class: "panel-sub" }, "In ", el("a", { class: "btn-link", href: "#local", text: "Local models → Devices" }),
-        ", choose “Pair with another Neura instance” on the computer signed in to Qwen and “Add device” on the other."));
-      return;
-    }
     fill(rows, roster_error && el("p", { class: "inline-error", role: "alert", text: "Could not check paired hosts. Refresh sharing to try again." }),
       (!roster_error || inbound.length > 0) && note(`${SENT} ${QUOTA}`),
       !roster_error && outbound.length > 0 && [el("h4", { class: "subhead", text: "Chat through another computer" }), outbound.map(remote)],
@@ -162,6 +158,13 @@ export function createPairedQwen() {
         note(accounts.length ? "Off by default, separate from Manage. Share only with a hub you trust. If the login changes, choose the account and share again."
           : "Sign in to a web account on this computer first. When Qwen confirms it, refresh sharing."),
         inbound.map((row) => host(row, accounts))]);
+  }
+
+  /** Once shown it stays: a host that is offline says nothing of its share, and the last one revoked is said in the card. */
+  function reveal({ inbound, outbound }) {
+    if (!node.hidden || ![...inbound, ...outbound].some((row) => row.grant)) return;
+    node.hidden = false;
+    changed();
   }
 
   // Checking a host can check its login. Refresh on demand, never on the Accounts sign-in timer.
@@ -176,6 +179,7 @@ export function createPairedQwen() {
       if (attempt !== revision) return;
       if (!valid(data)) throw new Error();
       draw(data);
+      reveal(data);
       setText(status, message);
     } catch (error) {
       if (attempt !== revision) return;
@@ -192,11 +196,10 @@ export function createPairedQwen() {
 
   return {
     node, refresh,
-    /** The names of devices with permissions of the other kind: those that may use this computer, and those this one may use. */
-    learn({ here, there }) {
-      const list = (names) => [...new Set(names)].join(" and ");
-      setText(above, [here.length && `What else ${list(here)} may use here is set above, under “What other computers may use here”.`,
-        there.length && `Other use of the accounts on ${list(there)} is set above, under “Accounts on other devices”.`].filter(Boolean).join(" "));
+    shared: () => !node.hidden,
+    /** The names of computers with permissions of the other kind. */
+    learn(here) {
+      setText(above, here.length ? `What else ${[...new Set(here)].join(" and ")} may use here is set above, under “Computers that use my accounts”.` : "");
       above.hidden = !above.textContent;
     },
     show() {

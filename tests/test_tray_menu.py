@@ -193,7 +193,7 @@ def test_mac_entrypoint_main_thread_and_quit(monkeypatch, desktop, no_real_tabs)
         assert icon.visible and "8134" in icon.title
         assert icon.name == "Neura" and icon.title == "Neura · Running · Port 8134"
         assert icon.labels() == [icon.title, "Show Window", "Open Dashboard", "Start", "Stop", "Restart",
-                                 "Check for Updates", "Launch at Login", "Quit Neura"]
+                                 "Check for Updates", "Launch at Login", "Ports and Firewall Manager", "Quit Neura"]
         window.show.assert_called_once()
         icon.click("Show Window")
         assert window.show.call_count == 2

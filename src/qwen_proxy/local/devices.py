@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 
 from ..identity import env
 from ..providers.errors import ProviderError
+from ..server import eventlog
 from ..settings import config_dir
 from ..tools import _DIRECT_DECODER
 from ..wireguard import _PRIVATE
@@ -389,7 +390,8 @@ def _answer(data: dict, model: str, *, stream: bool) -> bool:
     return reason is not None
 
 
-async def _frames(response, device: _Device, model: str) -> AsyncIterator[str]:
+async def _frames(response, device: _Device, model: str, used: dict) -> AsyncIterator[str]:
+    """``used`` gets the usage that the device reports."""
     finished = False
     try:
         async for raw in events(response.content):
@@ -400,6 +402,7 @@ async def _frames(response, device: _Device, model: str) -> AsyncIterator[str]:
                 if data.get("choices") != [] or data.get("model") != model or not isinstance(data.get("usage"), dict):
                     raise ValueError
                 data = {k: data[k] for k in ("id", "object", "created", "model", "usage", "choices") if k in data}
+                used.update(data["usage"])
             else:
                 finished = _answer(data, model, stream=True)
             yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -453,13 +456,21 @@ async def infer(device_id: str, body: dict, *, automatic: bool = False, expected
         raise _failed(409)
     payload = {"inference": body, "automatic": automatic, "expected": identity}
     stream = body.get("stream", False)
-    async with AsyncExitStack() as stack:
-        remote = await stack.enter_async_context(_request(device, payload, timeout=86400, stream=stream))
-        if not stream:
-            result = await transport._json(remote, transport._MAX_BODY, device.token)
-            _answer(result, body["model"], stream=False)
-            return JSONResponse(result)
-        result = _PeerStream(_frames(remote, device, body["model"]), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-        result.stack = stack.pop_all()
-        return result
+    try:
+        async with AsyncExitStack() as stack:
+            remote = await stack.enter_async_context(_request(device, payload, timeout=86400, stream=stream))
+            if not stream:
+                result = await transport._json(remote, transport._MAX_BODY, device.token)
+                _answer(result, body["model"], stream=False)
+                eventlog.note_use(result.get("usage"))
+                return JSONResponse(result)
+            used: dict = {}
+            result = _PeerStream(_frames(remote, device, body["model"], used), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+            result.stack = stack.pop_all()
+            eventlog.note_use(used)
+            return result
+    except BaseException as exc:
+        if getattr(exc, "http_status", 502) in (502, 504):  # with any other status the device refused it
+            eventlog.note_use(None)
+        raise

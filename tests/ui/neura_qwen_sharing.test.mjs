@@ -162,10 +162,20 @@ test("the same browser slot can be shared again only by confirming its new ident
   assert.deepEqual(data.writes, [request(login, host.grant)]);
 });
 
-test("no pair, no confirmed login and a vanished account still permitting revocation", async (t) => {
+test("the card is only there for somebody with a share, in either direction, and stays once it was", async (t) => {
+  const { card, data } = await page(t, { inbound: [hub], outbound: [{ ...host, grant: null, model: null }] });
+  assert.equal(card.hidden, true, "a pairing alone is no share: accounts of other computers are added in Accounts");
+  data.status.outbound = [host];
+  await click("Refresh");
+  assert.equal(card.hidden, false);
+  data.status.outbound = [{ ...host, online: false, grant: null, model: null }];
+  await click("Refresh");
+  assert.equal(card.hidden, false, "a host that is offline says nothing of its share");
+});
+
+test("no confirmed login and a vanished account still permit revocation", async (t) => {
   const { card, data } = await page(t, { inbound: [] });
-  assert.equal(card.querySelector("a").href, "#local");
-  assert.match(card.textContent, /Pair with another Neura instance.*Add device/);
+  assert.equal(card.hidden, true);
   assert.doesNotMatch(card.textContent, /Sharing is off|set above/);
   data.status.inbound = [{ ...hub, grant: host.grant, account: work.id }];
   data.status.accounts = [];
@@ -175,6 +185,7 @@ test("no pair, no confirmed login and a vanished account still permitting revoca
   await click("Revoke");
   await answer("Revoke access");
   assert.deepEqual(data.writes, [request(null, host.grant)]);
+  assert.equal(card.hidden, false, "what became of it is said there");
 });
 
 test("host check failure is not an empty pairing list and still permits inbound revocation", async (t) => {
@@ -195,7 +206,6 @@ test("host check failure is not an empty pairing list and still permits inbound 
   delete data.status.roster_error;
   await click("Refresh sharing");
   assert.doesNotMatch(card.textContent, /Could not check/);
-  assert.match(card.textContent, /Pair with another/);
 });
 
 test("the Mac opens the exact shared host, not another online device; offline and unshared hosts give next steps", async (t) => {
@@ -245,7 +255,7 @@ test("remote dashboards never ask for sharing status", async (t) => {
   const { data, card, tick } = await page(t, {}, { hostname: "10.0.0.7" });
   await click("Refresh");
   await tick(30000);
-  assert.match(card.textContent, /directly on each computer/);
+  assert.equal(card.hidden, true);
   assert.equal(card.querySelector("button"), null);
   assert.equal(data.reads, 0);
 });

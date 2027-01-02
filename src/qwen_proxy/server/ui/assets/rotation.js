@@ -25,13 +25,13 @@ const EVENTS = {
   too_long: ["conversation too long", "cannot take a conversation this long"],
   return: ["back to the first account", null],
   failed: ["failed before sending", "failed before the message was sent"],
-  // An account on a paired device (rotation.NEVER_STAYS).
-  offline: ["device offline", "was offline"],
-  version: ["device needs an update", "is on a device with another version of Neura"],
-  revoked: ["not allowed there", "was not allowed by its device"],
+  // An account on another computer (rotation.NEVER_STAYS).
+  offline: ["computer offline", "was offline"],
+  version: ["computer needs an update", "is on a computer with another version of Neura"],
+  revoked: ["not allowed there", "was not allowed by its computer"],
   unknown: ["state not known", "was in a state that is not known"],
-  busy: ["device busy", "was on a busy device"],
-  tools: ["other tools there", "was on a device without the same tools"],
+  busy: ["computer busy", "was on a busy computer"],
+  tools: ["other tools there", "was on a computer without the same tools"],
   not_movable: ["cannot be sent there", "cannot be sent this request"],
 };
 
@@ -56,19 +56,12 @@ let unnamed = null; // what an id without a label is; null: the server never lis
 let told = new Map(); // the labels in the last status, for a server without GET /accounts
 let unlisted = false; // whether this server is one
 
-// The accounts of paired devices, which GET /accounts does not list.
-const afar = new Map();
+// An account on another computer: not in the list it may also only be out of reach of this caller, so it is not called removed.
 const isAfar = (id) => id.startsWith("node-");
-
-/** Remembers accounts of paired devices, as [id, name]. */
-export function learnAfar(rows) {
-  for (const [id, name] of rows) afar.set(id, name);
-}
-
-const known = (id) => (isAfar(id) ? afar.get(id) : names.get(id) ?? (unread.has(id) ? null : unnamed) ?? (unlisted ? told.get(id) : null));
+const known = (id) => names.get(id) ?? (isAfar(id) ? null : (unread.has(id) ? null : unnamed) ?? (unlisted ? told.get(id) : null));
 
 /** The label of an account id, or what is known about one without. */
-export const nameOf = (id) => known(String(id)) ?? (!id ? "unknown account" : isAfar(String(id)) ? "an account on another device" : String(id));
+export const nameOf = (id) => known(String(id)) ?? (!id ? "unknown account" : isAfar(String(id)) ? "an account on another computer" : String(id));
 
 const listedIn = (data) => [data?.browser, data?.code].flat().filter((account) => account?.id);
 
@@ -99,7 +92,7 @@ export function learnStatus(accounts) {
  *  True when that brought new ones. Draw first and again then: the names are not worth waiting for. */
 export async function learnFor(ids) {
   // Also once when nothing was listed yet: "default" alone does not say whether there are others.
-  const missing = ids.map(String).filter((id) => !isAfar(id) && !asked.has(id) && (!names.has(id) || unnamed === null));
+  const missing = ids.map(String).filter((id) => !asked.has(id) && (!names.has(id) || unnamed === null));
   if (!missing.length) return false;
   for (const id of missing) asked.add(id);
   const before = lists;
@@ -119,7 +112,7 @@ export async function learnFor(ids) {
 
 /** The account a request ran on (`account`, sent once accounts were added), or null when there is only the default one. */
 export function requestAccount(req) {
-  if (!req.account || (unnamed !== null && !several && !afar.size && !isAfar(String(req.account)))) return null;
+  if (!req.account || (unnamed !== null && !several && !isAfar(String(req.account)))) return null;
   // A server without the accounts route still sends the label the account had.
   return known(String(req.account)) ?? req.account_label ?? String(req.account);
 }

@@ -15,7 +15,7 @@ that can be known without it says that the turn can go there. Of many turns that
 (``shared.SCOUTS``). A captcha or a block moves a turn only when Qwen cannot have it (``QwenError.taken``) and ``BREAKER``
 allows it; ``captcha.LEAVES`` is how the captcha code asks. After every wait the group is read again (:func:`in_group`), and
 an account that was switched off is asked nothing more, not even about the turn it had. A conversation too long for an
-account: ``handoff``. Qwen Code: ``code_moving``.
+account: ``handoff``. Qwen Code: ``code_moving``, ``code_handoff``.
 
 An account of a paired device (``nodes.members``) is one more account to go to. Its device gives the turn its login, project and
 chat; what the project holds is read on this computer. It is asked how its accounts are only once a turn may need them. A captcha
@@ -53,7 +53,7 @@ from ..errors import (
     WafBlocked,
 )
 from ..fallback import SendBudget
-from ..model_info import prompt_cap, prompt_chars
+from ..model_info import known_window, prompt_cap, prompt_chars
 from ..nodes.members import group_of, members
 from ..projects import ProjectDetails, ProjectRef
 from ..providers import scope
@@ -189,18 +189,20 @@ class Moving:
     on a paired device the group's first one, or None when it has none here. ``backups``: the backup models of the one asked for.
 
     ``code_next``: Qwen Code was left out as the web looked up (QWEN_CODE_MODE=fallback). When the web accounts cannot take the turn
-    after all (:attr:`over`), it is asked before a backup model is: :meth:`before_code`, then :meth:`again`."""
+    after all (:attr:`over`), it is asked before a backup model is: :meth:`before_code`, then :meth:`again`.
+    ``code``: the summaries of a conversation that Qwen Code has or had (``code_handoff.Summaries``)."""
 
     def __init__(self, chosen: Chosen, rules: Rules, ask: Ask, messages: Sequence[Mapping[str, Any]],
                  request: Callable[[], ChatRequest],
                  prepare: Callable[[Member, Any, Member | None, Carried | None], Awaitable[Prepared]],
                  run: Callable[[Prepared], AsyncIterator[StreamEvent]], enter: Callable[[Any], None],
                  reach: Callable[[Member, Member | None, Callable[[int], None], bool], Awaitable[None]] | None = None,
-                 answering: Any = None, backups: Sequence[str] = ()) -> None:
+                 answering: Any = None, backups: Sequence[str] = (), code: Any = None) -> None:
         assert chosen.group is not None and chosen.known is not None
         self.group = chosen.group.name
         self.messages = messages
-        self.budget = SendBudget()  # of the whole request: fallback.MAX_SENDS over all its accounts
+        self._code = code
+        self.budget = SendBudget() if code is None else code.budget  # of the whole request: fallback.MAX_SENDS over all its accounts
         home, self._carried = HOMES.find(self.group, BROWSER, messages)
         everyone = _everyone(chosen)
         self._ids = [m.id for m in everyone if not m.remote]
@@ -546,9 +548,17 @@ class Moving:
                              preface=carried.instruction if carried and not member.remote else None)
         arrives = self._is_new_on(member) if member.remote else (
             not moved and self.from_code and self.turn.home is None and not _has_chat(ready))
-        more = prompt_chars(await _instruction(ready) if arrives and not member.remote else ready.project.instruction)
+        back = not arrives and self._comes_back(member, ready)
+        more = prompt_chars(await _instruction(ready) if (arrives or back) and not member.remote else ready.project.instruction)
+        carry = None
+        if back:
+            leaving = self._leaving
+            carry = handoff.or_whole(self._carry(member, ready, more))
+            self._leaving = leaving  # an account the turn moves to can still ask the old chat here
         if moved or arrives:
             ready.chat.carry = self._carry(member, ready, more)
+        elif carry is not None:
+            ready.chat.carry = carry
         elif not member.remote and ready.use_cache and handoff.enabled(moves=True):
             ready.chat.carry = partial(handoff.again, member.runtime, ready.chat, more)
         if (moved or arrives) and ready.chat.carry is None:
@@ -559,6 +569,12 @@ class Moving:
     def _is_new_on(self, member: Member) -> bool:
         """Whether ``member`` does not have the conversation: it would be sent all of it. A device has a chat for each model."""
         return member != self.turn.own or self.turn.home is None or self.turn.ask is not self.turn.asked
+
+    def _comes_back(self, member: Member, ready: Prepared) -> bool:
+        """Whether the conversation was on ``member`` before, and Qwen Code has it now: a chat here that is older does not. It gets a
+        summary where its model is known to take less than the whole, and the whole when there is none."""
+        return (member == self.turn.own and self._code is not None and self._code.latest and self.turn.ask is self.turn.asked
+                and known_window(ready.chat.model, member.runtime.live, get_settings()) and (member.remote or not _has_chat(ready)))
 
     def _source(self, own: Member) -> ChatRequest:
         """A scoped summary must match the project and preface on the account it LEAVES."""
@@ -586,6 +602,8 @@ class Moving:
                 asked = replace(asked, token=login.token, account=login.account)
             old = own.runtime if member != own and not own.remote else None
             self._leaving = handoff.Leaving(asked, self.budget, old, backend, any_project=True)
+            if self._code is not None:
+                self._code.leaves(self._leaving)
         self._leaving.spare = member.remote and (self.turn.ask.backup and not self.turn.further or any(
             not m.remote and m != member and self._look(m, self.turn.ask) is None for m in self.turn._queue)
             or any(not m.remote and self.turn._stands_in(m, None) for m, _ in self.turn._after))
@@ -598,8 +616,10 @@ class Moving:
         own = self.turn.own
         assert own is not None
         asked = self._source(own) if scope.scoped() else replace(self._request(), account=own.runtime.id)
-        return handoff.Leaving(asked, self.budget, None if own.remote else own.runtime, any_project=True).carry(
-            handoff.web_target(member.runtime, replace(asked, model=model), more=more)) is not None
+        leaving = handoff.Leaving(asked, self.budget, None if own.remote else own.runtime, any_project=True)
+        if self._code is not None:
+            self._code.leaves(leaving)
+        return leaving.carry(handoff.web_target(member.runtime, replace(asked, model=model), more=more)) is not None
 
     def _fits(self, member: Member, more: int = 0, model: str | None = None) -> None:
         """A ConversationTooLong when the account can be sent neither the conversation, with ``more``, nor a summary of it."""

@@ -124,6 +124,8 @@ class _Inference(Response):
         with ExitStack() as stack:
             token = eventlog._HOLDS.set(stack)
             stack.callback(eventlog._HOLDS.reset, token)
+            # The device that asked counts the tokens.
+            stack.callback(eventlog._CURRENT.reset, eventlog._CURRENT.set(None))
             local = self.registry.local
             if local.config.mode != "managed" or local.state != "ready" or self.turn["model"] != local.config.model_id:
                 reply = _failure(503)
