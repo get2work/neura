@@ -182,7 +182,7 @@ Neura deletes no chats at Freebuff.
 
 Code and JSON have fewer characters to a token, so the same number of tokens needs fewer messages.
 
-- Freebuff confirms each part with a word, which took about 9 to 13 seconds a part when it was tried. Only the last part is answered, and calls of tools count only in that answer. A streamed request gets `: keep-alive` lines meanwhile.
+- Freebuff confirms each part with a word, which took about 5 to 14 seconds a part when it was tried. Only the last part is answered, and calls of tools count only in that answer. A streamed request gets `: keep-alive` lines meanwhile.
 - Neura never leaves anything out. After each part it looks at how many tokens the chat holds. If the rest does not fit, the request ends with HTTP 400 before the next part. So a new chat for a conversation that turns out to be too long can cost one or more messages. Neura remembers it until it is restarted: another try of the same conversation, also of a longer one that begins the same, is refused before anything is sent, unless it has fewer tools. So is a request whose chat is full when a new chat would have no room for the conversation either. Shorten it, or start a new one.
 - The request also ends when a part is not confirmed as asked, when Freebuff shortens the chat, at a limit, when you write in the window or go on in the chat, and when your client leaves. The error says how many parts were sent. Another try sends all of them again, in a new chat.
 - There is no [second try](#freebuff-tools) for a conversation in parts.
@@ -275,9 +275,11 @@ Freebuff was tried on 2027-01-01 with **one account, on Windows**, and with few 
 - a client that left: the answer was stopped;
 - reading the connected services, with none connected;
 - a minimized window, right after a start of Neura: a request with a tool, and its result in the same chat;
-- in a minimized window too: a conversation of 350,000 characters in two parts with a tool offered. Six of six words from both parts were known, and the next message in that chat called the tool.
+- in a minimized window too: a conversation of 350,000 characters in two parts with a tool offered. Six of six words from both parts were known, and the next message in that chat called the tool;
+- in a minimized window too: a made-up coding session of 909,000 characters, with code and results of tools, in six parts. It took 61 seconds and about 228,000 tokens, and nine of nine facts from its beginning, middle and end were known;
+- two more messages in that chat, one each: a call of a tool, and its result of 105,000 characters with a question about an early fact. The answer was right, and the chat then held about 256,000 tokens. Freebuff had shortened nothing.
 
-Except for the last two points, the window could be seen in nearly all of these.
+Except for the last four points, the window could be seen in nearly all of these.
 
 **Seen only on Freebuff's page, not through Neura:**
 
@@ -294,7 +296,7 @@ Except for the last two points, the window could be seen in nearly all of these.
 
 **Not tried:**
 
-- more than two parts through Neura, and code, JSON or many tools in a long conversation;
+- a long conversation of nothing but code or JSON, or with many tools;
 - making a project in a minimized window;
 - a window that is covered by the window of another program;
 - a connected service and its confirmation, so the list may not be read correctly;
